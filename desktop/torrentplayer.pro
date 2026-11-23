@@ -63,13 +63,15 @@ HEADERS += \
     src/series.h \
     src/piecegrid.h \
     src/playerstats.h \
-    src/pipwindow.h
+    src/pipwindow.h \
+    src/libraryproxy.h
 
 SOURCES += \
     src/main.cpp \
     src/engine.cpp \
     src/library.cpp \
     src/librarysettings.cpp \
+    src/libraryproxy.cpp \
     src/addsession.cpp \
     src/subtitles.cpp \
     src/format.cpp \

@@ -13,6 +13,7 @@
 #include "engine.h"
 #include "format.h"
 #include "library.h"
+#include "libraryproxy.h"
 #include "links.h"
 #include "nativefilepicker.h"
 #include "platform.h"
@@ -1302,6 +1303,46 @@ private slots:
                               "hl.dsp.window.move({ x = 100, y = 80, relative = false, window = \"address:0xabc\" })"}));
         QVERIFY(PipWindow::enterCommands({}, QSize(480, 270), QPoint()).isEmpty());
         QVERIFY(PipWindow::leaveCommands(tiled, {}).isEmpty());
+    }
+
+    void libraryProxyMatchesAndroidFilters() {
+        QVERIFY(LibraryProxyModel::matchesKind("downloading", false, 0.2, "active"));
+        QVERIFY(LibraryProxyModel::matchesKind("fetching", false, 0, "active"));
+        QVERIFY(LibraryProxyModel::matchesKind("checking", false, 0.5, "active"));
+        QVERIFY(!LibraryProxyModel::matchesKind("paused", false, 0.2, "active"));
+        QVERIFY(!LibraryProxyModel::matchesKind("done", false, 1, "active"));
+        QVERIFY(!LibraryProxyModel::matchesKind("error", false, 0, "active"));
+
+        QVERIFY(LibraryProxyModel::matchesKind("done", false, 1, "ready"));
+        QVERIFY(LibraryProxyModel::matchesKind("downloading", true, 0.1, "ready"));
+        QVERIFY(!LibraryProxyModel::matchesKind("downloading", true, 0, "ready"));
+        QVERIFY(!LibraryProxyModel::matchesKind("paused", false, 0.5, "ready"));
+
+        QVERIFY(LibraryProxyModel::matchesKind("error", false, 0, "attention"));
+        QVERIFY(!LibraryProxyModel::matchesKind("paused", false, 0, "attention"));
+
+        QVERIFY(LibraryProxyModel::matchesKind("paused", false, 0, "all"));
+        QVERIFY(LibraryProxyModel::nameMatches("Sintel", "sin"));
+        QVERIFY(LibraryProxyModel::nameMatches("Sintel", ""));
+        QVERIFY(!LibraryProxyModel::nameMatches("Sintel", "tears"));
+    }
+
+    void libraryProxySortOrders() {
+        // Recent: newer addedAt first.
+        QCOMPARE(LibraryProxyModel::compare("a", 200, 0, "paused", "a",
+                                            "b", 100, 0, "paused", "b", "recent"), -1);
+        // Name: alphabetical, case-insensitive.
+        QCOMPARE(LibraryProxyModel::compare("Beta", 1, 0, "paused", "b",
+                                            "alpha", 2, 0, "paused", "a", "name"), 1);
+        // Progress: higher first.
+        QCOMPARE(LibraryProxyModel::compare("a", 1, 0.9, "downloading", "a",
+                                            "b", 2, 0.2, "downloading", "b", "progress"), -1);
+        // Status: by state string, then recent.
+        QCOMPARE(LibraryProxyModel::compare("a", 1, 0, "done", "a",
+                                            "b", 2, 0, "error", "b", "status"), -1);
+        // Stable tie-break on key.
+        QCOMPARE(LibraryProxyModel::compare("same", 10, 0.5, "paused", "aaa",
+                                            "same", 10, 0.5, "paused", "bbb", "recent"), -1);
     }
 };
 
