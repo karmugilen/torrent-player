@@ -253,13 +253,15 @@ Page {
                                 source: poster.inlinePlaying ? (win.inlineMedia.url || "") : ""
                                 volume: inlineStats.volume
                                 muted: false
-                                // Click pauses/resumes; double-click opens the full player page.
-                                MouseArea {
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton
-                                    onDoubleClicked: win.openFullPlayer()
-                                    onClicked: inlinePlayer.paused = !inlinePlayer.paused
-                                }
+                            }
+                            // YouTube-like chrome over the poster while playing inline.
+                            InlinePlayerChrome {
+                                anchors.fill: parent
+                                visible: poster.inlinePlaying
+                                player: inlinePlayer
+                                media: win.inlineMedia || ({})
+                                stats: inlineStats
+                                onExpandRequested: win.openFullPlayer()
                             }
                             RoundButton {
                                 anchors.centerIn: parent
@@ -271,20 +273,6 @@ Page {
                                 Material.background: theme.accent
                                 Material.foreground: theme.accentForeground
                                 onClicked: win.play(torrentKey, info.defaultVideo)
-                            }
-                            // Expand to the full player without leaving the torrent.
-                            RoundButton {
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.margins: 8
-                                visible: poster.inlinePlaying
-                                width: 36
-                                height: 36
-                                text: "⛶"
-                                font.pixelSize: 14
-                                Material.background: Qt.rgba(0, 0, 0, 0.55)
-                                Material.foreground: "white"
-                                onClicked: win.openFullPlayer()
                             }
                         }
 
