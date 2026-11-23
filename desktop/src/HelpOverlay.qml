@@ -16,11 +16,13 @@ Rectangle {
             ["Q", qsTr("Quit")]]],
         [qsTr("Library and torrent"), [
             [qsTr("Arrows"), qsTr("Move between downloads")],
+            ["Home / End", qsTr("First or last download")],
             ["Enter", qsTr("Open the download")],
             ["Space", qsTr("Play")],
             ["P", qsTr("Pause or resume")],
             ["Delete", qsTr("Remove")],
-            ["/", qsTr("Search")]]],
+            ["Ctrl+F", qsTr("Search")],
+            [qsTr("Right-click"), qsTr("Play, pause, peers, remove")]]],
         [qsTr("Player"), [
             ["Space", qsTr("Play or pause")],
             ["← →", qsTr("Back or forward 10 seconds")],
