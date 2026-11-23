@@ -668,7 +668,7 @@ Page {
         id: infoPanel
         anchors { left: parent.left; top: parent.top; leftMargin: 16; topMargin: page.tiny ? 44 : 72 }
         visible: stats.shown && !win.inPip
-        z: 2
+        z: 1
         width: Math.min(340, page.width - 32)
         height: infoColumn.implicitHeight + 20
         radius: win.radius
@@ -703,13 +703,14 @@ Page {
             }
             Label {
                 Layout.topMargin: 4
-                visible: playerPieces.hasMap
+                visible: playerPieces.hasMap && !page.tiny
                 text: (page.media.directPlay ? qsTr("RAM pieces") : qsTr("Pieces")) + " · " + (playerPieces.summary.titlePrimary || "")
                 color: "#cccccc"
                 font.pixelSize: 11
             }
             PieceGrid {
                 id: playerPieces
+                visible: !page.tiny
                 Layout.fillWidth: true
                 Layout.preferredHeight: implicitHeight
                 engine: page.engineHandle
@@ -723,7 +724,7 @@ Page {
             }
             Label {
                 Layout.fillWidth: true
-                visible: text !== ""
+                visible: text !== "" && !page.tiny
                 text: playerPieces.summary.bufferLine || ""
                 color: "#cccccc"
                 font.pixelSize: 11
@@ -835,6 +836,7 @@ Page {
     Rectangle {
         id: topBar
         anchors { left: parent.left; right: parent.right; top: parent.top }
+        z: 2
         height: page.tiny ? 48 : 64
         opacity: controlsVisible && !win.inPip ? 1 : 0
         visible: opacity > 0
@@ -875,6 +877,7 @@ Page {
     Rectangle {
         id: bottomBar
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        z: 2
         height: barColumn.implicitHeight + (page.tiny ? 16 : 28)
         opacity: controlsVisible && !win.inPip ? 1 : 0
         visible: opacity > 0
