@@ -3,44 +3,36 @@ import QtQuick
 // Desktop scrolling for a Flickable, ListView or GridView. Declare it inside the view
 // (`WheelScroll { flickable: myView }`).
 //
-// Qt's built-in wheel path turns every tick into a velocity flick, so touchpads fight
-// themselves mid-gesture. We take over:
-//
-//   • Touchpad (pixelDelta, ScrollPhase, or fine angleDelta): move content 1:1 with the
-//     fingers (compositor already applied acceleration — no hard-coded gain), sample
-//     velocity, then Flickable.flick() on finger-up so it coasts like a browser / Android.
-//   • Mouse wheel (NoScrollPhase + coarse angleDelta): one notch ≈ wheelStepPx, instant.
-//
-// scrollBy/scrollTo serve the keyboard. `scrolled` fires on every move we make.
-// The `smooth` argument is kept for call-site compatibility.
+// Touchpad: follow the fingers with a modest gain, allow Android-style edge bounce
+// (overshoot + spring back), then fling with boosted velocity so a swipe keeps
+// coasting. Mouse: discrete notches. Keyboard uses scrollBy/scrollTo.
 Item {
     id: root
-    // Zero-size overlay; parent is the Flickable / ListView.
     width: 0
     height: 0
 
     required property Flickable flickable
     property real lineHeight: 40
-    // Only used for discrete mouse notches. Touchpads ignore this and track 1:1.
-    property real wheelStepPx: Math.max(lineHeight * Math.max(1, Qt.styleHints.wheelScrollLines), 100)
-    // Kept so older call sites that set pixelScale still load; touchpad path no longer uses it.
-    property real pixelScale: 1.0
+    property real wheelStepPx: Math.max(lineHeight * Math.max(1, Qt.styleHints.wheelScrollLines), 120)
+    // Touchpad gain on top of compositor acceleration (1.0 felt slow; ~1.7 is closer
+    // to Chrome / Android list speed on a laptop pad).
+    property real pixelScale: 1.7
+    // Multiply sampled velocity when starting the coast fling (Android lists fling hard).
+    property real flingBoost: 1.85
+    // How far past the ends the content may stretch during a gesture (px).
+    property real overshootPx: 96
     signal scrolled()
 
-    // Named scrollTop/scrollBottom — Item already has a final `top` anchor property.
     readonly property real scrollTop: flickable.originY
     readonly property real scrollBottom: Math.max(scrollTop, flickable.originY + flickable.contentHeight - flickable.height)
 
-    // contentY velocity sample (px/s), positive = scrolling down (contentY increasing).
     property real velocityY: 0
     property double lastEventMs: 0
     property bool inTouchpadGesture: false
 
-    // Browser / file-manager coast: after the last touchpad frame, fling with the
-    // sampled velocity. Short delay so ScrollEnd (if any) can fire first.
     Timer {
         id: coastTimer
-        interval: 48
+        interval: 40
         repeat: false
         onTriggered: root.coast()
     }
@@ -51,25 +43,31 @@ Item {
     function tuneFlickable() {
         if (!flickable)
             return
-        // Sub-pixel motion — integer snapping feels "stepped" on a touchpad.
         flickable.pixelAligned = false
-        // Longer, softer deceleration (lower = coasts farther). Defaults feel abrupt.
-        if (flickable.flickDeceleration > 1800 || flickable.flickDeceleration <= 0)
-            flickable.flickDeceleration = 1500
-        if (flickable.maximumFlickVelocity < 5000)
-            flickable.maximumFlickVelocity = 5000
+        // Android / Material lists: bounce at the ends, then spring back.
+        flickable.boundsBehavior = Flickable.DragAndOvershootBounds
+        // Lower deceleration = longer coast after a swipe.
+        flickable.flickDeceleration = 950
+        flickable.maximumFlickVelocity = 9000
     }
 
     function clampY(y) {
         return Math.max(scrollTop, Math.min(scrollBottom, y))
     }
 
-    // Moves by dy pixels (positive = down); false when already at that end.
+    // Soft clamp: during a touchpad swipe, allow a rubber-band overshoot.
+    function softClampY(y) {
+        if (!inTouchpadGesture)
+            return clampY(y)
+        const maxOver = Math.min(overshootPx, Math.max(48, flickable.height * 0.12))
+        return Math.max(scrollTop - maxOver, Math.min(scrollBottom + maxOver, y))
+    }
+
     function scrollBy(dy, smooth) {
         return scrollTo(flickable.contentY + dy, smooth)
     }
     function scrollTo(y, smooth) {
-        const to = clampY(y)
+        const to = softClampY(y)
         if (Math.abs(to - flickable.contentY) < 0.01)
             return false
         flickable.cancelFlick()
@@ -77,23 +75,40 @@ Item {
         scrolled()
         return true
     }
-    function scrollToTop() { return scrollTo(scrollTop, false) }
-    function scrollToEnd() { return scrollTo(scrollBottom, false) }
+    function scrollToTop() {
+        inTouchpadGesture = false
+        return scrollTo(scrollTop, false)
+    }
+    function scrollToEnd() {
+        inTouchpadGesture = false
+        return scrollTo(scrollBottom, false)
+    }
     function scrollPage(pages) {
+        inTouchpadGesture = false
         return scrollBy(pages * Math.max(lineHeight, flickable.height - 3 * lineHeight), false)
     }
 
     function noteVelocity(dy, continuous) {
         const now = Date.now()
         if (continuous && lastEventMs > 0) {
-            const dt = Math.max(0.004, (now - lastEventMs) / 1000) // seconds, floor ~4 ms
+            const dt = Math.max(0.004, (now - lastEventMs) / 1000)
             const instant = dy / dt
-            // Light EMA so a single noisy frame does not launch a wild fling.
-            velocityY = velocityY * 0.55 + instant * 0.45
+            // Prefer recent motion so a fast swipe launches a strong fling.
+            velocityY = velocityY * 0.4 + instant * 0.6
         } else if (!continuous) {
             velocityY = 0
         }
         lastEventMs = now
+    }
+
+    function springBackIfNeeded() {
+        const y = flickable.contentY
+        if (y >= scrollTop - 0.5 && y <= scrollBottom + 0.5)
+            return false
+        // Built-in rebound for DragAndOvershootBounds.
+        flickable.returnToBounds()
+        scrolled()
+        return true
     }
 
     function coast() {
@@ -101,15 +116,18 @@ Item {
         const v = velocityY
         velocityY = 0
         lastEventMs = 0
-        // Ignore tiny leftover motion (finger stopped).
-        if (Math.abs(v) < 120)
+
+        if (springBackIfNeeded())
+            return
+
+        if (Math.abs(v) < 90)
             return
         if (flickable.contentY <= scrollTop + 0.5 && v < 0)
             return
         if (flickable.contentY >= scrollBottom - 0.5 && v > 0)
             return
-        // flick yVelocity moves contentY in the same sign (positive → scroll down).
-        flickable.flick(0, v)
+        // Boosted fling — Android RecyclerView style swipe coast.
+        flickable.flick(0, v * flingBoost)
     }
 
     function isTouchpadEvent(event) {
@@ -117,8 +135,6 @@ Item {
             return true
         if (event.pixelDelta && event.pixelDelta.y !== 0)
             return true
-        // Wayland often tags the gesture with a scroll phase even when pixelDelta
-        // rounds to 0 for a frame (Qt QTBUG-149567 class of events).
         if (event.phase !== undefined && event.phase !== Qt.NoScrollPhase)
             return true
         return false
@@ -126,10 +142,8 @@ Item {
 
     WheelHandler {
         id: handler
-        // Parent Item sits in the Flickable; null target → handle for that parent.
         target: null
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        // Keep active across gaps between touchpad frames so one gesture stays continuous.
         activeTimeout: 80
 
         onWheel: (event) => {
@@ -145,24 +159,20 @@ Item {
                     coastTimer.stop()
                 }
 
-                // Prefer real pixels. When a frame rounds pixelDelta to 0 but angleDelta
-                // still carries the motion (Wayland/Cocoa), use a gentle angle→px mapping
-                // — NOT the mouse notch size, which feels hard-coded on a pad.
                 if (event.pixelDelta.y !== 0) {
-                    dy = -event.pixelDelta.y * (event.inverted ? -1 : 1)
+                    dy = -event.pixelDelta.y * root.pixelScale * (event.inverted ? -1 : 1)
                 } else if (event.angleDelta.y !== 0) {
-                    // angleDelta is 1/8 degree units; /8 ≈ pixels on many pads.
-                    dy = -event.angleDelta.y / 8 * (event.inverted ? -1 : 1)
+                    // angleDelta /8 ≈ px; then same gain as pixel path.
+                    dy = -event.angleDelta.y / 8 * root.pixelScale * (event.inverted ? -1 : 1)
                 } else {
-                    // Zero-pixel frame inside a gesture: still accept so Flickable does not
-                    // start its own mid-gesture flick.
                     event.accepted = root.inTouchpadGesture || event.phase !== Qt.NoScrollPhase
                     if (event.phase === Qt.ScrollEnd)
                         root.coast()
                     return
                 }
 
-                const moved = root.scrollBy(dy, false)
+                // Always accept during a gesture so overscroll bounce frames still land.
+                root.scrollBy(dy, false)
                 root.noteVelocity(dy, true)
                 root.inTouchpadGesture = true
 
@@ -170,14 +180,12 @@ Item {
                     coastTimer.stop()
                     root.coast()
                 } else {
-                    // No ScrollEnd on some compositors — coast shortly after the last frame.
                     coastTimer.restart()
                 }
-                event.accepted = moved === true || root.inTouchpadGesture
+                event.accepted = true
                 return
             }
 
-            // Discrete mouse wheel notch.
             coastTimer.stop()
             root.velocityY = 0
             root.lastEventMs = 0
