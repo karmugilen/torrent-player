@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import TorrentPlayer 1.0
 
 Page {
     id: page
@@ -10,19 +11,61 @@ Page {
 
     // Keyboard actions on the selected card.
     readonly property string currentKey: grid.currentItem ? grid.currentItem.cardKey : ""
+    property string kindFilter: "all"
+    property string sortMode: "recent"
+    property bool searchOpen: false
+    readonly property bool filtersShown: library.count >= 4 || search.text !== "" || kindFilter !== "all" || sortMode !== "recent" || searchOpen
+
+    function openSearch() {
+        searchOpen = true
+        search.forceActiveFocus()
+    }
+    function sortLabel(mode) {
+        switch (mode) {
+        case "name": return qsTr("Name")
+        case "progress": return qsTr("Progress")
+        case "status": return qsTr("Status")
+        default: return qsTr("Recent")
+        }
+    }
+    function emptyTitle() {
+        if (library.count === 0)
+            return qsTr("No downloads yet")
+        if (search.text !== "")
+            return qsTr("No matching downloads")
+        switch (kindFilter) {
+        case "active": return qsTr("No active downloads")
+        case "ready": return qsTr("No ready downloads")
+        case "attention": return qsTr("Nothing needs attention")
+        default: return qsTr("No matching downloads")
+        }
+    }
+    function emptyBody() {
+        if (library.count === 0)
+            return qsTr("Add a magnet link, a link to a .torrent file, or a .torrent file from your computer. You can also drop one here.")
+        if (search.text !== "")
+            return qsTr("No items match '%1'. Try another search term.").arg(search.text)
+        return qsTr("There are no downloads matching this filter.")
+    }
+
     Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && page.currentKey !== "" && !search.activeFocus; onActivated: win.play(page.currentKey) }
     Shortcut { sequences: ["Return", "Enter"]; context: Qt.ApplicationShortcut; enabled: win.onLibrary && page.currentKey !== "" && !search.activeFocus; onActivated: win.openTorrent(page.currentKey) }
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && page.currentKey !== "" && !search.activeFocus; onActivated: library.togglePause(page.currentKey) }
     Shortcut { sequence: "Delete"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && page.currentKey !== "" && !search.activeFocus; onActivated: win.confirmRemove(page.currentKey) }
     Shortcut { sequences: ["/", "Ctrl+F"]; context: Qt.ApplicationShortcut; enabled: win.onLibrary; onActivated: page.openSearch() }
+    Shortcut { sequence: "Home"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && grid.count > 0 && !search.activeFocus; onActivated: { grid.currentIndex = 0; grid.forceActiveFocus() } }
+    Shortcut { sequence: "End"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && grid.count > 0 && !search.activeFocus; onActivated: { grid.currentIndex = grid.count - 1; grid.forceActiveFocus() } }
+
+    LibraryProxyModel {
+        id: libraryProxy
+        sourceModel: library
+        nameFilter: search.text
+        kindFilter: page.kindFilter
+        sortMode: page.sortMode
+    }
 
     // On a narrow window search hides behind an icon and opens as its own row.
-    property bool searchOpen: false
     readonly property bool searchShown: library.count > 0 && (!win.compact || searchOpen || search.text !== "")
-    function openSearch() {
-        searchOpen = true
-        search.forceActiveFocus()
-    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -34,8 +77,8 @@ Page {
             id: header
             readonly property bool narrow: win.compact
             Layout.fillWidth: true
-            Layout.margins: win.pageMargin
-            Layout.bottomMargin: narrow ? 8 : 12
+            Layout.margins: win.height < 400 ? 8 : win.pageMargin
+            Layout.bottomMargin: win.height < 400 ? 4 : (narrow ? 8 : 12)
             columns: narrow ? 4 : 7
             columnSpacing: narrow ? 4 : 16
             rowSpacing: 4
@@ -45,7 +88,7 @@ Page {
                 Layout.fillWidth: true
                 text: "Torrent Player"
                 elide: Text.ElideRight
-                font.pixelSize: header.narrow ? 20 : 24
+                font.pixelSize: win.height < 400 ? 16 : (header.narrow ? 20 : 24)
                 font.weight: Font.DemiBold
                 color: win.textColor
             }
@@ -68,7 +111,7 @@ Page {
                 Layout.minimumWidth: header.narrow ? 0 : 160
                 visible: page.searchShown
                 placeholderText: qsTr("Search downloads")
-                onTextChanged: libraryView.setFilterFixedString(text)
+                Accessible.name: qsTr("Search downloads")
                 Keys.onEscapePressed: { text = ""; page.searchOpen = false; grid.forceActiveFocus() }
                 Keys.onDownPressed: grid.forceActiveFocus()
             }
@@ -118,8 +161,110 @@ Page {
                     id: moreMenu
                     Material.roundedScale: theme.radius
                     MenuItem { text: qsTr("Open file"); onTriggered: picker.open("torrent") }
+                    MenuItem { text: qsTr("Pause all"); enabled: library.activeCount > 0; onTriggered: library.pauseAll() }
+                    MenuItem { text: qsTr("Resume all"); onTriggered: library.resumeAll() }
+                    MenuSeparator {}
                     MenuItem { text: qsTr("Settings"); onTriggered: win.openSettings() }
                 }
+            }
+        }
+
+        // Filter chips and sort, matching Android LibraryScreen (shown once the library has a few items).
+        RowLayout {
+            id: filterBar
+            Layout.fillWidth: true
+            Layout.leftMargin: win.pageMargin
+            Layout.rightMargin: win.pageMargin
+            Layout.bottomMargin: 8
+            visible: page.filtersShown
+            spacing: 8
+
+            Flickable {
+                id: chipFlick
+                Layout.fillWidth: true
+                Layout.preferredHeight: chipRow.implicitHeight
+                contentWidth: chipRow.implicitWidth
+                contentHeight: height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.HorizontalFlick
+                Row {
+                    id: chipRow
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { id: "all", label: qsTr("All") },
+                            { id: "active", label: qsTr("Active") },
+                            { id: "ready", label: qsTr("Ready") },
+                            { id: "attention", label: qsTr("Attention") }
+                        ]
+                        delegate: Button {
+                            required property var modelData
+                            text: modelData.label + " " + libraryProxy.countFor(modelData.id)
+                            flat: page.kindFilter !== modelData.id
+                            highlighted: page.kindFilter === modelData.id
+                            font.pixelSize: 12
+                            implicitHeight: 28
+                            topPadding: 4
+                            bottomPadding: 4
+                            leftPadding: 10
+                            rightPadding: 10
+                            onClicked: page.kindFilter = modelData.id
+                        }
+                    }
+                }
+            }
+
+            Button {
+                id: sortButton
+                flat: true
+                text: qsTr("Sort: %1").arg(page.sortLabel(page.sortMode))
+                font.pixelSize: 12
+                implicitHeight: 28
+                onClicked: sortMenu.popup(sortButton, 0, sortButton.height)
+                Menu {
+                    id: sortMenu
+                    Material.roundedScale: theme.radius
+                    Repeater {
+                        model: [
+                            { id: "recent", label: qsTr("Recent") },
+                            { id: "name", label: qsTr("Name") },
+                            { id: "progress", label: qsTr("Progress") },
+                            { id: "status", label: qsTr("Status") }
+                        ]
+                        delegate: MenuItem {
+                            required property var modelData
+                            text: modelData.label
+                            checkable: true
+                            checked: page.sortMode === modelData.id
+                            onTriggered: page.sortMode = modelData.id
+                        }
+                    }
+                }
+            }
+
+            ToolButton {
+                visible: !header.narrow && library.count > 0
+                text: "❚❚"
+                font.pixelSize: 12
+                implicitWidth: 32
+                implicitHeight: 28
+                enabled: library.activeCount > 0
+                Accessible.name: qsTr("Pause all")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Pause all")
+                onClicked: library.pauseAll()
+            }
+            ToolButton {
+                visible: !header.narrow && library.count > 0
+                text: "▶"
+                font.pixelSize: 12
+                implicitWidth: 32
+                implicitHeight: 28
+                Accessible.name: qsTr("Resume all")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Resume all")
+                onClicked: library.resumeAll()
             }
         }
 
@@ -131,14 +276,18 @@ Page {
             Layout.rightMargin: win.pageMargin - 8
             clip: true
             focus: true
-            model: libraryView
+            model: libraryProxy
             keyNavigationEnabled: true
             // One column on a narrow window; on a huge one, cards stay near 300-420 px.
             readonly property int columns: Math.max(1, Math.floor(width / 300))
             cellWidth: Math.floor(width / columns)
             // A short window trims the picture so a whole card still fits.
-            readonly property int pictureHeight: Math.max(72, Math.min(Math.round((cellWidth - 18) * 9 / 16), height - 106))
-            cellHeight: pictureHeight + 106
+            readonly property int pictureHeight: {
+                const minPic = win.height < 400 ? 36 : 72
+                const chrome = win.height < 400 ? 72 : 106
+                return Math.max(minPic, Math.min(Math.round((cellWidth - 18) * 9 / 16), Math.max(minPic, height - chrome)))
+            }
+            cellHeight: pictureHeight + (win.height < 400 ? 72 : 106)
             ScrollBar.vertical: ScrollBar {}
             delegate: TorrentCard {
                 pictureHeight: grid.pictureHeight
@@ -175,7 +324,7 @@ Page {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
-                text: library.count === 0 ? qsTr("No downloads yet") : qsTr("No matching downloads")
+                text: page.emptyTitle()
                 font.pixelSize: 20
                 color: win.textColor
             }
@@ -184,9 +333,7 @@ Page {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 color: win.muted
-                text: library.count === 0
-                      ? qsTr("Add a magnet link, a link to a .torrent file, or a .torrent file from your computer. You can also drop one here.")
-                      : qsTr("No items match '%1'. Try another search term.").arg(search.text)
+                text: page.emptyBody()
             }
             Flow {
                 Layout.alignment: Qt.AlignHCenter
@@ -196,6 +343,14 @@ Page {
                 spacing: 12
                 Button { text: qsTr("Paste a link"); highlighted: true; onClicked: win.openAdd(library.clipboardText()) }
                 Button { text: qsTr("Open torrent file"); flat: true; onClicked: picker.open("torrent") }
+            }
+            Button {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: 4
+                visible: library.count > 0 && page.kindFilter !== "all"
+                text: qsTr("Show all")
+                flat: true
+                onClicked: page.kindFilter = "all"
             }
             Label {
                 Layout.alignment: Qt.AlignHCenter
