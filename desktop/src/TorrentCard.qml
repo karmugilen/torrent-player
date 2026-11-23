@@ -11,15 +11,24 @@ Item {
     readonly property string cardKey: model.key
     signal clicked()
 
+    function pauseOrRetry() {
+        if (model.state === "error")
+            library.retry(model.key)
+        else
+            library.togglePause(model.key)
+    }
+
     Rectangle {
         id: body
         anchors.fill: parent
         anchors.margins: 8
         radius: win.radius
-        color: hover.hovered ? win.surfaceHigh : win.surface
-        border.color: card.current ? theme.accent : win.line
+        color: hover.hovered || card.current ? win.surfaceHigh : win.surface
+        border.color: card.current ? theme.accent : (hover.hovered ? Qt.lighter(win.line, 1.35) : win.line)
         border.width: card.current ? 2 : 1
         clip: true
+        Behavior on color { ColorAnimation { duration: 90 } }
+        Behavior on border.color { ColorAnimation { duration: 90 } }
 
         // 16:9 picture: the poster or a frame from the video.
         Rectangle {
@@ -56,6 +65,10 @@ Item {
                 font.pixelSize: 24
                 Material.background: theme.accent
                 Material.foreground: theme.accentForeground
+                Accessible.name: qsTr("Play")
+                ToolTip.text: qsTr("Play")
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
                 onClicked: win.play(model.key)
             }
             // Direct Play streams only: nothing is saved to Downloads.
@@ -97,6 +110,7 @@ Item {
             spacing: 6
 
             Label {
+                id: nameLabel
                 Layout.fillWidth: true
                 text: model.name
                 elide: Text.ElideRight
@@ -119,6 +133,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
                 Label {
+                    id: statusLabel
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     color: model.state === "error" ? win.danger : win.muted
@@ -138,16 +153,20 @@ Item {
                         }
                         return parts.join(" · ")
                     }
+                    ToolTip.text: text
+                    ToolTip.visible: hover.hovered && truncated && text !== ""
+                    ToolTip.delay: 700
                 }
                 ToolButton {
                     visible: model.state !== "done" && (hover.hovered || card.current)
-                    text: model.state === "paused" ? "▶" : "❚❚"
+                    text: model.state === "error" ? "↻" : (model.state === "paused" ? "▶" : "❚❚")
                     font.pixelSize: 11
                     implicitWidth: 32
                     implicitHeight: 28
-                    ToolTip.text: model.state === "paused" ? qsTr("Resume") : qsTr("Pause")
+                    Accessible.name: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
+                    ToolTip.text: Accessible.name
                     ToolTip.visible: hovered
-                    onClicked: model.state === "error" ? library.retry(model.key) : library.togglePause(model.key)
+                    onClicked: card.pauseOrRetry()
                 }
             }
         }
@@ -166,8 +185,13 @@ Item {
             Material.roundedScale: theme.radius
             MenuItem { text: qsTr("Play"); enabled: model.hasVideo; onTriggered: win.play(model.key) }
             MenuItem { text: qsTr("Details"); onTriggered: win.openTorrent(model.key) }
-            MenuItem { text: model.state === "paused" ? qsTr("Resume") : qsTr("Pause"); enabled: model.state !== "done"; onTriggered: library.togglePause(model.key) }
-            MenuItem { text: qsTr("Retry"); visible: model.state === "error"; height: visible ? implicitHeight : 0; onTriggered: library.retry(model.key) }
+            MenuItem {
+                text: model.state === "error" ? qsTr("Retry")
+                      : model.state === "paused" ? qsTr("Resume") : qsTr("Pause")
+                enabled: model.state !== "done"
+                onTriggered: card.pauseOrRetry()
+            }
+            MenuItem { text: qsTr("Peers"); onTriggered: win.openPeers(model.key) }
             MenuItem { text: qsTr("Open folder"); onTriggered: library.openFolder(model.key) }
             MenuItem { text: qsTr("Copy magnet link"); onTriggered: { library.copyMagnet(model.key); win.toast(qsTr("Magnet link copied")) } }
             MenuSeparator {}
@@ -179,5 +203,9 @@ Item {
         anchors.fill: body
         acceptedButtons: Qt.NoButton
         cursorShape: Qt.PointingHandCursor
+        hoverEnabled: true
+        ToolTip.delay: 900
+        ToolTip.visible: containsMouse && !menu.visible && model.name !== ""
+        ToolTip.text: model.name + " — " + win.stateLabel(model.state)
     }
 }
