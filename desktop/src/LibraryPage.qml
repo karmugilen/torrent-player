@@ -292,6 +292,16 @@ Page {
             }
             cellHeight: useRow ? 64 : (pictureHeight + (win.height < 400 ? 80 : 106))
             ScrollBar.vertical: ScrollBar {}
+            WheelScroll {
+                id: gridScroller
+                flickable: grid
+                lineHeight: Math.max(40, Math.round(grid.cellHeight / 3))
+            }
+            // Page keys scroll the grid; arrows still move the current card.
+            Shortcut { sequence: "PgDown"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && !search.activeFocus; onActivated: gridScroller.scrollPage(1) }
+            Shortcut { sequence: "PgUp"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && !search.activeFocus; onActivated: gridScroller.scrollPage(-1) }
+            Shortcut { sequence: "Home"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && !search.activeFocus; onActivated: gridScroller.scrollToTop() }
+            Shortcut { sequence: "End"; context: Qt.ApplicationShortcut; enabled: win.onLibrary && !search.activeFocus; onActivated: gridScroller.scrollToEnd() }
             delegate: TorrentCard {
                 pictureHeight: grid.pictureHeight
                 width: grid.cellWidth
@@ -316,7 +326,7 @@ Page {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
-
+        WheelScroll { flickable: emptyFlick }
         ColumnLayout {
             id: empty
             width: Math.min(440, emptyFlick.width - 32)

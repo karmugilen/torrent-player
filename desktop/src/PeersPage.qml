@@ -35,6 +35,14 @@ Page {
         return swarm.sortAscending ? " ↑" : " ↓"
     }
 
+    readonly property bool scrollKeys: page.StackView.status === StackView.Active && !win.dialogOpen
+    Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: peersScroller.scrollBy(3 * peersScroller.lineHeight, true) }
+    Shortcut { sequence: "Up"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: peersScroller.scrollBy(-3 * peersScroller.lineHeight, true) }
+    Shortcut { sequence: "PgDown"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: peersScroller.scrollPage(1) }
+    Shortcut { sequence: "PgUp"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: peersScroller.scrollPage(-1) }
+    Shortcut { sequence: "Home"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: peersScroller.scrollToTop() }
+    Shortcut { sequence: "End"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: peersScroller.scrollToEnd() }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -95,6 +103,12 @@ Page {
             contentHeight: body.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            WheelScroll {
+                id: peersScroller
+                flickable: flick
+                lineHeight: 40
+            }
 
             ColumnLayout {
                 id: body
