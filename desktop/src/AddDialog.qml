@@ -28,9 +28,24 @@ Dialog {
         if (text !== "")
             adder.start(text)
         else
-            input.forceActiveFocus()
+            Qt.callLater(function() { input.forceActiveFocus(); input.selectAll() })
     }
 
+    function continueOrConfirm() {
+        if (adder.state === "idle" || adder.state === "error") {
+            if (input.text.trim() !== "")
+                adder.start(input.text)
+            return
+        }
+        if (adder.state === "choose" && adder.selectedCount > 0) {
+            if (settings.directPlayDefault && adder.selectedHasVideo)
+                adder.confirm(true)
+            else if (adder.selectedBytes <= adder.freeBytes)
+                adder.confirm(false)
+        }
+    }
+
+    onOpened: if (adder.state === "idle" || adder.state === "error") input.forceActiveFocus()
     onClosed: {
         if (adder.state !== "idle")
             adder.cancel()
@@ -39,11 +54,25 @@ Dialog {
 
     readonly property var shownFiles: adder.files
 
+    // Enter continues; Esc cancels (closePolicy). Shortcuts only while this dialog is up.
+    Shortcut {
+        sequence: "Return"
+        enabled: dialog.visible && !(fileList.activeFocus)
+        onActivated: dialog.continueOrConfirm()
+    }
+    Shortcut {
+        sequence: "Enter"
+        enabled: dialog.visible && !(fileList.activeFocus)
+        onActivated: dialog.continueOrConfirm()
+    }
+
     header: Label {
         padding: dialog.narrow ? 16 : 24
         bottomPadding: 0
         elide: Text.ElideRight
-        text: adder.state === "choose" ? qsTr("Choose files") : qsTr("Add download")
+        text: adder.state === "choose" ? qsTr("Choose files")
+              : adder.state === "error" ? qsTr("Could not add")
+              : qsTr("Add download")
         font.pixelSize: 20
         font.weight: Font.DemiBold
         color: win.textColor
@@ -79,19 +108,29 @@ Dialog {
                     id: input
                     Layout.fillWidth: true
                     placeholderText: qsTr("Magnet link or torrent URL")
-                    onAccepted: if (text.trim() !== "") adder.start(text)
+                    Accessible.name: qsTr("Magnet link or torrent URL")
+                    onAccepted: dialog.continueOrConfirm()
+                    Keys.onEscapePressed: dialog.close()
                 }
-                Label {
+                Rectangle {
                     Layout.fillWidth: true
-                    visible: adder.state === "error"
-                    text: adder.error
-                    color: win.danger
-                    wrapMode: Text.Wrap
+                    visible: adder.state === "error" && adder.error !== ""
+                    radius: win.smallRadius
+                    color: "#2a1215"
+                    border.color: win.danger
+                    implicitHeight: errorLabel.implicitHeight + 16
+                    Label {
+                        id: errorLabel
+                        anchors { fill: parent; margins: 8 }
+                        text: adder.error
+                        color: win.danger
+                        wrapMode: Text.Wrap
+                    }
                 }
                 GridLayout {
                     Layout.fillWidth: true
                     columns: dialog.narrow ? 1 : 2
-                    rowSpacing: 0
+                    rowSpacing: 4
                     Flow {
                         Layout.fillWidth: true
                         spacing: 4
@@ -104,6 +143,7 @@ Dialog {
                         layoutDirection: Qt.RightToLeft
                         spacing: 4
                         Button {
+                            id: continueBtn
                             text: qsTr("Continue")
                             highlighted: true
                             enabled: input.text.trim() !== ""
@@ -178,6 +218,9 @@ Dialog {
                     font.pixelSize: 15
                     font.weight: Font.Medium
                     elide: Text.ElideMiddle
+                    ToolTip.text: adder.name
+                    ToolTip.visible: truncated && hoverHandler.hovered
+                    HoverHandler { id: hoverHandler }
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -202,7 +245,7 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.minimumHeight: Math.min(160, Math.max(96, win.height * 0.4))
+                    Layout.minimumHeight: Math.min(160, Math.max(72, Math.min(240, win.height * 0.35)))
                     radius: win.radius
                     color: win.surface
                     border.color: win.line
@@ -212,9 +255,11 @@ Dialog {
                         anchors.fill: parent
                         anchors.margins: 1
                         clip: true
+                        focus: true
                         // A count model keeps the scroll position when a tick changes the list.
                         model: dialog.shownFiles.length
                         ScrollBar.vertical: ScrollBar {}
+                        KeyNavigation.tab: downloadBtn
                         delegate: ItemDelegate {
                             id: row
                             required property int index
@@ -276,7 +321,7 @@ Dialog {
                 GridLayout {
                     Layout.fillWidth: true
                     columns: dialog.narrow ? 1 : 2
-                    rowSpacing: 0
+                    rowSpacing: 4
                     Label {
                         Layout.fillWidth: true
                         elide: Text.ElideMiddle
@@ -303,6 +348,7 @@ Dialog {
                         }
                         // The default choice (Settings: When adding a torrent) is the highlighted one.
                         Button {
+                            id: downloadBtn
                             readonly property bool preferred: !(settings.directPlayDefault && adder.selectedHasVideo)
                             text: qsTr("Download")
                             flat: !preferred
