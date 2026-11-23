@@ -144,7 +144,7 @@ Page {
         contentHeight: column.height + 48
         clip: true
         // WheelScroll retunes bounds/deceleration for touchpad fling + edge bounce.
-        boundsBehavior: Flickable.StopAtBounds
+        boundsBehavior: Flickable.DragAndOvershootBounds
         ScrollBar.vertical: ScrollBar { policy: settingsFlick.contentHeight > settingsFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
         WheelScroll {
             flickable: settingsFlick

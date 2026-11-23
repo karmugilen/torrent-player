@@ -36,6 +36,8 @@
 #include <QNetworkInformation>
 #include <QPainter>
 #include <QSignalSpy>
+#include <QQmlEngine>
+#include <QQmlComponent>
 
 static QJsonObject file(int index, const QString &path, double length, const QString &type = {}) {
     return {{"index", index}, {"name", path.section('/', -1)}, {"path", path}, {"length", length}, {"type", type}};
@@ -1921,6 +1923,28 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
         QCOMPARE(json.value("notifyDownloads").toBool(), true);
+    }
+
+    void wheelScrollLoadsAndTunesFlickable() {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(
+            "import QtQuick\n"
+            "Flickable {\n"
+            "    id: f\n"
+            "    width: 400; height: 400; contentHeight: 2000\n"
+            "    WheelScroll { id: ws; flickable: f }\n"
+            "}\n",
+            QUrl("qrc:/test_ws.qml"));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY(root);
+        auto *flick = qobject_cast<QQuickItem *>(root.data());
+        QVERIFY(flick);
+        // boundsBehavior: DragAndOvershootBounds is 3
+        QCOMPARE(flick->property("boundsBehavior").toInt(), 3);
+        QCOMPARE(flick->property("pixelAligned").toBool(), false);
+        QCOMPARE(flick->property("flickDeceleration").toDouble(), 750.0);
     }
 };
 
