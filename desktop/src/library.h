@@ -66,6 +66,7 @@ public:
         int lastFile = -1;
         QJsonObject watchedAt; // file index -> when its place was last saved, ms since epoch (bookmarkUpdatedAt)
         bool directPlay = false; // stream only (storageMode "stream"); nothing saved to Downloads
+        bool completed = false;  // a download whose selected files were all verified (notified once)
 
         // Live, from the engine.
         QString id;
@@ -87,12 +88,14 @@ public:
         QJsonObject nextPreload; // engine's Play next warm-up: {fileIndex, active, ready}
         QString error;
         QSet<int> exporting;
+        QSet<int> exportFailed; // not tried again until Retry or a new save folder
         int thumbnailAttempts = 0;
         bool thumbnailBusy = false;
         qint64 thumbnailTriedAt = 0;
     };
 
     Library(Engine *engine, const QString &dataDirectory, const QString &saveDirectory, QObject *parent = nullptr);
+    ~Library() override;
     // RAM cache size, idle drop and the active-transfer count go through these settings.
     // Without them the policy defaults apply.
     void setSettings(Settings *settings);
@@ -154,6 +157,9 @@ public:
     static QJsonObject toJson(const Entry &entry);
     static Entry fromJson(const QJsonObject &object);
     static QString displayState(const Entry &entry);
+    // A download (not Direct Play) whose selected files are all verified, as Android's
+    // COMPLETED lifecycle state: needs live file status, not while checking.
+    static bool isComplete(const Entry &entry);
 
     // Android's play rules, pure, exposed for tests.
     // The saved place: 0 within 3 s of the end, else clamped to [0, duration].
@@ -175,6 +181,10 @@ public:
     static int activeTransfers(const QList<Entry> &entries);
     // The /play body for this file, with the policy's play flags.
     static QJsonObject playBody(const Entry &entry, int fileIndex, const QJsonObject &playPolicy);
+
+    // Deletes the files this app saved for the entry (never anything else) and the
+    // folders that leaves empty, up to the save folder.
+    static void deleteExported(const QStringList &paths, const QString &saveDirectory);
 
     QString partPath(const QString &key, int fileIndex) const;
     QString exportPath(const Entry &entry, int fileIndex) const;
@@ -199,6 +209,10 @@ signals:
     // Everything the player needs to open a file.
     void playReady(const QVariantMap &media);
     void message(const QString &text);
+    // For desktop notifications: a download finished (once per download), or went from
+    // working to failed (the engine's error, or saving to the Downloads folder failed).
+    void downloadFinished(const QString &key, const QString &name);
+    void downloadFailed(const QString &key, const QString &name, const QString &error);
 
 private:
     void load();
@@ -216,6 +230,7 @@ private:
     qint64 streamCacheBytes() const;
     void poll();
     void update(Entry &entry, const QJsonObject &status);
+    void setError(Entry &entry, const QString &error);
     void exportFinished(Entry &entry);
     void makeThumbnail(Entry &entry);
     void finishThumbnail(const QString &key, const QString &path);

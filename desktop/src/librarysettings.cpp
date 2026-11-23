@@ -27,6 +27,8 @@ void Library::setSaveDirectory(const QString &path) {
         return;
     QDir().mkpath(cleaned);
     m_saveDirectory = cleaned;
+    for (Entry &e : m_entries)
+        e.exportFailed.clear();
     emit saveDirectoryChanged();
     emit message(tr("New downloads will be saved to %1").arg(m_saveDirectory));
 }
@@ -43,15 +45,10 @@ void Library::resumeAll() {
 
 void Library::deleteDownloadedFiles() {
     for (Entry &e : m_entries) {
+        QStringList paths;
         for (int index : e.exported)
-            QFile::remove(exportPath(e, index));
-        const QString root =
-            e.files.size() > 1 ? exportPath(e, e.files.first().toObject().value("index").toInt()) : QString();
-        if (!root.isEmpty()) {
-            QDir dir = QFileInfo(root).dir();
-            while (dir.absolutePath().startsWith(m_saveDirectory + "/") && dir.isEmpty() && dir.rmdir("."))
-                dir.cdUp();
-        }
+            paths << exportPath(e, index);
+        deleteExported(paths, m_saveDirectory);
         e.exported.clear();
     }
     save();
