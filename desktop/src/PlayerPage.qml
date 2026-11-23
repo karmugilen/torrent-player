@@ -61,7 +61,8 @@ Page {
         pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
         previous: "M6 6h2v12H6zm3.5 6l8.5 6V6z",
         next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
-        replay: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
+        replay10: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8zm-1.1 11H10v-3.26L9 13v-.7l1.8-.6h.1V16zm4.3-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82v.74zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.11-.32.04-.29.04-.48v-.97z",
+        forward10: "M4 13c0 4.4 3.6 8 8 8s8-3.6 8-8h-2c0 3.3-2.7 6-6 6s-6-2.7-6-6 2.7-6 6-6v4l5-5-5-5v4c-4.4 0-8 3.6-8 8zm6.8 3H10v-3.3L9 13v-.7l1.8-.6h.1V16zm4.3-1.8c0 .3 0 .6-.1.8l-.3.6s-.3.3-.5.3-.4.1-.6.1-.4 0-.6-.1-.3-.2-.5-.3-.2-.3-.3-.6-.1-.5-.1-.8v-.7c0-.3 0-.6.1-.8l.3-.6s.3-.3.5-.3.4-.1.6-.1.4 0 .6.1.3.2.5.3.2.3.3.6.1.5.1.8v.7zm-.8-.8v-.5s-.1-.2-.1-.3-.1-.1-.2-.2-.2-.1-.3-.1-.2 0-.3.1l-.2.2s-.1.2-.1.3v2s.1.2.1.3.1.1.2.2.2.1.3.1.2 0 .3-.1l.2-.2s.1-.2.1-.3v-1.5z",
         volume: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
         volumeLow: "M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z",
         muted: "M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z",
@@ -83,11 +84,9 @@ Page {
         property string path
         property color color: "white"
         property real size: 24
-        property bool flip: false
         implicitWidth: size
         implicitHeight: size
         preferredRendererType: Shape.CurveRenderer
-        transform: Scale { origin.x: icon.size / 2; xScale: icon.flip ? -1 : 1 }
         ShapePath {
             strokeColor: "transparent"
             strokeWidth: 0
@@ -102,8 +101,6 @@ Page {
         property string iconPath
         property string tip
         property real iconSize: 24
-        property bool flip: false
-        property string badge: ""        // small number on the icon (the 10 of "back 10 s")
         focusPolicy: Qt.NoFocus
         padding: 6
         implicitWidth: iconSize + 2 * padding + 4
@@ -113,17 +110,7 @@ Page {
                 anchors.centerIn: parent
                 path: button.iconPath
                 size: button.iconSize
-                flip: button.flip
                 color: button.enabled ? "white" : Qt.rgba(1, 1, 1, 0.35)
-            }
-            Label {
-                anchors.centerIn: parent
-                anchors.verticalCenterOffset: button.iconSize * 0.08
-                visible: button.badge !== ""
-                text: button.badge
-                color: "white"
-                font.pixelSize: Math.max(9, Math.round(button.iconSize * 0.3))
-                font.weight: Font.DemiBold
             }
         }
         ToolTip.text: tip
@@ -396,8 +383,12 @@ Page {
         closeMenus()
         // Near the end counts as watched: the full length is saved, which the library keeps
         // as place 0 and marks watched, so Continue moves on to the next episode.
-        const nearEnd = player.duration > 0 && (player.eof || player.position > player.duration * 0.95)
-        library.savePosition(torrentKey, media.fileIndex, nearEnd ? player.duration : player.position,
+        // Closed before the file opened (or a quick episode switch): keep the place it had,
+        // not 0. A seek still on its way counts as where the viewer is.
+        const opened = player.loaded && player.duration > 0
+        const at = !opened ? (media.startMs || 0) : pendingSeekMs >= 0 ? pendingSeekMs : player.position
+        const nearEnd = opened && (player.eof || at > player.duration * 0.95)
+        library.savePosition(torrentKey, media.fileIndex, nearEnd ? player.duration : at,
                              player.duration > 0 ? player.duration : -1)
         player.stop()
         // The next episode replaces this page: it keeps full screen and PiP as they are.
@@ -825,6 +816,7 @@ Page {
         Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
         IconButton {
             anchors.centerIn: parent
+            visible: !page.showWaiting
             iconPath: player.paused ? page.icons.play : page.icons.pause
             iconSize: 40
             tip: player.paused ? qsTr("Play") : qsTr("Pause")
@@ -1054,14 +1046,14 @@ Page {
                     tip: qsTr("Previous episode (Shift+N)")
                     onClicked: page.previousEpisode()
                 }
-                IconButton { iconPath: page.icons.replay; iconSize: 28; badge: "10"; tip: qsTr("Back 10 seconds (←)"); onClicked: page.seekBy(-10000) }
+                IconButton { iconPath: page.icons.replay10; iconSize: 28; tip: qsTr("Back 10 seconds (←)"); onClicked: page.seekBy(-10000) }
                 IconButton {
                     iconPath: player.paused ? page.icons.play : page.icons.pause
                     iconSize: 30
                     tip: player.paused ? qsTr("Play (Space)") : qsTr("Pause (Space)")
                     onClicked: page.togglePlay()
                 }
-                IconButton { iconPath: page.icons.replay; iconSize: 28; flip: true; badge: "10"; tip: qsTr("Forward 10 seconds (→)"); onClicked: page.seekBy(10000) }
+                IconButton { iconPath: page.icons.forward10; iconSize: 28; tip: qsTr("Forward 10 seconds (→)"); onClicked: page.seekBy(10000) }
                 IconButton {
                     visible: page.playlist.length > 1 && !page.tiny
                     enabled: page.hasNext
