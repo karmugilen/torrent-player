@@ -31,6 +31,14 @@ Page {
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: page.StackView.status === StackView.Active && !win.dialogOpen && !page.searching; onActivated: library.togglePause(torrentKey) }
     Shortcut { sequence: "Delete"; context: Qt.ApplicationShortcut; enabled: page.StackView.status === StackView.Active && !win.dialogOpen && !page.searching; onActivated: win.confirmRemove(torrentKey) }
     Shortcut { sequences: ["/", "Ctrl+F"]; context: Qt.ApplicationShortcut; enabled: page.StackView.status === StackView.Active && !win.dialogOpen; onActivated: if (files.headerItem) files.headerItem.focusSearch() }
+    // Scrolling keys; the search field keeps them while it has focus.
+    readonly property bool scrollKeys: page.StackView.status === StackView.Active && !win.dialogOpen && !page.searching
+    Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: scroller.scrollBy(3 * scroller.lineHeight, true) }
+    Shortcut { sequence: "Up"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: scroller.scrollBy(-3 * scroller.lineHeight, true) }
+    Shortcut { sequence: "PgDown"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: scroller.scrollPage(1) }
+    Shortcut { sequence: "PgUp"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: scroller.scrollPage(-1) }
+    Shortcut { sequence: "Home"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: scroller.scrollToTop() }
+    Shortcut { sequence: "End"; context: Qt.ApplicationShortcut; enabled: page.scrollKeys; onActivated: scroller.scrollToEnd() }
 
     function groupLabel(group) {
         if (group === "x") return qsTr("Extras")
@@ -154,10 +162,20 @@ Page {
             model: page.shown.length
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
+            // Dragging the bar moves the view without movementStarted.
+            ScrollBar.vertical: ScrollBar { onPressedChanged: if (pressed) files.userScrolled = true }
             footer: Item { width: files.width; height: win.pageMargin }
+            // Set by every way the user scrolls (drag, wheel, touchpad, bar, keys); until
+            // then the view stays at the top while the header grows.
             property bool userScrolled: false
             onMovementStarted: userScrolled = true
+            WheelScroll {
+                id: scroller
+                flickable: files
+                // One notch ≈ three file rows (ItemDelegate height is 56).
+                lineHeight: 56
+                onScrolled: files.userScrolled = true
+            }
 
             header: Item {
                 id: headerBox
