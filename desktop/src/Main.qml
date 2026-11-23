@@ -106,6 +106,82 @@ ApplicationWindow {
             win.requestQuit()
     }
 
+    // ---- Window placement, remembered across launches (Settings.windowState) ----
+    // Wayland and offscreen do not report or accept positions; only the size is kept there.
+    readonly property bool positionKnown: Qt.platform.pluginName !== "wayland" && Qt.platform.pluginName !== "offscreen"
+    property rect normalGeometry: Qt.rect(x, y, width, height)
+    property bool wasMaximized: false
+    property bool placementRestored: false
+    function screenAreas() {
+        const out = []
+        for (const s of Qt.application.screens)
+            out.push({ x: s.virtualX, y: s.virtualY, width: s.width, height: s.height })
+        return out
+    }
+    function restorePlacement() {
+        const saved = settings.restoredWindowState(screenAreas(), minimumWidth, minimumHeight)
+        if (saved.width > 0) {
+            width = saved.width
+            height = saved.height
+            if (positionKnown && saved.x !== undefined) {
+                x = saved.x
+                y = saved.y
+            }
+            normalGeometry = Qt.rect(x, y, width, height)
+            if (saved.maximized) {
+                wasMaximized = true
+                visibility = Window.Maximized
+            }
+        }
+        placementRestored = true
+    }
+    function savePlacement() {
+        if (!placementRestored)
+            return
+        settings.setWindowState(normalGeometry.x, normalGeometry.y, normalGeometry.width, normalGeometry.height,
+                                wasMaximized, positionKnown)
+    }
+    // Sizes settle after a maximize or a tiling change; only a plain window's geometry counts.
+    Timer {
+        id: placementTimer
+        interval: 400
+        onTriggered: {
+            if (win.visibility === Window.Windowed && !win.inPip) {
+                win.normalGeometry = Qt.rect(win.x, win.y, win.width, win.height)
+                win.savePlacement()
+            }
+        }
+    }
+    onXChanged: placementTimer.restart()
+    onYChanged: placementTimer.restart()
+    onWidthChanged: placementTimer.restart()
+    onHeightChanged: placementTimer.restart()
+    onVisibilityChanged: {
+        if (!placementRestored || win.inPip)
+            return
+        if (visibility === Window.Maximized || visibility === Window.Windowed) {
+            wasMaximized = visibility === Window.Maximized
+            savePlacement()
+        }
+    }
+    // Hidden to the tray: a hidden PiP window would stay pinned and tiny.
+    onVisibleChanged: if (!visible && win.inPip && pipWindow) pipWindow.leave()
+    Component.onCompleted: restorePlacement()
+
+    // Reduce motion: page changes cut instead of slide.
+    Transition { id: noMotion }
+    property var stackMotion: ({})
+    function applyMotion() {
+        const names = ["pushEnter", "pushExit", "popEnter", "popExit", "replaceEnter", "replaceExit"]
+        if (Object.keys(stackMotion).length === 0)
+            for (const n of names) stackMotion[n] = stack[n]
+        for (const n of names) stack[n] = settings.reducedEffects ? noMotion : stackMotion[n]
+    }
+    Connections {
+        target: settings
+        function onChanged() { win.applyMotion() }
+    }
+
     onClosing: (close) => {
         if (quitConfirmed)
             return
@@ -204,6 +280,7 @@ ApplicationWindow {
             id: stack
             anchors.fill: parent
             initialItem: LibraryPage {}
+            Component.onCompleted: win.applyMotion()
         }
 
         // Drop a .torrent file or a magnet link anywhere to add it.
@@ -263,7 +340,7 @@ ApplicationWindow {
             color: win.surfaceHigh
             border.color: win.line
             opacity: 0
-            Behavior on opacity { NumberAnimation { duration: 180 } }
+            Behavior on opacity { enabled: !settings.reducedEffects; NumberAnimation { duration: 180 } }
             Label {
                 id: toastLabel
                 anchors.centerIn: parent
