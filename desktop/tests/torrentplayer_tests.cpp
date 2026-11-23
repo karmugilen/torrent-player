@@ -27,6 +27,7 @@
 #include "subtitles.h"
 #include "theme.h"
 #include "translator.h"
+#include "tray.h"
 
 #include <QNetworkInformation>
 #include <QSignalSpy>
@@ -1343,6 +1344,168 @@ private slots:
         // Stable tie-break on key.
         QCOMPARE(LibraryProxyModel::compare("same", 10, 0.5, "paused", "aaa",
                                             "same", 10, 0.5, "paused", "bbb", "recent"), -1);
+    }
+
+    // --- desktop shell: settings persistence, window placement, tray, theme ---
+
+    void reducedEffectsPersistsOnDesktop() {
+        // policy.json marks Reduce motion Android-only; the desktop keeps it anyway.
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.json");
+        {
+            Settings settings(path);
+            QVERIFY(settings.keys().contains("reducedEffects"));
+            QCOMPARE(settings.reducedEffects(), false);
+            settings.setReducedEffects(true);
+            QCOMPARE(settings.reducedEffects(), true);
+            settings.setWindowState(10, 20, 900, 600, true);
+            QVERIFY(settings.save());
+        }
+        Settings settings(path);
+        QCOMPARE(settings.reducedEffects(), true);
+        const QVariantMap window = settings.windowState();
+        QCOMPARE(window.value("width").toInt(), 900);
+        QCOMPARE(window.value("height").toInt(), 600);
+        QCOMPARE(window.value("x").toInt(), 10);
+        QCOMPARE(window.value("maximized").toBool(), true);
+        settings.reset();
+        QCOMPARE(settings.reducedEffects(), false);
+    }
+
+    void windowStateWithoutPosition() {
+        QTemporaryDir dir;
+        Settings settings(dir.filePath("settings.json"));
+        QVERIFY(settings.windowState().isEmpty());
+        QVERIFY(settings.restoredWindowState({}, 360, 240).isEmpty());
+        settings.setWindowState(0, 0, 1000, 700, false, false);
+        QVERIFY(!settings.windowState().contains("x"));
+        const QVariantMap screen{{"x", 0}, {"y", 0}, {"width", 1920}, {"height", 1080}};
+        const QVariantMap restored = settings.restoredWindowState({screen}, 360, 240);
+        QCOMPARE(restored.value("width").toInt(), 1000);
+        QVERIFY(!restored.contains("x"));
+        settings.setWindowState(0, 0, 0, 700, false);  // ignored
+        QCOMPARE(settings.windowState().value("width").toInt(), 1000);
+    }
+
+    void fitWindowGeometryKeepsWindowReachable() {
+        const QList<QRect> screens{QRect(0, 0, 1920, 1080), QRect(1920, 0, 2560, 1440)};
+        const QSize minimum(360, 240);
+        // On a screen: unchanged.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(100, 100, 800, 600), true, screens, minimum), QRect(100, 100, 800, 600));
+        // On the second monitor: stays there.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(2000, 50, 800, 600), true, screens, minimum), QRect(2000, 50, 800, 600));
+        // That monitor is gone: centred on the first.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(2000, 50, 800, 600), true, {screens.first()}, minimum),
+                 QRect(560, 240, 800, 600));
+        // Bigger than any screen: shrunk to the largest.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(0, 0, 5000, 3000), true, screens, minimum).size(), QSize(2560, 1440));
+        // Smaller than the minimum: grown to it.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(0, 0, 100, 50), true, screens, minimum).size(), minimum);
+        // Hanging off the right edge with the title bar still reachable: pulled inside.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(1700, 100, 800, 600), true, {screens.first()}, minimum),
+                 QRect(1120, 100, 800, 600));
+        // Title bar above the screen: centred.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(100, -500, 800, 600), true, {screens.first()}, minimum),
+                 QRect(560, 240, 800, 600));
+        // Position unknown (Wayland): size only.
+        QCOMPARE(Settings::fitWindowGeometry(QRect(0, 0, 800, 600), false, screens, minimum), QRect(-1, -1, 800, 600));
+    }
+
+    void bypassStatusFromEngine() {
+        QTemporaryDir dir;
+        Settings settings(dir.filePath("settings.json"));
+        QList<EngineRequest> sent;
+        QList<Engine::Reply> replies;
+        EngineSettings engineSettings(&settings, [&](const QString &path, const QJsonObject &body, Engine::Reply reply) {
+            sent << EngineRequest{path, body};
+            replies << reply;
+        });
+        QVERIFY(!settings.bypassKnown());
+        settings.setAntiDpiEnabled(true);
+        QTRY_VERIFY(!sent.isEmpty());
+        QCOMPARE(sent.last().path, QString("/bypass"));
+        QSignalSpy spy(&settings, &Settings::bypassStatusChanged);
+        QVERIFY(replies.last());
+        replies.last()(QJsonObject{{"enabled", true}, {"active", false}, {"error", "Anti-DPI is not available in this version"}}, 200);
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(settings.bypassKnown());
+        QVERIFY(!settings.bypassActive());
+        QCOMPARE(settings.bypassError(), QString("Anti-DPI is not available in this version"));
+        replies.last()(QJsonObject{{"enabled", true}, {"active", true}}, 200);
+        QVERIFY(settings.bypassActive());
+        QVERIFY(settings.bypassError().isEmpty());
+        // No engine: not running, with a reason.
+        replies.last()(QJsonObject{}, 0);
+        QVERIFY(!settings.bypassActive());
+        QVERIFY(!settings.bypassError().isEmpty());
+    }
+
+    void defaultDownloadFolder() {
+        QTemporaryDir dir;
+        Settings settings(dir.filePath("settings.json"));
+        QVERIFY(Settings::defaultDownloadFolder().endsWith("/Torrent Player"));
+        QCOMPARE(settings.effectiveDownloadFolder(), Settings::defaultDownloadFolder());
+        settings.setDownloadFolder(dir.filePath("mine"));
+        QCOMPARE(settings.effectiveDownloadFolder(), dir.filePath("mine"));
+    }
+
+    void trayTooltipAndActions() {
+        TraySummary empty;
+        QCOMPARE(trayTooltip(empty), QString("Torrent Player"));
+        QVERIFY(!trayCanPauseAll(empty));
+        QVERIFY(!trayCanResumeAll(empty));
+
+        TraySummary running;
+        running.total = 3;
+        running.downloading = 2;
+        running.paused = 1;
+        running.downloadSpeed = 2 * 1024 * 1024;
+        running.uploadSpeed = 1000;
+        const QString tip = trayTooltip(running);
+        QVERIFY(tip.startsWith("Torrent Player\n↓ "));
+        QVERIFY(tip.contains(Format::speed(running.downloadSpeed)));
+        QVERIFY(tip.contains(Format::speed(running.uploadSpeed)));
+        QVERIFY(tip.endsWith("2 downloading"));
+        QVERIFY(trayCanPauseAll(running));
+        QVERIFY(trayCanResumeAll(running));
+
+        TraySummary paused;
+        paused.total = paused.paused = 2;
+        QVERIFY(trayTooltip(paused).endsWith("All paused"));
+        QVERIFY(!trayCanPauseAll(paused));
+        QVERIFY(trayCanResumeAll(paused));
+
+        TraySummary seeding;
+        seeding.total = 1;
+        seeding.uploadSpeed = 5000;
+        QVERIFY(trayTooltip(seeding).endsWith("Nothing downloading"));
+    }
+
+    void themeFollowsOmarchyLive() {
+        // omarchy-theme-set stages next-theme and moves it over theme.
+        QTemporaryDir dir;
+        auto writeTheme = [&](const QString &folder, const QByteArray &accent) {
+            QDir(dir.path()).mkpath(folder);
+            QFile colors(dir.path() + "/" + folder + "/colors.toml");
+            QVERIFY(colors.open(QIODevice::WriteOnly));
+            colors.write("background = \"#000000\"\naccent = \"" + accent + "\"\n");
+        };
+        writeTheme("theme", "#112233");
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QString("#112233"));
+        writeTheme("next-theme", "#e68e0d");
+        QVERIFY(QDir(dir.path() + "/theme").removeRecursively());
+        QVERIFY(QDir(dir.path()).rename("next-theme", "theme"));
+        QTRY_COMPARE(theme.accent(), QString("#e68e0d"));
+        // Edited in place.
+        writeTheme("theme", "#445566");
+        QTRY_COMPARE(theme.accent(), QString("#445566"));
+        // Omarchy gone: back to the default accent.
+        QVERIFY(QDir(dir.path() + "/theme").removeRecursively());
+        QTRY_COMPARE(theme.accent(), QString("#FFD60A"));
+        // And back again without a restart.
+        writeTheme("theme", "#778899");
+        QTRY_COMPARE(theme.accent(), QString("#778899"));
     }
 };
 

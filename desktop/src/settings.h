@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <QObject>
+#include <QRect>
 #include <QSet>
 #include <QTimer>
 #include <QVariant>
@@ -46,6 +47,12 @@ class Settings : public QObject {
     Q_PROPERTY(qint64 ramCacheBytes READ ramCacheBytes NOTIFY changed)
     // Slider stops for ramCacheMiB.
     Q_PROPERTY(QVariantList ramCacheSteps READ ramCacheSteps CONSTANT)
+    // Anti-DPI as the engine reports it after /bypass (not saved): running, and why not.
+    Q_PROPERTY(bool bypassActive READ bypassActive NOTIFY bypassStatusChanged)
+    Q_PROPERTY(QString bypassError READ bypassError NOTIFY bypassStatusChanged)
+    Q_PROPERTY(bool bypassKnown READ bypassKnown NOTIFY bypassStatusChanged)
+    // Downloads/Torrent Player: where downloads go when downloadFolder is empty.
+    Q_PROPERTY(QString defaultDownloadFolder READ defaultDownloadFolder CONSTANT)
 
 public:
     // path: the JSON file to load and save (defaultPath() in the app).
@@ -57,7 +64,10 @@ public:
     // Generic access by key; setValue normalizes, saves and notifies.
     QVariant value(const QString &key) const { return m_values.value(key); }
     void setValue(const QString &key, const QVariant &value);
-    QStringList keys() const { return m_policy.settingKeys("desktop"); }
+    // The policy's desktop keys plus the desktop-only ones (desktopOnlyKeys()).
+    QStringList keys() const;
+    // Settings the desktop keeps that policy.json marks Android-only (Reduce motion).
+    static QStringList desktopOnlyKeys() { return {"reducedEffects"}; }
     const Policy &policy() const { return m_policy; }
 
     bool directPlayDefault() const { return value("directPlayDefault").toBool(); }
@@ -70,6 +80,30 @@ public:
     void setReducedEffects(bool v) { setValue("reducedEffects", v); }
     QString downloadFolder() const { return m_downloadFolder; }
     void setDownloadFolder(const QString &path);
+    static QString defaultDownloadFolder();
+    // The save folder in use: downloadFolder, else defaultDownloadFolder().
+    QString effectiveDownloadFolder() const;
+
+    bool bypassActive() const { return m_bypassActive; }
+    QString bypassError() const { return m_bypassError; }
+    bool bypassKnown() const { return m_bypassKnown; }
+    // The engine's /bypass reply ({enabled, active, error}).
+    void setBypassStatus(const QJsonObject &reply);
+
+    // Main window placement, saved with the settings: {x, y, width, height, maximized}
+    // (x and y absent when the platform does not report them). Empty before the first save.
+    Q_INVOKABLE QVariantMap windowState() const { return m_windowState; }
+    // Saves the window's normal (unmaximized) geometry and whether it is maximized.
+    Q_INVOKABLE void setWindowState(int x, int y, int width, int height, bool maximized, bool positionKnown = true);
+    // The saved window placement fitted to the screens available now (QML: screens as
+    // [{x, y, width, height}], the virtual desktop's available areas).
+    Q_INVOKABLE QVariantMap restoredWindowState(const QVariantList &screens, int minWidth, int minHeight) const;
+    // Pure part, for tests: fits a saved normal geometry onto the screens. Keeps the size
+    // (shrunk to the largest screen, never below the minimum) and the position when the
+    // title bar area stays on a screen; otherwise centres it on the first screen.
+    // positionKnown false: x and y are left to the window manager (returned as -1).
+    static QRect fitWindowGeometry(const QRect &saved, bool positionKnown, const QList<QRect> &screens,
+                                   const QSize &minimum);
     QString networkPolicy() const { return value("networkPolicy").toString(); }
     void setNetworkPolicy(const QString &v) { setValue("networkPolicy", v); }
     int downloadRateKiB() const { return value("downloadRateKiB").toInt(); }
@@ -120,6 +154,7 @@ public:
 
 signals:
     void changed();
+    void bypassStatusChanged();
     // One setting changed (also "ramCacheMiB" when the Auto size moves).
     void settingChanged(const QString &key);
 
@@ -131,6 +166,10 @@ private:
     QString m_path;
     QVariantMap m_values;
     QString m_downloadFolder;
+    QVariantMap m_windowState;
+    bool m_bypassActive = false;
+    bool m_bypassKnown = false;
+    QString m_bypassError;
     QTimer m_saveTimer;
     int m_autoMiB = 64;
     int m_appliedMiB = 0;

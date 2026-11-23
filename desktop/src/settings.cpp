@@ -65,6 +65,110 @@ void Settings::load() {
     if (!saved.contains("ramCacheAuto") && saved.contains("ramCacheMiB"))
         m_values.insert("ramCacheAuto", false);
     m_downloadFolder = saved.value("downloadFolder").toString();
+    m_windowState = saved.value("window").toObject().toVariantMap();
+}
+
+QStringList Settings::keys() const {
+    QStringList keys = m_policy.settingKeys("desktop");
+    for (const QString &key : desktopOnlyKeys())
+        if (!keys.contains(key))
+            keys << key;
+    return keys;
+}
+
+QString Settings::defaultDownloadFolder() {
+    QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (downloads.isEmpty())
+        downloads = QDir::homePath() + "/Downloads";
+    return downloads + "/Torrent Player";
+}
+
+QString Settings::effectiveDownloadFolder() const {
+    return m_downloadFolder.isEmpty() ? defaultDownloadFolder() : m_downloadFolder;
+}
+
+void Settings::setBypassStatus(const QJsonObject &reply) {
+    const bool active = reply.value("active").toBool();
+    const QString error = reply.value("error").toString();
+    if (m_bypassKnown && active == m_bypassActive && error == m_bypassError)
+        return;
+    m_bypassKnown = true;
+    m_bypassActive = active;
+    m_bypassError = error;
+    emit bypassStatusChanged();
+}
+
+void Settings::setWindowState(int x, int y, int width, int height, bool maximized, bool positionKnown) {
+    if (width <= 0 || height <= 0)
+        return;
+    QVariantMap state{{"width", width}, {"height", height}, {"maximized", maximized}};
+    if (positionKnown) {
+        state.insert("x", x);
+        state.insert("y", y);
+    }
+    if (state == m_windowState)
+        return;
+    m_windowState = state;
+    scheduleSave();
+}
+
+QRect Settings::fitWindowGeometry(const QRect &saved, bool positionKnown, const QList<QRect> &screens,
+                                  const QSize &minimum) {
+    QSize size = saved.size().expandedTo(minimum);
+    QRect largest;
+    for (const QRect &screen : screens)
+        if (screen.width() * screen.height() > largest.width() * largest.height())
+            largest = screen;
+    if (largest.isValid())
+        size = size.boundedTo(largest.size()).expandedTo(minimum);
+    if (!positionKnown)
+        return QRect(QPoint(-1, -1), size);
+    // The top strip (where a title bar would be) must be reachable on some screen.
+    QRect placed(saved.topLeft(), size);
+    const QRect grip(placed.left(), placed.top(), placed.width(), std::min(40, placed.height()));
+    for (const QRect &screen : screens) {
+        const QRect overlap = screen.intersected(grip);
+        if (overlap.width() >= std::min(120, grip.width()) && overlap.height() >= std::min(20, grip.height())) {
+            // Pull it inside that screen where it fits.
+            if (placed.right() > screen.right())
+                placed.moveRight(std::max(screen.left() + placed.width() - 1, screen.right()));
+            if (placed.bottom() > screen.bottom())
+                placed.moveBottom(std::max(screen.top() + placed.height() - 1, screen.bottom()));
+            placed.moveLeft(std::max(placed.left(), screen.left()));
+            placed.moveTop(std::max(placed.top(), screen.top()));
+            return placed;
+        }
+    }
+    if (screens.isEmpty())
+        return placed;
+    const QRect first = screens.first();
+    placed.moveCenter(first.center());
+    placed.moveLeft(std::max(placed.left(), first.left()));
+    placed.moveTop(std::max(placed.top(), first.top()));
+    return placed;
+}
+
+QVariantMap Settings::restoredWindowState(const QVariantList &screens, int minWidth, int minHeight) const {
+    if (m_windowState.isEmpty())
+        return {};
+    QList<QRect> areas;
+    for (const QVariant &v : screens) {
+        const QVariantMap m = v.toMap();
+        areas << QRect(m.value("x").toInt(), m.value("y").toInt(), m.value("width").toInt(), m.value("height").toInt());
+    }
+    const bool positionKnown = m_windowState.contains("x") && m_windowState.contains("y");
+    const QRect saved(m_windowState.value("x").toInt(), m_windowState.value("y").toInt(),
+                      m_windowState.value("width").toInt(), m_windowState.value("height").toInt());
+    if (saved.width() <= 0 || saved.height() <= 0)
+        return {};
+    const QRect fitted = fitWindowGeometry(saved, positionKnown, areas, QSize(minWidth, minHeight));
+    QVariantMap out{{"width", fitted.width()}, {"height", fitted.height()},
+                    {"maximized", m_windowState.value("maximized").toBool()}};
+    if (positionKnown) {
+        out.insert("x", fitted.x());
+        out.insert("y", fitted.y());
+    }
+    return out;
 }
 
 void Settings::setDownloadFolder(const QString &path) {
@@ -84,6 +188,8 @@ bool Settings::save() {
         out.insert(it.key(), QJsonValue::fromVariant(it.value()));
     if (!m_downloadFolder.isEmpty())
         out.insert("downloadFolder", m_downloadFolder);
+    if (!m_windowState.isEmpty())
+        out.insert("window", QJsonObject::fromVariantMap(m_windowState));
     QSaveFile file(m_path);
     if (!file.open(QIODevice::WriteOnly))
         return false;
@@ -376,7 +482,18 @@ void EngineSettings::flush() {
 void EngineSettings::send(const QList<EngineRequest> &requests) {
     for (const EngineRequest &r : requests) {
         Engine::Reply reply;
-        if (r.body.contains("ramCacheBytes")) {
+        if (r.path == "/bypass") {
+            QPointer<Settings> settings = m_settings;
+            reply = [settings](const QJsonObject &body, int status) {
+                if (!settings)
+                    return;
+                if (status == 200)
+                    settings->setBypassStatus(body);
+                else
+                    settings->setBypassStatus(QJsonObject{{"active", false},
+                                                          {"error", body.value("error").toString(QObject::tr("the engine did not answer"))}});
+            };
+        } else if (r.body.contains("ramCacheBytes")) {
             // The engine may keep a larger size while a Direct Play torrent needs it.
             QPointer<Settings> settings = m_settings;
             reply = [settings](const QJsonObject &body, int status) {

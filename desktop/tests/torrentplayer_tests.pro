@@ -23,3 +23,5 @@ SOURCES += torrentplayer_tests.cpp ../src/engine.cpp ../src/library.cpp ../src/l
 RESOURCES += ../src/resources.qrc
 DEFINES += SRCDIR=\\\"$$PWD\\\"
 QT += quick
+HEADERS += ../src/tray.h
+SOURCES += ../src/tray.cpp

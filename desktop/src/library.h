@@ -191,6 +191,8 @@ public:
     Q_INVOKABLE double freeBytes() const;
     // Removes engine/.boundary/<hash> for torrents no longer in the library.
     Q_INVOKABLE qint64 clearOrphanBoundaryCache();
+    // Bytes clearOrphanBoundaryCache() would free now (Settings shows it, as Android does).
+    Q_INVOKABLE qint64 orphanCacheBytes() const;
 
 signals:
     void countChanged();

@@ -9,6 +9,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -1387,4 +1388,20 @@ void Library::openFolder(const QString &key) const {
     }
     QDir().mkpath(folder);
     QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+}
+
+// Settings page: the size of the cache "Clear" would remove (engine/.boundary folders
+// of torrents no longer in the library).
+qint64 Library::orphanCacheBytes() const {
+    const QString root = m_engine->dataDirectory() + "/.boundary";
+    const QStringList onDisk = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    qint64 bytes = 0;
+    for (const QString &key : orphanBoundaryKeys(onDisk, libraryKeys())) {
+        QDirIterator it(root + "/" + key, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            bytes += it.fileInfo().size();
+        }
+    }
+    return bytes;
 }
