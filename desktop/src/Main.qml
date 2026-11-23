@@ -42,6 +42,9 @@ ApplicationWindow {
     readonly property bool dialogOpen: addDialog.visible || deleteDialog.visible || quitDialog.visible || helpVisible
     readonly property bool onLibrary: stack.depth === 1 && !dialogOpen
     readonly property bool onPlayer: stack.currentItem && stack.currentItem.isPlayer === true
+    // Play from the library/details poster: keep the torrent page and show video in the
+    // small poster slot. Cleared when the full player opens or playback ends elsewhere.
+    property var inlineMedia: null
 
     function stateLabel(state) {
         switch (state) {
@@ -76,6 +79,16 @@ ApplicationWindow {
     }
     function play(key, fileIndex) {
         library.play(key, fileIndex === undefined ? -1 : fileIndex)
+    }
+    // Move the inline poster session onto the full-page player.
+    function openFullPlayer() {
+        const media = inlineMedia
+        if (!media || !media.url)
+            return
+        inlineMedia = null
+        if (onPlayer)
+            stack.pop()
+        stack.push(playerPage, { media: media })
     }
     function toast(text) {
         toastLabel.text = text
@@ -196,9 +209,17 @@ ApplicationWindow {
                 library.openInMpv(media.url, media.startMs || 0, media.title || "")
                 return
             }
-            if (onPlayer)
+            // Already on the full player (next episode, etc.): keep replacing that page.
+            if (onPlayer) {
+                inlineMedia = null
                 stack.pop()
-            stack.push(playerPage, { media: media })
+                stack.push(playerPage, { media: media })
+                return
+            }
+            // Otherwise play in the details poster: open the torrent page and bind media there.
+            inlineMedia = media
+            if (!(stack.currentItem && stack.currentItem.torrentKey === media.key && !stack.currentItem.isPlayer))
+                win.openTorrent(media.key)
         }
         function onMessage(text) { win.toast(text) }
     }

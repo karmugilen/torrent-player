@@ -19,11 +19,15 @@ Item {
     readonly property string resolvedEngineId: engineId || (info && info.engineId) || ""
     readonly property color accentColor: theme.accent
     readonly property int cardPad: 16
-    readonly property int mapWidth: Math.max(1, Math.round(width - cardPad * 2))
-    // 2:1 projection; never taller than ~420 px so the card stays usable on a phone-wide window.
-    readonly property int mapHeight: Math.min(420, Math.max(120, Math.round(mapWidth / 2)))
+    // Cap width so height = width/2 never needs a separate clamp. A wide map with height
+    // stuck at 420 broke the 2:1 projection and looked like a stretched/stitched atlas.
+    readonly property int mapWidth: Math.max(1, Math.min(840, Math.round(width - cardPad * 2)))
+    readonly property int mapHeight: Math.max(120, Math.round(mapWidth / 2))
     property bool worldView: true
 
+    // Stick to the page column; do not let WorldMap's painted size widen the ListView.
+    clip: true
+    implicitWidth: width
     implicitHeight: card.implicitHeight
 
     // Capture context objects under other names. A child binding like
@@ -192,9 +196,14 @@ Item {
 
                 WorldMap {
                     id: map
-                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: root.mapWidth
+                    Layout.maximumWidth: root.mapWidth
                     Layout.preferredHeight: root.mapHeight
-                    Layout.maximumHeight: 420
+                    Layout.maximumHeight: root.mapHeight
+                    // Keep the painted item from reporting a huge implicit width upward.
+                    implicitWidth: root.mapWidth
+                    implicitHeight: root.mapHeight
                     countries: swarm.countries
                     accent: root.accentColor
                     land: "#2a2a2f"

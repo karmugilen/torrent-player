@@ -161,6 +161,10 @@ Page {
             // the once-a-second refresh; each row reads its file by index.
             model: page.shown.length
             clip: true
+            // Keep the list from growing a horizontal scrollbar when a header child
+            // (swarm map) reports a large implicit width.
+            contentWidth: width
+            flickableDirection: Flickable.VerticalFlick
             boundsBehavior: Flickable.StopAtBounds
             // Dragging the bar moves the view without movementStarted.
             ScrollBar.vertical: ScrollBar { onPressedChanged: if (pressed) files.userScrolled = true }
@@ -172,7 +176,7 @@ Page {
             WheelScroll {
                 id: scroller
                 flickable: files
-                // One notch ≈ three file rows (ItemDelegate height is 56).
+                // File rows are 56 px; wheelStepPx still floors at ~100 px per notch.
                 lineHeight: 56
                 onScrolled: files.userScrolled = true
             }
@@ -208,34 +212,58 @@ Page {
                         rowSpacing: 16
 
                         Rectangle {
+                            id: poster
                             Layout.alignment: Qt.AlignTop
                             // Stacked, it is as wide as the column, but no taller than about half a short window.
                             readonly property int pictureWidth: summaryGrid.stacked
                                 ? Math.max(160, Math.min(page.bodyWidth, 480, Math.round(page.height * 0.45 * 16 / 9)))
                                 : 320
+                            // Play from the library lands here: small poster plays inline instead of the full player page.
+                            readonly property bool inlinePlaying: win.inlineMedia
+                                && win.inlineMedia.key === page.torrentKey
+                                && !!win.inlineMedia.url
                             Layout.preferredWidth: pictureWidth
                             Layout.preferredHeight: Math.round(pictureWidth * 9 / 16)
                             radius: win.radius
                             color: "#111114"
                             clip: true
+
                             Image {
                                 anchors.fill: parent
                                 source: info.thumbnail || ""
                                 fillMode: Image.PreserveAspectCrop
-                                visible: status === Image.Ready
+                                visible: status === Image.Ready && !poster.inlinePlaying
                                 sourceSize.width: 640
                             }
                             Label {
                                 anchors.centerIn: parent
-                                visible: !info.thumbnail
+                                visible: !info.thumbnail && !poster.inlinePlaying
                                 text: (info.name || "?").charAt(0).toUpperCase()
                                 font.pixelSize: 64
                                 font.weight: Font.Bold
                                 color: "#2c2c33"
                             }
+                            PlayerStats { id: inlineStats }
+                            MpvPlayer {
+                                id: inlinePlayer
+                                anchors.fill: parent
+                                visible: poster.inlinePlaying
+                                // Bind source only while this page owns the inline session.
+                                startMs: poster.inlinePlaying ? (win.inlineMedia.startMs || 0) : 0
+                                source: poster.inlinePlaying ? (win.inlineMedia.url || "") : ""
+                                volume: inlineStats.volume
+                                muted: false
+                                // Click pauses/resumes; double-click opens the full player page.
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.LeftButton
+                                    onDoubleClicked: win.openFullPlayer()
+                                    onClicked: inlinePlayer.paused = !inlinePlayer.paused
+                                }
+                            }
                             RoundButton {
                                 anchors.centerIn: parent
-                                visible: info.defaultVideo >= 0
+                                visible: info.defaultVideo >= 0 && !poster.inlinePlaying
                                 width: 72
                                 height: 72
                                 text: "▶"
@@ -243,6 +271,20 @@ Page {
                                 Material.background: theme.accent
                                 Material.foreground: theme.accentForeground
                                 onClicked: win.play(torrentKey, info.defaultVideo)
+                            }
+                            // Expand to the full player without leaving the torrent.
+                            RoundButton {
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.margins: 8
+                                visible: poster.inlinePlaying
+                                width: 36
+                                height: 36
+                                text: "⛶"
+                                font.pixelSize: 14
+                                Material.background: Qt.rgba(0, 0, 0, 0.55)
+                                Material.foreground: "white"
+                                onClicked: win.openFullPlayer()
                             }
                         }
 
