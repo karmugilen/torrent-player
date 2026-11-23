@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QQuickWindow>
 #include <QtQml>
 #include <cmath>
 
@@ -381,13 +382,40 @@ Q_COREAPP_STARTUP_FUNCTION(registerTypes)
 PieceGrid::PieceGrid(QQuickItem *parent) : QQuickPaintedItem(parent) {
     setAcceptedMouseButtons(Qt::LeftButton);
     setAntialiasing(true);
+    m_pulse = new PieceGridPulse(this);
     m_poll.setInterval(1000);
     connect(&m_poll, &QTimer::timeout, this, &PieceGrid::refresh);
-    m_animation.setInterval(50);
-    connect(&m_animation, &QTimer::timeout, this, [this] { update(); });
+    // 25 fps is smooth for a 700 ms ramp, and each tick only sets an opacity.
+    m_animation.setInterval(40);
+    m_animation.setTimerType(Qt::CoarseTimer);
+    connect(&m_animation, &QTimer::timeout, this, &PieceGrid::tick);
     connect(this, &QQuickItem::visibleChanged, this, &PieceGrid::updatePolling);
+    connect(this, &QQuickItem::windowChanged, this, &PieceGrid::onWindowChanged);
     m_clock.start();
     rebuild();
+}
+
+PieceGridPulse::PieceGridPulse(PieceGrid *grid) : QQuickPaintedItem(grid), m_grid(grid) {
+    setAntialiasing(true);
+    setZ(-1); // under the grid's strokes, ring and ticks
+    setAcceptedMouseButtons(Qt::NoButton);
+}
+
+void PieceGridPulse::paint(QPainter *painter) { m_grid->paintPulse(painter); }
+
+void PieceGrid::onWindowChanged(QQuickWindow *window) {
+    disconnect(m_windowVisibility);
+    if (window)
+        m_windowVisibility = connect(window, &QWindow::visibilityChanged, this, &PieceGrid::updatePolling);
+    updatePolling();
+}
+
+// Hidden to the tray or minimized: nobody sees the map, so neither poll nor breathe.
+bool PieceGrid::windowShowing() const {
+    const QQuickWindow *w = window();
+    if (!w)
+        return true; // not placed yet (and unit tests): behave as before
+    return w->isVisible() && w->visibility() != QWindow::Minimized && w->visibility() != QWindow::Hidden;
 }
 
 QObject *PieceGrid::engineObject() const { return m_engine; }
@@ -428,7 +456,7 @@ void PieceGrid::setFrozen(bool frozen) {
         return;
     m_frozen = frozen;
     emit frozenChanged();
-    rebuild();
+    rebuildSummary(); // "Map paused." and the breathing; the tiles look the same
 }
 
 void PieceGrid::setMemoryBuffer(bool on) {
@@ -436,7 +464,8 @@ void PieceGrid::setMemoryBuffer(bool on) {
         return;
     m_memoryBuffer = on;
     emit memoryBufferChanged();
-    rebuild();
+    rebuildSummary();
+    updatePeek();
 }
 
 void PieceGrid::setFiles(const QVariantList &files) {
@@ -454,6 +483,7 @@ void PieceGrid::setFiles(const QVariantList &files) {
         member = c;                                                                                                    \
         emit colorsChanged();                                                                                          \
         update();                                                                                                      \
+        m_pulse->update();                                                                                             \
     }
 COLOR_SETTER(setDoneColor, m_done)
 COLOR_SETTER(setOutlineColor, m_outline)
@@ -475,14 +505,14 @@ QColor PieceGrid::tierColor(const QString &p) {
 void PieceGrid::setPieces(const QVariantMap &json) { apply(QJsonObject::fromVariantMap(json)); }
 
 void PieceGrid::updatePolling() {
-    const bool on = m_active && isVisible() && m_engine && !m_id.isEmpty();
+    const bool on = m_active && isVisible() && windowShowing() && m_engine && !m_id.isEmpty();
     if (on && !m_poll.isActive()) {
         m_poll.start();
-        refresh(); // first map promptly
+        refresh(); // first map promptly, also when the window comes back from the tray
     } else if (!on) {
         m_poll.stop();
     }
-    rebuild();
+    updateAnimation();
 }
 
 void PieceGrid::refresh() {
@@ -501,7 +531,12 @@ void PieceGrid::refresh() {
 }
 
 void PieceGrid::apply(const QJsonObject &json) {
-    m_map = parse(json);
+    Map map = parse(json);
+    // Most polls of a paused, finished or idle torrent bring the same map: skip the
+    // summary, the QML bindings that hang on it and the repaint.
+    if (map.sameContent(m_map) && !m_map.buckets.isEmpty())
+        return;
+    m_map = std::move(map);
     rebuild();
 }
 
@@ -509,9 +544,15 @@ void PieceGrid::rebuild() {
     m_sum = summarize(m_map);
     m_layout = layoutFor(m_map.buckets.size());
     m_bands.clear();
+    m_bands.reserve(m_map.buckets.size());
     for (const Bucket &b : m_map.buckets)
         m_bands.append(playbackBands(b, m_map.playback));
     m_playheadCells.clear();
+    m_receivingCells.clear();
+    for (const Bucket &b : m_map.buckets) {
+        if (!b.excludedOnly() && b.selectedReceiving > 0)
+            m_receivingCells.append(b.index);
+    }
     for (int head : m_map.playheads)
         for (const Bucket &b : m_map.buckets)
             if (head >= b.start && head <= b.end) {
@@ -525,7 +566,14 @@ void PieceGrid::rebuild() {
         spans.append({f.value("index").toInt(), f.value("name").toString(), qint64(f.value("length").toDouble())});
     }
     m_markers = fileBoundaryMarkers(spans, m_map.pieceLength, m_map.buckets);
+    rebuildSummary();
+    updatePeek();
+    updateHeight();
+    update();
+    m_pulse->update();
+}
 
+void PieceGrid::rebuildSummary() {
     QString bufferLine;
     if (m_map.hasDetail) {
         const BufferModel buffer = bufferModel(m_map.detailStart, m_map.detailStates, m_map.detailPlayhead, m_map.playback);
@@ -542,43 +590,60 @@ void PieceGrid::rebuild() {
     if (playback)
         accessible += tr(" Playback windows are tinted by tier; the ringed cell holds the playhead. Tinted outline means "
                          "waiting, solid means downloaded.");
-    m_summary = {{"verifiedPercent", m_sum.verifiedPercent()},
-                 {"titlePrimary", m_sum.titlePrimary()},
-                 {"titleMeta", m_sum.titleMeta()},
-                 {"done", m_sum.selectedVerified},
-                 {"getting", m_sum.selectedReceiving},
-                 {"waiting", m_sum.missing},
-                 {"off", m_sum.excluded},
-                 {"accessible", accessible},
-                 {"bufferLine", bufferLine}};
+    const QVariantMap summary = {{"verifiedPercent", m_sum.verifiedPercent()},
+                                 {"titlePrimary", m_sum.titlePrimary()},
+                                 {"titleMeta", m_sum.titleMeta()},
+                                 {"done", m_sum.selectedVerified},
+                                 {"getting", m_sum.selectedReceiving},
+                                 {"waiting", m_sum.missing},
+                                 {"off", m_sum.excluded},
+                                 {"accessible", accessible},
+                                 {"bufferLine", bufferLine}};
+    // Every QML binding on summary or hasMap re-runs on mapChanged; only send real changes.
+    if (summary != m_summary || hasMap() != m_hadMap) {
+        m_summary = summary;
+        m_hadMap = hasMap();
+        emit mapChanged();
+    }
+    updateAnimation();
+}
+
+void PieceGrid::updatePeek() {
     if (m_peekIndex >= m_map.buckets.size())
         m_peekIndex = -1;
+    QString line;
     if (m_peekIndex >= 0) {
-        QString line = peekLine(m_map.buckets[m_peekIndex], m_memoryBuffer);
+        line = peekLine(m_map.buckets[m_peekIndex], m_memoryBuffer);
         QMap<QString, int> tiers;
-        for (const Band &b : m_bands[m_peekIndex])
+        for (const Band &b : m_bands.value(m_peekIndex))
             tiers[b.priority] += b.pieces;
         for (auto it = tiers.cbegin(); it != tiers.cend(); ++it)
             line += " · " + playbackLabel(it.key()) + " " + QString::number(it.value());
-        if (line != m_peek) {
-            m_peek = line;
-            emit peekChanged();
-        }
     }
-    const bool breathe = m_sum.selectedReceiving > 0 && !m_frozen && isVisible();
-    if (breathe && !m_animation.isActive())
-        m_animation.start();
-    else if (!breathe)
-        m_animation.stop();
-    updateHeight();
-    emit mapChanged();
-    update();
+    if (line != m_peek) {
+        m_peek = line;
+        emit peekChanged();
+    }
 }
+
+void PieceGrid::updateAnimation() {
+    const bool breathe = m_sum.selectedReceiving > 0 && !m_frozen && isVisible() && windowShowing();
+    if (breathe && !m_animation.isActive()) {
+        m_animation.start();
+        tick();
+    } else if (!breathe && m_animation.isActive()) {
+        m_animation.stop();
+        m_pulse->setOpacity(1);
+    }
+}
+
+void PieceGrid::tick() { m_pulse->setOpacity(pulse()); }
 
 void PieceGrid::updateHeight() { setImplicitHeight(heightFor(m_layout, width())); }
 
 void PieceGrid::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) {
     QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
+    m_pulse->setSize(newGeometry.size());
     if (newGeometry.width() != oldGeometry.width())
         updateHeight();
 }
@@ -606,12 +671,10 @@ void PieceGrid::paint(QPainter *p) {
     p->setRenderHint(QPainter::Antialiasing);
     const int cols = m_layout.columns;
     const double radius = qBound(2.5, cell * 0.28, 6.0);
-    const QColor receiving = gettingColor();
     const QColor receivingGlow(0xFF, 0x6F, 0x00);
     const QColor missingStroke = alpha(m_outline, 0.35);
     const QColor excludedStroke = alpha(m_outline, 0.55);
     const QColor excludedFill = alpha(m_surface, 0.25);
-    const double breathing = pulse();
     auto rectAt = [&](int index) {
         return QRectF((index % cols) * (cell + gap), (index / cols) * (cell + gap), cell, cell);
     };
@@ -639,17 +702,15 @@ void PieceGrid::paint(QPainter *p) {
         const bool working = b.selectedReceiving > 0;
         const QString priority = dominantTier(m_bands.value(i));
         const QColor tint = priority.isEmpty() ? m_done : tierColor(priority);
-        if (working)
-            fill(r, alpha(receiving, breathing));
+        if (working) // its fill breathes in m_pulse, under this stroke
+            stroke(r, priority.isEmpty() ? receivingGlow : tint, 1.8);
         else if (progress >= 1)
             fill(r, tint);
         else if (progress > 0) // partial blocks deepen toward the done colour
             fill(r, alpha(tint, 0.22 + 0.6 * progress));
         else if (!priority.isEmpty())
             fill(r, alpha(tint, 0.16));
-        if (working)
-            stroke(r, priority.isEmpty() ? receivingGlow : tint, 1.8);
-        else if (progress < 1)
+        if (!working && progress < 1)
             stroke(r, priority.isEmpty() ? missingStroke : alpha(tint, 0.85), priority.isEmpty() ? 1.1 : 1.8);
     }
 
@@ -670,13 +731,24 @@ void PieceGrid::paint(QPainter *p) {
     }
 }
 
+void PieceGrid::paintPulse(QPainter *p) const {
+    // Clear any previous receiving fills when none remain (download settled).
+    if (m_receivingCells.isEmpty())
+        return;
+    const auto [cell, gap] = squareCell(width(), height(), m_layout);
+    if (cell <= 0)
+        return;
+    p->setRenderHint(QPainter::Antialiasing);
+    p->setPen(Qt::NoPen);
+    p->setBrush(gettingColor());
+    const int cols = m_layout.columns;
+    const double radius = qBound(2.5, cell * 0.28, 6.0);
+    for (int i : m_receivingCells)
+        p->drawRoundedRect(QRectF((i % cols) * (cell + gap), (i / cols) * (cell + gap), cell, cell), radius, radius);
+}
+
 void PieceGrid::mousePressEvent(QMouseEvent *event) {
-    const int hit = hitTest(event->position().x(), event->position().y(), width(), height(), m_layout);
-    m_peekIndex = hit;
-    if (hit < 0 && !m_peek.isEmpty()) {
-        m_peek.clear();
-        emit peekChanged();
-    }
-    rebuild();
+    m_peekIndex = hitTest(event->position().x(), event->position().y(), width(), height(), m_layout);
+    updatePeek();
     event->accept();
 }

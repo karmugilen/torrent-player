@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QtMath>
+#include <cmath>
 #include <limits>
 
 WorldMap::WorldMap(QQuickItem *parent) : QQuickPaintedItem(parent) {
@@ -21,7 +22,20 @@ WorldMap::WorldMap(QQuickItem *parent) : QQuickPaintedItem(parent) {
 void WorldMap::setCountries(const QVariantList &countries) {
     if (m_countries == countries)
         return;
+    const QHash<QString, int> counts = countsFrom(countries);
+    // Same peer geography: keep the list for QML but skip summary/repaint work.
+    if (counts == m_counts) {
+        m_countries = countries;
+        emit countriesChanged();
+        return;
+    }
     m_countries = countries;
+    m_counts = counts;
+    m_activeCodes.clear();
+    for (auto it = m_counts.cbegin(); it != m_counts.cend(); ++it)
+        if (it.value() > 0)
+            m_activeCodes.append(it.key());
+    m_activeCodes.sort();
     rebuildSummary();
     emit countriesChanged();
     update();
@@ -85,9 +99,9 @@ QPointF WorldMap::project(double longitude, double latitude, const QSizeF &size)
     return { (longitude + 180.0) / 360.0 * size.width(), (90.0 - latitude) / 180.0 * size.height() };
 }
 
-QHash<QString, int> WorldMap::countByCode() const {
+QHash<QString, int> WorldMap::countsFrom(const QVariantList &countries) {
     QHash<QString, int> counts;
-    for (const QVariant &value : m_countries) {
+    for (const QVariant &value : countries) {
         const QVariantMap row = value.toMap();
         const QString code = row.value(QStringLiteral("code")).toString().toUpper();
         if (!code.isEmpty())
@@ -126,8 +140,19 @@ void WorldMap::ensureGeometry() {
                     continue;
                 ring.points.append(QPointF(point.at(0).toDouble(), point.at(1).toDouble()));
             }
-            if (!ring.points.isEmpty())
-                shape.rings.append(ring);
+            if (ring.points.isEmpty())
+                continue;
+            QPainterPath outline;
+            for (int i = 0; i < ring.points.size(); ++i) {
+                const QPointF lonLat = ring.points.at(i);
+                const QPointF point(lonLat.x() + 180.0, 90.0 - lonLat.y());
+                if (i == 0 || qAbs(lonLat.x() - ring.points.at(i - 1).x()) > 180.0)
+                    outline.moveTo(point);
+                else
+                    outline.lineTo(point);
+            }
+            outline.closeSubpath();
+            shape.outlines.append(outline);
         }
         if (!shape.code.isEmpty())
             m_shapes.append(shape);
@@ -138,12 +163,12 @@ void WorldMap::ensureGeometry() {
 
 void WorldMap::rebuildSummary() {
     ensureGeometry();
-    const QHash<QString, int> counts = countByCode();
+    const QString before = m_summary;
     int located = 0;
     int mappedCountries = 0;
     QString selectedLine;
     for (const CountryShape &shape : m_shapes) {
-        const int count = counts.value(shape.code);
+        const int count = m_counts.value(shape.code);
         if (count <= 0)
             continue;
         located += count;
@@ -164,7 +189,51 @@ void WorldMap::rebuildSummary() {
     } else {
         m_summary = tr("No peer locations available");
     }
-    emit summaryChanged();
+    if (m_summary != before)
+        emit summaryChanged();
+}
+
+QString WorldMap::landKey(const QSizeF &size, qreal dpr) const {
+    return QStringLiteral("%1x%2@%3 %4 %5 %6 %7 %8 %9")
+        .arg(size.width())
+        .arg(size.height())
+        .arg(dpr)
+        .arg(m_background.name(QColor::HexArgb), m_grid.name(QColor::HexArgb), m_land.name(QColor::HexArgb),
+             m_landActive.name(QColor::HexArgb), m_accent.name(QColor::HexArgb), m_activeCodes.join(','));
+}
+
+void WorldMap::drawLand(QPainter &painter, const QSizeF &size) const {
+    painter.fillRect(QRectF(QPointF(0, 0), size), m_background);
+
+    QColor grid = m_grid;
+    grid.setAlpha(90);
+    painter.setPen(QPen(grid, 1));
+    for (int longitude = -120; longitude <= 120; longitude += 60) {
+        const qreal x = project(longitude, 0, size).x();
+        painter.drawLine(QPointF(x, 0), QPointF(x, size.height()));
+    }
+    for (int latitude = -60; latitude <= 60; latitude += 30) {
+        const qreal y = project(0, latitude, size).y();
+        painter.drawLine(QPointF(0, y), QPointF(size.width(), y));
+    }
+
+    QColor activeFill = m_landActive.isValid() ? m_landActive : m_accent;
+    if (activeFill.alpha() == 255)
+        activeFill.setAlpha(46);
+    QColor activeStroke = m_accent;
+    activeStroke.setAlpha(102);
+    QColor idleStroke = m_accent;
+    idleStroke.setAlpha(30);
+    const QPen activePen(activeStroke, 0.5), idlePen(idleStroke, 0.5);
+    const QTransform toItem = QTransform::fromScale(size.width() / 360.0, size.height() / 180.0);
+    for (const CountryShape &shape : std::as_const(m_shapes)) {
+        const bool on = m_counts.value(shape.code) > 0;
+        for (const QPainterPath &outline : shape.outlines) {
+            const QPainterPath path = toItem.map(outline);
+            painter.fillPath(path, on ? activeFill : m_land);
+            painter.strokePath(path, on ? activePen : idlePen);
+        }
+    }
 }
 
 void WorldMap::paint(QPainter *painter) {
@@ -173,50 +242,25 @@ void WorldMap::paint(QPainter *painter) {
     if (size.width() < 1 || size.height() < 1)
         return;
 
-    painter->fillRect(boundingRect(), m_background);
-
-    QColor grid = m_grid;
-    grid.setAlpha(90);
-    for (int longitude = -120; longitude <= 120; longitude += 60) {
-        const qreal x = project(longitude, 0, size).x();
-        painter->setPen(QPen(grid, 1));
-        painter->drawLine(QPointF(x, 0), QPointF(x, size.height()));
+    // Device pixels per item unit (HiDPI), so the cached layer maps 1:1 to the texture.
+    const qreal dpr = qMax<qreal>(1, std::round(painter->deviceTransform().m11() * 100) / 100);
+    const QString key = landKey(size, dpr);
+    if (key != m_landImageKey || m_landImage.isNull()) {
+        // Rasterize once per size/colours/active set. Peer-count ticks that keep the
+        // same countries only redraw the dots below.
+        m_landImage = QImage((size * dpr).toSize(), QImage::Format_ARGB32_Premultiplied);
+        m_landImage.setDevicePixelRatio(dpr);
+        QPainter layer(&m_landImage);
+        layer.setRenderHint(QPainter::Antialiasing);
+        drawLand(layer, size);
+        layer.end();
+        m_landImageKey = key;
+        ++m_landRebuilds;
     }
-    for (int latitude = -60; latitude <= 60; latitude += 30) {
-        const qreal y = project(0, latitude, size).y();
-        painter->setPen(QPen(grid, 1));
-        painter->drawLine(QPointF(0, y), QPointF(size.width(), y));
-    }
-
-    const QHash<QString, int> counts = countByCode();
-    QColor activeFill = m_accent;
-    activeFill.setAlpha(46);
-    QColor idleFill = m_land;
-    QColor activeStroke = m_accent;
-    activeStroke.setAlpha(102);
-    QColor idleStroke = m_accent;
-    idleStroke.setAlpha(30);
+    painter->drawImage(QPointF(0, 0), m_landImage);
 
     for (const CountryShape &shape : m_shapes) {
-        const bool active = counts.value(shape.code) > 0;
-        for (const Ring &ring : shape.rings) {
-            QPainterPath path;
-            for (int i = 0; i < ring.points.size(); ++i) {
-                const QPointF lonLat = ring.points.at(i);
-                const QPointF point = project(lonLat.x(), lonLat.y(), size);
-                if (i == 0 || qAbs(lonLat.x() - ring.points.at(i - 1).x()) > 180.0)
-                    path.moveTo(point);
-                else
-                    path.lineTo(point);
-            }
-            path.closeSubpath();
-            painter->fillPath(path, active ? activeFill : idleFill);
-            painter->strokePath(path, QPen(active ? activeStroke : idleStroke, 0.5));
-        }
-    }
-
-    for (const CountryShape &shape : m_shapes) {
-        const int count = counts.value(shape.code);
+        const int count = m_counts.value(shape.code);
         if (count <= 0)
             continue;
         const QPointF point = project(shape.longitude, shape.latitude, size);
@@ -244,12 +288,11 @@ void WorldMap::paint(QPainter *painter) {
 
 void WorldMap::mousePressEvent(QMouseEvent *event) {
     ensureGeometry();
-    const QHash<QString, int> counts = countByCode();
     const QSizeF size = boundingRect().size();
     QString nearest;
     qreal best = std::numeric_limits<qreal>::max();
     for (const CountryShape &shape : m_shapes) {
-        if (counts.value(shape.code) <= 0)
+        if (m_counts.value(shape.code) <= 0)
             continue;
         const QPointF point = project(shape.longitude, shape.latitude, size);
         const qreal distance = QLineF(point, event->position()).length();

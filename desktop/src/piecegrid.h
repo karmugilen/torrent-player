@@ -24,6 +24,11 @@ constexpr int MaxPlaybackTiles = 512;
 struct Bucket {
     int index = 0, start = 0, end = 0, total = 0, selected = 0;
     int selectedVerified = 0, selectedReceiving = 0, missing = 0, excluded = 0;
+    bool operator==(const Bucket &o) const {
+        return index == o.index && start == o.start && end == o.end && total == o.total && selected == o.selected &&
+               selectedVerified == o.selectedVerified && selectedReceiving == o.selectedReceiving;
+    }
+    bool operator!=(const Bucket &o) const { return !(*this == o); }
 
     double verifiedFraction() const { return fraction(selectedVerified); }
     double receivingFraction() const { return fraction(selectedReceiving); }
@@ -72,6 +77,8 @@ struct FileSpan {
 struct Range {
     int start = 0, end = 0;
     QString priority; // U, N, R, L or B
+    bool operator==(const Range &o) const { return start == o.start && end == o.end && priority == o.priority; }
+    bool operator!=(const Range &o) const { return !(*this == o); }
 };
 
 struct Band {
@@ -115,6 +122,12 @@ struct Map {
     bool hasDetail = false;
     int detailStart = 0, detailPlayhead = 0;
     QString detailStates; // one of v s r m per piece
+    // Same content (the poll's generation counter is ignored): nothing to redraw.
+    bool sameContent(const Map &o) const {
+        return id == o.id && totalPieces == o.totalPieces && pieceLength == o.pieceLength && buckets == o.buckets &&
+               playback == o.playback && playheads == o.playheads && hasDetail == o.hasDetail &&
+               detailStart == o.detailStart && detailPlayhead == o.detailPlayhead && detailStates == o.detailStates;
+    }
 };
 
 Bucket normalize(int index, int start, int end, int total, int selected, int selectedVerified, int selectedReceiving);
@@ -146,6 +159,12 @@ QString playbackLabel(const QString &priority);
 // teal/accent when done, amber while receiving (breathing), outlined while waiting,
 // hollow when the file is skipped, tinted by playback window, the playhead ringed and
 // file starts ticked. Polls /pieces/<id>?maxBuckets=256 once a second while visible.
+//
+// Cost: the tiles are rasterized only when the map, size or colours change. A poll that
+// returns the same map changes nothing. Receiving fills sit in a child layer under the
+// strokes, and breathing animates only that layer's opacity, so the GPU does it with
+// no CPU repaint. Polling and breathing stop while the window is hidden (tray) or minimized.
+class PieceGridPulse;
 class PieceGrid : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QObject *engine READ engineObject WRITE setEngineObject NOTIFY engineChanged)
@@ -224,11 +243,20 @@ protected:
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
 
 private:
+    friend class PieceGridPulse;
     void apply(const QJsonObject &json);
+    // Map, files or mode changed: recompute derived data, summary and repaint.
     void rebuild();
+    void rebuildSummary();
+    void updatePeek();
     void updatePolling();
+    void updateAnimation();
     void updateHeight();
+    void onWindowChanged(QQuickWindow *window);
+    bool windowShowing() const;
+    void tick();
     double pulse() const;
+    void paintPulse(QPainter *painter) const;
 
     QPointer<Engine> m_engine;
     QString m_id;
@@ -246,6 +274,7 @@ private:
     PieceHeat::Layout m_layout;
     QList<QList<PieceHeat::Band>> m_bands;
     QList<int> m_playheadCells;
+    QList<int> m_receivingCells; // buckets with selectedReceiving > 0
     QList<PieceHeat::Marker> m_markers;
     QVariantMap m_summary;
     int m_peekIndex = -1;
@@ -253,4 +282,19 @@ private:
     QTimer m_poll;
     QTimer m_animation;
     QElapsedTimer m_clock;
+    PieceGridPulse *m_pulse = nullptr;
+    QMetaObject::Connection m_windowVisibility;
+    bool m_hadMap = false;
+};
+
+// The receiving fills, painted once per map under PieceGrid's strokes; PieceGrid
+// breathes them through this item's opacity.
+class PieceGridPulse : public QQuickPaintedItem {
+    Q_OBJECT
+public:
+    explicit PieceGridPulse(PieceGrid *grid);
+    void paint(QPainter *painter) override;
+
+private:
+    PieceGrid *m_grid;
 };

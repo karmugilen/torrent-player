@@ -28,12 +28,24 @@
 #include "theme.h"
 #include "translator.h"
 #include "tray.h"
+#include "worldmap.h"
 
+#include <QElapsedTimer>
+#include <QImage>
 #include <QNetworkInformation>
+#include <QPainter>
 #include <QSignalSpy>
 
 static QJsonObject file(int index, const QString &path, double length, const QString &type = {}) {
     return {{"index", index}, {"name", path.section('/', -1)}, {"path", path}, {"length", length}, {"type", type}};
+}
+
+static QVariantMap countryRow(const char *code, int count, const char *name, double lon, double lat) {
+    return QVariantMap{{"code", QString::fromUtf8(code)},
+                       {"count", count},
+                       {"name", QString::fromUtf8(name)},
+                       {"longitude", lon},
+                       {"latitude", lat}};
 }
 
 class TorrentPlayerTests : public QObject {
@@ -1670,6 +1682,130 @@ private slots:
         QVERIFY(!saved.readAll().contains("speed"));
         again.setSpeed(1.0);
         PlayerStats::setPrefsPath(QString());
+    }
+
+    // --- piece grid / world map performance ---
+
+    void pieceGridSkipsRebuildWhenMapUnchanged() {
+        const QJsonObject json = QJsonDocument::fromJson(R"({
+            "id":"t1","totalPieces":20,"pieceLength":16384,
+            "buckets":[{"start":0,"end":9,"total":10,"selected":10,"selectedVerified":4,"selectedReceiving":2},
+                       {"start":10,"end":19,"total":10,"selected":10,"selectedVerified":10,"selectedReceiving":0}],
+            "playback":[{"start":0,"end":3,"priority":"U"}],
+            "playheads":[1]
+        })").object();
+        PieceGrid grid;
+        QSignalSpy spy(&grid, &PieceGrid::mapChanged);
+        grid.setPieces(json.toVariantMap());
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(grid.hasMap());
+        QCOMPARE(grid.summary().value("getting").toInt(), 2);
+        // Identical poll: no mapChanged, no work.
+        grid.setPieces(json.toVariantMap());
+        QCOMPARE(spy.count(), 1);
+        // Generation-only change still same content.
+        QJsonObject again = json;
+        again.insert("generation", 99);
+        grid.setPieces(again.toVariantMap());
+        QCOMPARE(spy.count(), 1);
+        // Real change: receiving finished.
+        QJsonObject done = json;
+        QJsonArray buckets = done.value("buckets").toArray();
+        QJsonObject b0 = buckets.at(0).toObject();
+        b0.insert("selectedVerified", 6);
+        b0.insert("selectedReceiving", 0);
+        buckets.replace(0, b0);
+        done.insert("buckets", buckets);
+        grid.setPieces(done.toVariantMap());
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(grid.summary().value("getting").toInt(), 0);
+    }
+
+    void pieceHeatSameContentIgnoresGeneration() {
+        PieceHeat::Map a = PieceHeat::parse(QJsonDocument::fromJson(R"({
+            "id":"x","generation":1,"totalPieces":2,"pieceLength":16,
+            "buckets":[{"start":0,"end":1,"total":2,"selected":2,"selectedVerified":1,"selectedReceiving":0}]
+        })").object());
+        PieceHeat::Map b = a;
+        b.generation = 42;
+        QVERIFY(a.sameContent(b));
+        b.buckets[0].selectedVerified = 2;
+        QVERIFY(!a.sameContent(b));
+    }
+
+    void worldMapCachesLandBetweenPeerCountTicks() {
+        WorldMap map;
+        map.setSize(QSizeF(600, 300));
+        map.setCountries({countryRow("US", 2, "United States", -98, 39), countryRow("DE", 1, "Germany", 10, 51)});
+        QImage img(600, 300, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::black);
+        {
+            QPainter p(&img);
+            map.paint(&p);
+        }
+        const int afterFirst = map.landRebuilds();
+        QVERIFY(afterFirst >= 1);
+        // Same countries, higher counts: land layer must stay cached (dots only).
+        map.setCountries({countryRow("US", 5, "United States", -98, 39), countryRow("DE", 3, "Germany", 10, 51)});
+        {
+            QPainter p(&img);
+            map.paint(&p);
+        }
+        QCOMPARE(map.landRebuilds(), afterFirst);
+        // New active country forces a land rebuild.
+        map.setCountries({countryRow("US", 5, "United States", -98, 39), countryRow("DE", 3, "Germany", 10, 51),
+                          countryRow("JP", 1, "Japan", 138, 36)});
+        {
+            QPainter p(&img);
+            map.paint(&p);
+        }
+        QVERIFY(map.landRebuilds() > afterFirst);
+    }
+
+    void worldMapLandCacheBeatsFullRedraw() {
+        WorldMap map;
+        map.setSize(QSizeF(900, 450));
+        map.setCountries({countryRow("US", 4, "United States", -98, 39), countryRow("GB", 2, "United Kingdom", -2, 54)});
+        QImage img(900, 450, QImage::Format_ARGB32_Premultiplied);
+        // Warm geometry + land cache.
+        {
+            QPainter p(&img);
+            map.paint(&p);
+        }
+        const int warmRebuilds = map.landRebuilds();
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 30; ++i) {
+            QPainter p(&img);
+            map.paint(&p);
+        }
+        const qint64 cachedNs = timer.nsecsElapsed();
+        QCOMPARE(map.landRebuilds(), warmRebuilds);
+        // Force a full land redraw each pass (size bump) — the pre-cache cost.
+        timer.restart();
+        for (int i = 0; i < 30; ++i) {
+            map.setSize(QSizeF(900 + (i % 2), 450));
+            QPainter p(&img);
+            map.paint(&p);
+        }
+        const qint64 fullNs = timer.nsecsElapsed();
+        QVERIFY2(cachedNs < fullNs,
+                 qPrintable(QString("cached %1 ns should beat full redraw %2 ns").arg(cachedNs).arg(fullNs)));
+        // Keep the numbers in the test log for the performance report.
+        qDebug("worldmap paint: cached 30x %lld us, full-redraw 30x %lld us (%.1fx)",
+               cachedNs / 1000, fullNs / 1000, double(fullNs) / double(qMax<qint64>(1, cachedNs)));
+    }
+
+    void worldMapSkipsRepaintWhenCountsUnchanged() {
+        WorldMap map;
+        QSignalSpy spy(&map, &WorldMap::summaryChanged);
+        const QVariantList countries{countryRow("FR", 1, "France", 2, 46)};
+        map.setCountries(countries);
+        QVERIFY(spy.count() >= 1);
+        const int after = spy.count();
+        // New list object, same counts: countriesChanged may fire, summary stays put.
+        map.setCountries({countryRow("FR", 1, "France", 2, 46)});
+        QCOMPARE(spy.count(), after);
     }
 };
 
