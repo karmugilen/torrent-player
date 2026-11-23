@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QIcon>
 #include <QLocalServer>
@@ -28,6 +29,7 @@
 #include "format.h"
 #include "library.h"
 #include "mpvitem.h"
+#include "notifier.h"
 #include "pipwindow.h"
 #include "playback.h"
 #include "nativefilepicker.h"
@@ -50,9 +52,25 @@
 #define APP_VERSION "0.0.0"
 #endif
 
-static QString serverName() {
+// Before 2.6.1 the socket's name was relative, which Qt puts in $TMPDIR: a launch with
+// another TMPDIR (a browser's sandbox, a terminal) missed the running app and started a
+// second one on the same engine folder. Linux now keeps it in the session's runtime folder.
+static QString legacyServerName() {
     return Platform::instanceServerName(qEnvironmentVariable("USER", qEnvironmentVariable("USERNAME")));
 }
+
+static QString serverName() {
+#if TORRENTPLAYER_FREEDESKTOP
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (!runtime.isEmpty() && QFileInfo(runtime).isDir())
+        return runtime + "/" + legacyServerName();
+#endif
+    return legacyServerName();
+}
+
+// What a launch sends to the running app: a line with the Wayland activation token (the
+// launcher's permission to raise a window), then the link line (empty: just show it).
+static const QString TokenPrefix = QStringLiteral("xdg-activation-token:");
 
 // macOS hands magnet links and .torrent files opened from Finder or the browser to
 // the running app as QFileOpenEvent, not as arguments.
@@ -95,15 +113,29 @@ static void prepareOpenGL() {
 // One window and one engine per user: a second launch (a magnet clicked in
 // the browser, a .torrent opened from the file manager) hands its link to the
 // running app and exits.
-static bool forwardToRunningApp(const QString &link) {
-    QLocalSocket socket;
-    socket.connectToServer(serverName());
-    if (!socket.waitForConnected(500))
-        return false;
-    socket.write((link.isEmpty() ? QString("\n") : link + "\n").toUtf8());
-    socket.waitForBytesWritten(1000);
-    socket.disconnectFromServer();
-    return true;
+static bool forwardToRunningApp(const QString &link, int timeoutMs) {
+    QStringList names{serverName()};
+    if (names.first() != legacyServerName())
+        names << legacyServerName(); // an older version still running
+    for (const QString &name : names) {
+        QLocalSocket socket;
+        socket.connectToServer(name);
+        if (!socket.waitForConnected(timeoutMs))
+            continue;
+        QByteArray message;
+        // Only the current protocol knows the token line; an older app would add it as a link.
+        const QString token = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
+        if (name == serverName() && !token.isEmpty())
+            message += (TokenPrefix + token + "\n").toUtf8();
+        message += (link + "\n").toUtf8();
+        socket.write(message);
+        socket.waitForBytesWritten(2000);
+        socket.disconnectFromServer();
+        if (socket.state() != QLocalSocket::UnconnectedState)
+            socket.waitForDisconnected(1000);
+        return true;
+    }
+    return false;
 }
 
 int main(int argc, char *argv[]) {
@@ -136,12 +168,20 @@ int main(int argc, char *argv[]) {
     }
     if (!link.isEmpty() && !link.startsWith("magnet:") && !link.contains("://"))
         link = QDir::current().absoluteFilePath(link);
-    if (forwardToRunningApp(link))
+    if (forwardToRunningApp(link, 500))
         return 0;
 
-    QLocalServer::removeServer(serverName());
     QLocalServer server;
-    server.listen(serverName());
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    if (!server.listen(serverName()) && server.serverError() == QAbstractSocket::AddressInUseError) {
+        // Taken: the running app may just be busy (or starting at this moment), so ask it
+        // again with more patience before taking a socket a crashed app left behind.
+        if (forwardToRunningApp(link, 3000))
+            return 0;
+        QLocalServer::removeServer(serverName());
+        if (!server.listen(serverName()))
+            qWarning("single instance: %s", qPrintable(server.errorString()));
+    }
 
     QQuickStyle::setStyle("Material");
     qmlRegisterType<Connections>("Webtor", 1, 0, "TorrentConnections");
@@ -208,6 +248,12 @@ int main(int argc, char *argv[]) {
     qml.rootContext()->setContextProperty("deviceStatus", &deviceStatus);
     qml.rootContext()->setContextProperty("autostart", &autostart);
     qml.rootContext()->setContextProperty("tray", &tray);
+    // Desktop notifications when a download finishes or fails; a click brings the window.
+    Notifier notifier(Notifier::defaultPath());
+    QObject::connect(&library, &Library::downloadFinished, &notifier, &Notifier::downloadFinished);
+    QObject::connect(&library, &Library::downloadFailed, &notifier, &Notifier::downloadFailed);
+    QObject::connect(&notifier, &Notifier::activated, &tray, &Tray::showWindow);
+    qml.rootContext()->setContextProperty("notifier", &notifier);
     PipWindow pipWindow;
     qml.rootContext()->setContextProperty("pipWindow", &pipWindow);
     qml.load(QUrl("qrc:/Main.qml"));
@@ -224,15 +270,15 @@ int main(int argc, char *argv[]) {
     QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
         while (QLocalSocket *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-            QObject::connect(socket, &QLocalSocket::readyRead, socket, [socket, &adder, &tray, window] {
+            QObject::connect(socket, &QLocalSocket::readyRead, socket, [socket, &adder, &tray] {
                 while (socket->canReadLine()) {
                     const QString incoming = QString::fromUtf8(socket->readLine()).trimmed();
-                    tray.showWindow();
-                    if (window) {
-                        window->show();
-                        window->raise();
-                        window->requestActivate();
+                    if (incoming.startsWith(TokenPrefix)) {
+                        // Qt's Wayland plugin raises the window with this token on requestActivate.
+                        qputenv("XDG_ACTIVATION_TOKEN", incoming.mid(TokenPrefix.size()).toUtf8());
+                        continue;
                     }
+                    tray.showWindow();
                     if (!incoming.isEmpty())
                         adder.start(incoming);
                 }

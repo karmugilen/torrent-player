@@ -63,7 +63,8 @@ HEADERS += \
     src/series.h \
     src/piecegrid.h \
     src/playerstats.h \
-    src/pipwindow.h
+    src/pipwindow.h \
+    src/notifier.h
 
 SOURCES += \
     src/main.cpp \
@@ -90,6 +91,7 @@ SOURCES += \
     src/series.cpp \
     src/piecegrid.cpp \
     src/playerstats.cpp \
-    src/pipwindow.cpp
+    src/pipwindow.cpp \
+    src/notifier.cpp
 
 RESOURCES += src/resources.qrc
