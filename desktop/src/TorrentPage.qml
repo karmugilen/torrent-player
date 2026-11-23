@@ -201,9 +201,13 @@ Page {
                     spacing: 0
 
                     // Summary: picture, play, and the numbers. One column on a narrow window.
+                    // While playing inline, the video goes full-width on top (YouTube-in-page).
                     GridLayout {
                         id: summaryGrid
-                        readonly property bool stacked: page.bodyWidth < 640
+                        readonly property bool inlinePlaying: win.inlineMedia
+                            && win.inlineMedia.key === page.torrentKey
+                            && !!win.inlineMedia.url
+                        readonly property bool stacked: inlinePlaying || page.bodyWidth < 640
                         Layout.fillWidth: true
                         Layout.topMargin: win.compact ? 8 : 24
                         Layout.bottomMargin: win.compact ? 12 : 24
@@ -214,16 +218,23 @@ Page {
                         Rectangle {
                             id: poster
                             Layout.alignment: Qt.AlignTop
-                            // Stacked, it is as wide as the column, but no taller than about half a short window.
-                            readonly property int pictureWidth: summaryGrid.stacked
-                                ? Math.max(160, Math.min(page.bodyWidth, 480, Math.round(page.height * 0.45 * 16 / 9)))
-                                : 320
-                            // Play from the library lands here: small poster plays inline instead of the full player page.
-                            readonly property bool inlinePlaying: win.inlineMedia
-                                && win.inlineMedia.key === page.torrentKey
-                                && !!win.inlineMedia.url
+                            Layout.fillWidth: summaryGrid.inlinePlaying
+                            // Idle: compact poster. Playing: wide YouTube-like stage in this page.
+                            readonly property int pictureWidth: summaryGrid.inlinePlaying
+                                ? page.bodyWidth
+                                : (summaryGrid.stacked
+                                    ? Math.max(160, Math.min(page.bodyWidth, 480, Math.round(page.height * 0.45 * 16 / 9)))
+                                    : 320)
+                            readonly property int pictureHeight: {
+                                const ideal = Math.round(pictureWidth * 9 / 16)
+                                if (!summaryGrid.inlinePlaying)
+                                    return ideal
+                                // Cap so files/map still fit under the stage.
+                                return Math.min(ideal, Math.max(200, Math.round(page.height * 0.55)))
+                            }
+                            readonly property bool inlinePlaying: summaryGrid.inlinePlaying
                             Layout.preferredWidth: pictureWidth
-                            Layout.preferredHeight: Math.round(pictureWidth * 9 / 16)
+                            Layout.preferredHeight: pictureHeight
                             radius: win.radius
                             color: "#111114"
                             clip: true
