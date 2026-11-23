@@ -49,6 +49,8 @@ static bool hardLink(const QString &source, const QString &target) {
 #endif
 }
 
+static QJsonObject fileByIndex(const QJsonArray &files, int index);
+
 Library::Library(Engine *engine, const QString &dataDirectory, const QString &saveDirectory, QObject *parent)
     : QAbstractListModel(parent), m_engine(engine), m_dataDirectory(dataDirectory), m_saveDirectory(saveDirectory) {
     QDir().mkpath(m_dataDirectory + "/torrents");
@@ -67,9 +69,33 @@ Library::Library(Engine *engine, const QString &dataDirectory, const QString &sa
             entry.attaching = false;
             entry.downloadSpeed = entry.uploadSpeed = 0;
             entry.peers = 0;
+            entry.playbackReaders = 0;
         }
+        m_streamPort = 0;
+        m_fileOnlyId.clear();
+        m_playingId.clear();
+        m_idleDropped.clear();
         touch({});
     });
+    // Downloads are removed from the engine (files kept) before it stops, which is what
+    // makes it save their progress: without that a restart downloads them again.
+    QPointer<Library> self(this);
+    m_engine->setCloseOnStop([self] {
+        QStringList ids;
+        if (self)
+            for (const Entry &e : std::as_const(self->m_entries))
+                if (!e.id.isEmpty() && !e.directPlay)
+                    ids << e.id;
+        return ids;
+    });
+}
+
+Library::~Library() {
+    // Stop polling and drop engine signals first so in-flight HTTP replies that still
+    // hold a QPointer see a null self and return, instead of touching a dead Library.
+    m_poll.stop();
+    disconnect(m_engine, nullptr, this, nullptr);
+    m_engine->setCloseOnStop({});
 }
 
 void Library::setSettings(Settings *settings) {
@@ -277,7 +303,8 @@ QJsonObject Library::toJson(const Entry &e) {
             {"selected", selected}, {"files", e.files},       {"paused", e.paused},
             {"addedAt", double(e.addedAt)}, {"exported", exported}, {"thumbnail", e.thumbnail},
             {"positions", e.positions}, {"durations", e.durations}, {"lastFile", e.lastFile},
-            {"watchedAt", e.watchedAt}, {"progress", e.progress}, {"directPlay", e.directPlay}};
+            {"watchedAt", e.watchedAt}, {"progress", e.progress}, {"directPlay", e.directPlay},
+            {"completed", e.completed}};
 }
 
 Library::Entry Library::fromJson(const QJsonObject &o) {
@@ -299,6 +326,8 @@ Library::Entry Library::fromJson(const QJsonObject &o) {
     e.directPlay = o.value("directPlay").toBool();
     e.lastFile = o.value("lastFile").toInt(-1);
     e.progress = o.value("progress").toDouble();
+    // Saved before the flag existed: a finished download stays finished, unannounced.
+    e.completed = o.contains("completed") ? o.value("completed").toBool() : (!e.directPlay && e.progress >= 1);
     return e;
 }
 
@@ -338,8 +367,11 @@ void Library::save() {
 // ---------------------------------------------------------------- engine
 
 void Library::restoreAll() {
-    m_engine->get("/stats", [this](const QJsonObject &stats, int) {
-        m_streamPort = stats.value("streamPort").toInt();
+    QPointer<Library> self(this);
+    m_engine->get("/stats", [self](const QJsonObject &stats, int) {
+        if (!self)
+            return;
+        self->m_streamPort = stats.value("streamPort").toInt();
     });
     for (Entry &entry : m_entries)
         if (!(entry.directPlay && entry.paused))
@@ -358,19 +390,31 @@ void Library::attach(Entry &entry) {
     if (torrent.open(QIODevice::ReadOnly))
         body.insert("torrentData", QString::fromLatin1(torrent.readAll().toBase64()));
     const QString key = entry.key;
-    m_engine->post("/add", body, [this, key](const QJsonObject &reply, int status) {
-        Entry *e = find(key);
-        if (!e)
+    const int epoch = m_engine->epoch();
+    QPointer<Library> self(this);
+    m_engine->post("/add", body, [self, key, epoch](const QJsonObject &reply, int status) {
+        if (!self)
             return;
+        // An answer from an engine that has stopped since: the restart attaches again.
+        if (epoch != self->m_engine->epoch())
+            return;
+        Entry *e = self->find(key);
+        if (!e || !e->attaching || !e->id.isEmpty()) {
+            // Removed (or attached again) meanwhile: the engine must not keep downloading it.
+            const QString id = reply.value("id").toString();
+            if (status == 200 && !id.isEmpty() && (!e || e->id != id))
+                self->m_engine->post("/remove", {{"id", id}, {"destroyStore", false}});
+            return;
+        }
         e->attaching = false;
         if (status != 200 || reply.value("id").toString().isEmpty()) {
-            e->error = reply.value("error").toString(tr("The engine refused this torrent."));
-            m_pendingPlay.remove(key);
-            touch(key);
+            self->setError(*e, reply.value("error").toString(tr("The engine refused this torrent.")));
+            self->m_pendingPlay.remove(key);
+            self->touch(key);
             return;
         }
         e->id = reply.value("id").toString();
-        configure(key);
+        self->configure(key);
     });
 }
 
@@ -397,26 +441,33 @@ void Library::configure(const QString &key) {
                            {"selected", selected},
                            {"storageMode", e->directPlay ? "stream" : "download"},
                            {"streamCacheBytes", double(streamCacheBytes())}};
-    m_engine->post("/configure", body, [this, key](const QJsonObject &reply, int status) {
-        Entry *e = find(key);
-        if (!e)
+    const QString id = e->id;
+    QPointer<Library> self(this);
+    m_engine->post("/configure", body, [self, key, id](const QJsonObject &reply, int status) {
+        if (!self)
+            return;
+        Entry *e = self->find(key);
+        if (!e || e->id != id)
             return;
         // /add may hand back a record that is already set up (Android restoreEntry).
         if (status != 200 && !reply.value("error").toString().contains("already configured", Qt::CaseInsensitive)) {
-            e->error = reply.value("error").toString(tr("Could not start the download."));
-            m_pendingPlay.remove(key);
-            touch(key);
+            self->setError(*e, reply.value("error").toString(tr("Could not start the download.")));
+            self->m_pendingPlay.remove(key);
+            self->touch(key);
             return;
         }
         e->configured = true;
         if (e->paused)
-            m_engine->post("/pause", {{"id", e->id}});
+            self->m_engine->post("/pause", {{"id", e->id}});
         else
-            m_engine->post("/resume", {{"id", e->id}});
-        touch(key);
-        if (m_pendingPlay.contains(key)) {
-            const int file = m_pendingPlay.take(key);
-            QTimer::singleShot(0, this, [this, key, file] { play(key, file); });
+            self->m_engine->post("/resume", {{"id", e->id}});
+        self->touch(key);
+        if (self->m_pendingPlay.contains(key)) {
+            const int file = self->m_pendingPlay.take(key);
+            QTimer::singleShot(0, self.data(), [self, key, file] {
+                if (self)
+                    self->play(key, file);
+            });
         }
     });
 }
@@ -424,25 +475,29 @@ void Library::configure(const QString &key) {
 void Library::poll() {
     if (!m_engine->ready())
         return;
+    QPointer<Library> self(this);
     if (m_streamPort == 0)
-        m_engine->get("/stats", [this](const QJsonObject &stats, int) {
-            m_streamPort = stats.value("streamPort").toInt();
+        m_engine->get("/stats", [self](const QJsonObject &stats, int) {
+            if (self)
+                self->m_streamPort = stats.value("streamPort").toInt();
         });
     for (const Entry &entry : std::as_const(m_entries)) {
         if (entry.id.isEmpty())
             continue;
         const QString key = entry.key;
         const QString id = entry.id;
-        m_engine->get("/torrent/" + entry.id, [this, key, id](const QJsonObject &status, int code) {
-            Entry *e = find(key);
+        m_engine->get("/torrent/" + entry.id, [self, key, id](const QJsonObject &status, int code) {
+            if (!self)
+                return;
+            Entry *e = self->find(key);
             // Dropped or re-added meanwhile: this answer is about an old engine record.
             if (!e || e->id != id)
                 return;
             if (code == 200)
-                update(*e, status);
+                self->update(*e, status);
             else if (code == 404) {
                 // The engine dropped it (it restarted or removed it): add it again.
-                attach(*e);
+                self->attach(*e);
             }
         });
     }
@@ -465,7 +520,7 @@ void Library::update(Entry &e, const QJsonObject &s) {
     e.nextPreload = s.value("nextPreload").toObject();
     const QString error = s.value("error").toString();
     if (!error.isEmpty())
-        e.error = error;
+        setError(e, error);
     if (e.name.isEmpty() || e.name == e.key)
         e.name = s.value("name").toString(e.name);
     const QJsonArray files = s.value("files").toArray();
@@ -482,13 +537,37 @@ void Library::update(Entry &e, const QJsonObject &s) {
     }
     exportFinished(e);
     makeThumbnail(e);
-    if (!wasDone && e.progress >= 1)
+    if (!e.completed && isComplete(e)) {
+        e.completed = true;
         save();
+        emit downloadFinished(e.key, e.name.isEmpty() ? e.key : e.name);
+    } else if (!wasDone && e.progress >= 1) {
+        save();
+    }
     if (shouldDropIdle(e, idleDropMinutes(), m_playingKey == e.key)) {
         dropEntry(e, true);
         return;
     }
     touch(e.key);
+}
+
+void Library::setError(Entry &e, const QString &error) {
+    const bool wasFine = e.error.isEmpty();
+    e.error = error;
+    if (wasFine && !error.isEmpty() && !e.directPlay)
+        emit downloadFailed(e.key, e.name.isEmpty() ? e.key : e.name, error);
+}
+
+bool Library::isComplete(const Entry &e) {
+    if (e.directPlay || !e.ready || e.checking || e.selected.isEmpty() || e.liveFiles.isEmpty())
+        return false;
+    for (int index : e.selected) {
+        const QJsonObject file = fileByIndex(e.liveFiles, index);
+        const qint64 length = qint64(file.value("length").toDouble());
+        if (file.isEmpty() || qint64(file.value("verifiedBytes").toDouble()) < length)
+            return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- finished files
@@ -501,7 +580,8 @@ void Library::exportFinished(Entry &e) {
         const QJsonObject file = value.toObject();
         const int index = file.value("index").toInt();
         const qint64 length = qint64(file.value("length").toDouble());
-        if (!e.selected.contains(index) || e.exported.contains(index) || e.exporting.contains(index))
+        if (!e.selected.contains(index) || e.exported.contains(index) || e.exporting.contains(index) ||
+            e.exportFailed.contains(index))
             continue;
         if (qint64(file.value("verifiedBytes").toDouble()) < length || length <= 0)
             continue;
@@ -549,7 +629,9 @@ void Library::exportFinished(Entry &e) {
                     e->exported.insert(index);
                     self->save();
                 } else {
+                    e->exportFailed.insert(index);
                     emit self->message(error);
+                    emit self->downloadFailed(key, e->name.isEmpty() ? key : e->name, error);
                 }
                 self->touch(key);
             });
@@ -1153,6 +1235,7 @@ void Library::downloadInstead(const QString &key) {
         return;
     e->directPlay = false;
     e->paused = false;
+    e->completed = false;
     m_pendingPlay.remove(key);
     save();
     const QString id = e->id;
@@ -1216,6 +1299,7 @@ void Library::retry(const QString &key) {
     if (!e)
         return;
     e->error.clear();
+    e->exportFailed.clear();
     if (e->id.isEmpty()) {
         attach(*e);
     } else {
@@ -1237,16 +1321,10 @@ void Library::remove(const QString &key, bool deleteFiles) {
     if (!e.id.isEmpty())
         m_engine->post("/remove", {{"id", e.id}, {"destroyStore", deleteFiles}});
     if (deleteFiles) {
-        // Only the files this app saved, never anything else in the folder.
+        QStringList paths;
         for (int index : e.exported)
-            QFile::remove(exportPath(e, index));
-        const QString root = e.files.size() > 1 ? exportPath(e, e.files.first().toObject().value("index").toInt()) : QString();
-        if (!root.isEmpty()) {
-            // Remove folders left empty, up to the save folder.
-            QDir dir = QFileInfo(root).dir();
-            while (dir.absolutePath().startsWith(m_saveDirectory + "/") && dir.isEmpty() && dir.rmdir("."))
-                dir.cdUp();
-        }
+            paths << exportPath(e, index);
+        deleteExported(paths, m_saveDirectory);
         QDir(m_engine->dataDirectory() + "/.boundary/" + key).removeRecursively();
     }
     QFile::remove(torrentFilePath(key));
@@ -1259,14 +1337,35 @@ void Library::remove(const QString &key, bool deleteFiles) {
     touch({});
 }
 
+void Library::deleteExported(const QStringList &paths, const QString &saveDirectory) {
+    const QString root = QDir::cleanPath(saveDirectory);
+    for (const QString &path : paths) {
+        if (path.isEmpty())
+            continue;
+        QFile::remove(path);
+        // Up from the file: each folder left empty goes, the save folder itself stays.
+        // (QDir::rmdir(".") never works on POSIX: rmdir refuses a path ending in ".".)
+        QDir dir = QFileInfo(path).dir();
+        while (QDir::cleanPath(dir.absolutePath()).startsWith(root + "/") && dir.isEmpty()) {
+            const QString name = dir.dirName();
+            if (!dir.cdUp() || !dir.rmdir(name))
+                break;
+        }
+    }
+}
+
 void Library::setFileSelected(const QString &key, int fileIndex, bool selected) {
     Entry *e = find(key);
     if (!e || e->selected.contains(fileIndex) == selected)
         return;
-    if (selected)
+    if (selected) {
         e->selected.append(fileIndex);
-    else
+        // One more file to fetch: finishing it is news again.
+        if (!verifiedComplete(*e, fileIndex))
+            e->completed = false;
+    } else {
         e->selected.removeAll(fileIndex);
+    }
     std::sort(e->selected.begin(), e->selected.end());
     save();
     if (!e->id.isEmpty() && e->configured) {

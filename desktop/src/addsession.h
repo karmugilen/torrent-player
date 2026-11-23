@@ -29,6 +29,7 @@ class AddSession : public QObject {
 
 public:
     AddSession(Engine *engine, Library *library, QObject *parent = nullptr);
+    ~AddSession() override;
 
     // idle, starting (waiting for the engine), loading (fetching the .torrent), fetching (asking peers for the
     // file list), choose, error.

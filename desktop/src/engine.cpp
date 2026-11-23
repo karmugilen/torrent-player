@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -34,8 +35,13 @@ Engine::Engine(const QString &dataDirectory, QObject *parent)
 #ifdef Q_OS_LINUX
     m_process.setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
 #endif
+    m_restartTimer.setSingleShot(true);
+    connect(&m_restartTimer, &QTimer::timeout, this, &Engine::start);
     connect(&m_process, &QProcess::readyRead, this, [this] {
         const QByteArray chunk = m_process.readAll();
+        m_tail += chunk;
+        if (m_tail.size() > 16 * 1024)
+            m_tail = m_tail.right(4 * 1024);
         if (m_port > 0)
             return;
         m_output += chunk;
@@ -43,6 +49,8 @@ Engine::Engine(const QString &dataDirectory, QObject *parent)
         const auto match = listening.match(QString::fromUtf8(m_output));
         if (match.hasMatch()) {
             m_port = match.captured(1).toInt();
+            ++m_epoch;
+            m_startedAt = QDateTime::currentMSecsSinceEpoch();
             m_output.clear();
             m_error.clear();
             emit stateChanged();
@@ -58,11 +66,40 @@ Engine::Engine(const QString &dataDirectory, QObject *parent)
     connect(&m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         if (m_stopping)
             return;
-        const QString tail = QString::fromUtf8(m_output).trimmed().section('\n', -3);
-        fail(status == QProcess::CrashExit
-                 ? tr("The torrent engine crashed.") + (tail.isEmpty() ? QString() : "\n" + tail)
-                 : tr("The torrent engine stopped (exit code %1).").arg(code) + (tail.isEmpty() ? QString() : "\n" + tail));
+        const QString tail = QString::fromUtf8(m_tail).trimmed().section('\n', -3);
+        exited((status == QProcess::CrashExit ? tr("The torrent engine crashed.")
+                                              : tr("The torrent engine stopped (exit code %1).").arg(code)) +
+               (tail.isEmpty() ? QString() : "\n" + tail));
     });
+}
+
+int Engine::restartDelayMs(int exitsInARow) {
+    switch (exitsInARow) {
+    case 1: return 1000;
+    case 2: return 3000;
+    case 3: return 10000;
+    default: return -1;
+    }
+}
+
+// The engine went away on its own (crashed, killed, out of memory): start it again,
+// unless it keeps dying, so downloads carry on without the user pressing Restart.
+void Engine::exited(const QString &message) {
+    const qint64 ran = m_startedAt > 0 ? QDateTime::currentMSecsSinceEpoch() - m_startedAt : 0;
+    m_startedAt = 0;
+    if (ran >= 60000)
+        m_exitsInARow = 0;
+    const int delay = restartDelayMs(++m_exitsInARow);
+    if (delay < 0) {
+        fail(message);
+        return;
+    }
+    qWarning("engine: %s; starting again in %d ms", qPrintable(message), delay);
+    m_port = 0;
+    m_error = tr("The torrent engine stopped. Starting it again…");
+    // Start the timer before stateChanged so recovering() is true for listeners.
+    m_restartTimer.start(delay);
+    emit stateChanged();
 }
 
 Engine::~Engine() {
@@ -139,19 +176,54 @@ void Engine::start() {
 
     m_stopping = false;
     m_output.clear();
+    m_tail.clear();
     m_error.clear();
     emit stateChanged();
     m_process.start(binary, {"--port", QString::number(port), "--path", m_dataDirectory});
 }
 
-void Engine::stop() {
-    if (m_process.state() == QProcess::NotRunning)
+// Removes these torrents from the engine (files kept) and waits for the answers, at most
+// a few seconds in all. The engine writes a torrent's checkpoint when it is removed, and
+// a part file without one is downloaded again from the start on the next run.
+void Engine::closeTorrents(const QString &base, const QStringList &ids) {
+    if (ids.isEmpty())
         return;
+    QNetworkAccessManager network;
+    QEventLoop loop;
+    int pending = 0;
+    for (const QString &id : ids) {
+        QNetworkRequest request(QUrl(base + "/remove"));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        request.setTransferTimeout(5000);
+        const QByteArray body = QJsonDocument(QJsonObject{{"id", id}, {"destroyStore", false}}).toJson(QJsonDocument::Compact);
+        QNetworkReply *reply = network.post(request, body);
+        ++pending;
+        connect(reply, &QNetworkReply::finished, &loop, [reply, &pending, &loop] {
+            reply->deleteLater();
+            if (--pending == 0)
+                loop.quit();
+        });
+    }
+    QTimer::singleShot(6000, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+void Engine::stop() {
+    m_restartTimer.stop();
+    if (m_process.state() == QProcess::NotRunning) {
+        // Still bump the epoch so any reply that arrives late is ignored by callers.
+        if (m_epoch > 0)
+            ++m_epoch;
+        return;
+    }
     m_stopping = true;
     if (m_port > 0) {
+        const QString base = QString("http://127.0.0.1:%1").arg(m_port);
+        if (m_closeOnStop)
+            closeTorrents(base, m_closeOnStop());
         // A blocking shutdown on quit: the engine flushes and closes its files.
         QNetworkAccessManager network;
-        QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/shutdown").arg(m_port)));
+        QNetworkRequest request(QUrl(base + "/shutdown"));
         request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         request.setTransferTimeout(2000);
         QNetworkReply *reply = network.post(request, QByteArray("{}"));
@@ -168,10 +240,14 @@ void Engine::stop() {
             m_process.kill();
     }
     m_port = 0;
+    m_startedAt = 0;
+    // Invalidate in-flight HTTP callbacks that still hold an older epoch.
+    ++m_epoch;
 }
 
 void Engine::restart() {
     stop();
+    m_exitsInARow = 0;
     start();
 }
 
@@ -189,13 +265,22 @@ void Engine::request(const QByteArray &method, const QString &path, const QByteA
             reply(QJsonObject{{"error", tr("The torrent engine is not running.")}}, 0);
         return;
     }
+    // Capture the generation: a reply that arrives after a restart belongs to a dead engine.
+    const int epoch = m_epoch;
     QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(m_port).arg(path)));
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    // A hung engine must not leave callers waiting forever.
+    request.setTransferTimeout(120000);
     QNetworkReply *networkReply = m_network.sendCustomRequest(request, method, body);
-    connect(networkReply, &QNetworkReply::finished, this, [networkReply, reply] {
+    connect(networkReply, &QNetworkReply::finished, this, [this, networkReply, reply, epoch] {
         networkReply->deleteLater();
         if (!reply)
             return;
+        if (epoch != m_epoch) {
+            // Stale: the library already cleared ids and will attach again on started.
+            reply(QJsonObject{{"error", tr("The torrent engine restarted.")}}, 0);
+            return;
+        }
         const int status = networkReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonDocument document = QJsonDocument::fromJson(networkReply->readAll());
         QJsonObject object = document.object();

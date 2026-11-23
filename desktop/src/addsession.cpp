@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QStorageInfo>
 #include <QUrl>
 
@@ -16,18 +17,56 @@ AddSession::AddSession(Engine *engine, Library *library, QObject *parent)
     : QObject(parent), m_engine(engine), m_library(library) {
     m_poll.setInterval(700);
     connect(&m_poll, &QTimer::timeout, this, &AddSession::pollFiles);
-    // A link opened while the engine is still starting waits for it.
+    // A link opened while the engine is still starting waits for it. A crash mid-fetch
+    // rebuilds the prepare body from the magnet or .torrent we still hold.
     connect(m_engine, &Engine::started, this, [this] {
-        if (m_state == "starting" && !m_pendingBody.isEmpty()) {
-            const QJsonObject body = m_pendingBody;
-            m_pendingBody = {};
-            addToEngine(body);
+        if (m_state != "starting" || m_pendingBody.isEmpty())
+            return;
+        const QJsonObject body = m_pendingBody;
+        m_pendingBody = {};
+        addToEngine(body);
+    });
+    connect(m_engine, &Engine::stateChanged, this, [this] {
+        if (m_engine->ready())
+            return;
+        const bool busy = m_state == "starting" || m_state == "fetching" || m_state == "choose";
+        if (!busy)
+            return;
+        // Gave up restarting: surface the engine's message instead of spinning forever.
+        if (!m_engine->recovering() && !m_engine->error().isEmpty()) {
+            fail(m_engine->error());
+            return;
         }
+        // The prepare session died with the engine; keep the user's link and wait to retry.
+        if (m_state != "fetching" && m_state != "choose")
+            return;
+        m_poll.stop();
+        m_id.clear();
+        m_files = {};
+        m_selected.clear();
+        if (!m_magnet.isEmpty())
+            m_pendingBody = {{"torrentId", m_magnet}, {"prepare", true}};
+        else if (!m_torrentData.isEmpty())
+            m_pendingBody = {{"torrentData", QString::fromLatin1(m_torrentData.toBase64())}, {"prepare", true}};
+        else {
+            fail(tr("The torrent engine stopped. Try again."));
+            return;
+        }
+        m_state = "starting";
+        emit changed();
     });
 }
 
+AddSession::~AddSession() {
+    m_poll.stop();
+    disconnect(m_engine, nullptr, this, nullptr);
+    ++m_generation; // drop in-flight HTTP callbacks
+    if (!m_id.isEmpty())
+        m_engine->post("/remove", {{"id", m_id}, {"destroyStore", true}});
+}
+
 void AddSession::reset() {
-    ++m_generation;
+    ++m_generation; // also invalidates in-flight HTTP callbacks that captured the old generation
     m_poll.stop();
     m_state = "idle";
     m_error.clear();
@@ -131,20 +170,25 @@ void AddSession::addToEngine(const QJsonObject &body) {
     emit changed();
     const int generation = m_generation;
     m_engine->post("/add", body, [this, generation](const QJsonObject &reply, int status) {
-        if (generation != m_generation)
-            return;
+        if (generation != m_generation || m_state != "fetching")
+            return; // cancelled, or the engine restarted and we are waiting to try again
         if (status != 200 || reply.value("id").toString().isEmpty()) {
             fail(tr("The engine refused this torrent: %1").arg(reply.value("error").toString()));
             return;
         }
         const QString hash = reply.value("infoHash").toString().toLower();
+        const QString id = reply.value("id").toString();
         if (!hash.isEmpty() && m_library->contains(hash)) {
-            // The engine hands back the torrent the library already runs; leave it be.
             m_existingKey = hash;
+            // The engine may have made a fresh prepare session: drop it unless it is the
+            // library's own live id (then removing would stop the download).
+            const Library::Entry *existing = m_library->entry(hash);
+            if (!id.isEmpty() && (!existing || existing->id != id))
+                m_engine->post("/remove", {{"id", id}, {"destroyStore", true}});
             fail(tr("This torrent is already in your library."));
             return;
         }
-        m_id = reply.value("id").toString();
+        m_id = id;
         m_key = hash;
         pollFiles();
         m_poll.start();
@@ -284,18 +328,25 @@ void AddSession::confirm(bool directPlay) {
     const QString id = m_id, key = m_key, magnet = m_magnet, name = m_name;
     const QJsonArray files = m_files;
     const QList<int> selected = m_selected;
+    const QByteArray torrentData = m_torrentData;
     // From here the torrent belongs to the library: closing the dialog must not remove it.
     m_id.clear();
     m_state = "saving";
     emit changed();
-    auto finish = [this, id, key, magnet, name, files, selected, directPlay](const QByteArray &torrentData) {
-        m_library->adopt(id, key, magnet, name, files, selected, torrentData, directPlay);
-        reset();
-        emit changed();
-        emit added(key, directPlay);
+    const int generation = m_generation;
+    QPointer<AddSession> self(this);
+    auto finish = [self, generation, id, key, magnet, name, files, selected, directPlay](const QByteArray &data) {
+        // Cancelled or destroyed while /metadata was in flight: the engine still holds
+        // the torrent under id until cancel()/remove; adopt only when we are still alive.
+        if (!self || generation != self->m_generation)
+            return;
+        self->m_library->adopt(id, key, magnet, name, files, selected, data, directPlay);
+        self->reset();
+        emit self->changed();
+        emit self->added(key, directPlay);
     };
-    if (!m_torrentData.isEmpty()) {
-        finish(m_torrentData);
+    if (!torrentData.isEmpty()) {
+        finish(torrentData);
         return;
     }
     // Keep the metadata, so the next start doesn't wait for peers to send it.
