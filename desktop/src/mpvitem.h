@@ -42,6 +42,14 @@ class MpvPlayer : public QQuickFramebufferObject {
     Q_PROPERTY(int audioId READ audioId WRITE setAudioId NOTIFY audioIdChanged)
     Q_PROPERTY(int subtitleId READ subtitleId WRITE setSubtitleId NOTIFY subtitleIdChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
+    // Subtitle timing shift in ms (positive shows them later) and size factor (1 is normal).
+    Q_PROPERTY(qint64 subtitleDelay READ subtitleDelay WRITE setSubtitleDelay NOTIFY subtitleDelayChanged)
+    Q_PROPERTY(double subtitleScale READ subtitleScale WRITE setSubtitleScale NOTIFY subtitleScaleChanged)
+    // Picture shape, as Android's PlayerAspect: "fit", "crop", "stretch", "16:9" or "4:3".
+    Q_PROPERTY(QString aspectMode READ aspectMode WRITE setAspectMode NOTIFY aspectModeChanged)
+    // Chapters the file declares: [{time (ms), title}], and the one playing (-1 none).
+    Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
+    Q_PROPERTY(int chapter READ chapter WRITE setChapter NOTIFY chapterChanged)
 
 public:
     explicit MpvPlayer(QQuickItem *parent = nullptr);
@@ -77,6 +85,15 @@ public:
     int subtitleId() const { return m_subtitleId; }
     void setSubtitleId(int id);
     QString errorString() const { return m_error; }
+    qint64 subtitleDelay() const { return m_subtitleDelay; }
+    void setSubtitleDelay(qint64 ms);
+    double subtitleScale() const { return m_subtitleScale; }
+    void setSubtitleScale(double scale);
+    QString aspectMode() const { return m_aspectMode; }
+    void setAspectMode(const QString &mode);
+    QVariantList chapters() const { return m_chapters; }
+    int chapter() const { return m_chapter; }
+    void setChapter(int index);
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -84,6 +101,7 @@ public:
     // Keyframe seek unless exact.
     Q_INVOKABLE void seek(qint64 ms, bool exact = false);
     Q_INVOKABLE void frameStep();
+    Q_INVOKABLE void frameBackStep();
     // Adds and selects an external subtitle (file path or URL).
     Q_INVOKABLE void addSubtitle(const QString &pathOrUrl, const QString &title = QString());
     // Saves the current video frame (no subtitles); emits screenshotSaved.
@@ -110,6 +128,11 @@ signals:
     void audioIdChanged();
     void subtitleIdChanged();
     void errorStringChanged();
+    void subtitleDelayChanged();
+    void subtitleScaleChanged();
+    void aspectModeChanged();
+    void chaptersChanged();
+    void chapterChanged();
     void fileLoaded();
     void screenshotSaved(const QString &path, bool ok);
     // Something the user should know about playback, shown as a toast.
@@ -151,6 +174,11 @@ private:
     int m_audioId = -1;
     int m_subtitleId = -1;
     QString m_error;
+    qint64 m_subtitleDelay = 0;
+    double m_subtitleScale = 1.0;
+    QString m_aspectMode = QStringLiteral("fit");
+    QVariantList m_chapters;
+    int m_chapter = -1;
     bool m_renderReady = false;
     bool m_loadPending = false;
     bool m_renderWaitOver = false;

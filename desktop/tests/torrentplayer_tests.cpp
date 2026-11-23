@@ -1507,6 +1507,96 @@ private slots:
         writeTheme("theme", "#778899");
         QTRY_COMPARE(theme.accent(), QString("#778899"));
     }
+
+    // ---- player (PlayerStats helpers and remembered preferences) ----
+
+    void playerSpeedSteps() {
+        QCOMPARE(PlayerStats::stepSpeed(1.0, 1), 1.25);
+        QCOMPARE(PlayerStats::stepSpeed(1.0, -1), 0.75);
+        QCOMPARE(PlayerStats::stepSpeed(4.0, 1), 4.0);
+        QCOMPARE(PlayerStats::stepSpeed(0.25, -1), 0.25);
+        // Off-step speeds (the 2x hold) go to the nearest step in that direction.
+        QCOMPARE(PlayerStats::stepSpeed(1.1, 1), 1.25);
+        QCOMPARE(PlayerStats::stepSpeed(1.1, -1), 1.0);
+        QCOMPARE(PlayerStats::speedLabel(1.5), QString("1.5×"));
+        QCOMPARE(PlayerStats::speedLabel(2.0), QString("2×"));
+        QCOMPARE(PlayerStats::speedLabel(0.25), QString("0.25×"));
+    }
+
+    void playerDelayAndScale() {
+        QCOMPARE(PlayerStats::delayLabel(0), QString("0 s"));
+        QCOMPARE(PlayerStats::delayLabel(100), QString("+0.1 s"));
+        QCOMPARE(PlayerStats::delayLabel(-1500), QString("−1.5 s"));
+        QCOMPARE(PlayerStats::delayLabel(250), QString("+0.25 s"));
+        QCOMPARE(PlayerStats::clampSubtitleScale(0.1), 0.5);
+        QCOMPARE(PlayerStats::clampSubtitleScale(9), 3.0);
+        QCOMPARE(PlayerStats::clampSubtitleScale(qQNaN()), 1.0);
+        QCOMPARE(PlayerStats::clampSubtitleScale(1.2), 1.2);
+    }
+
+    void playerAspectProperties() {
+        QCOMPARE(PlayerStats::aspectProperties("fit"),
+                 QVariantMap({{"keepaspect", "yes"}, {"panscan", "0.0"}, {"video-aspect-override", "no"}}));
+        QCOMPARE(PlayerStats::aspectProperties("crop").value("panscan").toString(), QString("1.0"));
+        QCOMPARE(PlayerStats::aspectProperties("stretch").value("keepaspect").toString(), QString("no"));
+        QCOMPARE(PlayerStats::aspectProperties("4:3").value("video-aspect-override").toString(), QString("4:3"));
+        QCOMPARE(PlayerStats::aspectLabel("nonsense"), QString("Best fit"));
+        QCOMPARE(PlayerStats::aspectModes().size(), 5);
+    }
+
+    void playerChapters() {
+        const QVariantList chapters{QVariantMap{{"time", 0}, {"title", "Intro"}},
+                                    QVariantMap{{"time", 60000}, {"title", ""}},
+                                    QVariantMap{{"time", 120000}, {"title", "End"}}};
+        QCOMPARE(PlayerStats::chapterAt(chapters, 0), 0);
+        QCOMPARE(PlayerStats::chapterAt(chapters, 59999), 0);
+        QCOMPARE(PlayerStats::chapterAt(chapters, 60000), 1);
+        QCOMPARE(PlayerStats::chapterAt(chapters, 500000), 2);
+        QCOMPARE(PlayerStats::chapterAt({}, 500), -1);
+        QCOMPARE(PlayerStats::chapterAt({QVariantMap{{"time", 1000}}}, 500), -1);
+        QCOMPARE(PlayerStats::chapterTitle(chapters, 0), QString("Intro"));
+        QCOMPARE(PlayerStats::chapterTitle(chapters, 1), QString("Chapter 2"));
+        QCOMPARE(PlayerStats::chapterTitle(chapters, 7), QString());
+        // Well into a chapter: back to its start; just after it began: the one before.
+        QCOMPARE(PlayerStats::previousChapter(chapters, 90000), 1);
+        QCOMPARE(PlayerStats::previousChapter(chapters, 61000), 0);
+        QCOMPARE(PlayerStats::previousChapter(chapters, 1000), -1);
+    }
+
+    void playerPrefsAreRemembered() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("player.ini");
+        PlayerStats::setPrefsPath(path);
+        {
+            PlayerStats prefs;
+            QCOMPARE(prefs.volume(), 1.0);
+            QCOMPARE(prefs.aspect(), QString("fit"));
+            QSignalSpy changed(&prefs, &PlayerStats::prefsChanged);
+            prefs.setVolume(0.4);
+            prefs.setVolume(0.4);
+            prefs.setVolume(2.0); // clamped to 1
+            prefs.setVolume(0.0);
+            prefs.setSubtitleScale(1.5);
+            prefs.setAspect("crop");
+            prefs.setAspect("bogus"); // back to fit
+            prefs.setAspect("16:9");
+            QCOMPARE(changed.count(), 7);
+        }
+        // A fresh load (as the next run of the app) reads the file back.
+        PlayerStats::setPrefsPath(path);
+        PlayerStats again;
+        QCOMPARE(again.volume(), 0.0);
+        QCOMPARE(again.subtitleScale(), 1.5);
+        QCOMPARE(again.aspect(), QString("16:9"));
+        // Speed lasts for the run, not in the file.
+        again.setSpeed(1.25);
+        QCOMPARE(again.speed(), 1.25);
+        QFile saved(path);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QVERIFY(!saved.readAll().contains("speed"));
+        again.setSpeed(1.0);
+        PlayerStats::setPrefsPath(QString());
+    }
 };
 
 QTEST_MAIN(TorrentPlayerTests)

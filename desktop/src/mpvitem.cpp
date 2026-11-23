@@ -1,6 +1,7 @@
 #include "mpvitem.h"
 
 #include "platform.h"
+#include "playerstats.h"
 
 #include <QGuiApplication>
 #include <QMetaObject>
@@ -214,6 +215,10 @@ MpvPlayer::MpvPlayer(QQuickItem *parent) : QQuickFramebufferObject(parent), m_sh
     mpv_observe_property(mpv, 0, "track-list", MPV_FORMAT_NODE);
     mpv_observe_property(mpv, 0, "aid", MPV_FORMAT_STRING);
     mpv_observe_property(mpv, 0, "sid", MPV_FORMAT_STRING);
+    mpv_observe_property(mpv, 0, "sub-delay", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(mpv, 0, "sub-scale", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(mpv, 0, "chapter-list", MPV_FORMAT_NODE);
+    mpv_observe_property(mpv, 0, "chapter", MPV_FORMAT_INT64);
     mpv_set_wakeup_callback(mpv, wakeup, m_shared.get());
 
     m_stallTimer = new QTimer(this);
@@ -357,6 +362,27 @@ void MpvPlayer::seek(qint64 ms, bool exact) {
 }
 
 void MpvPlayer::frameStep() { command({"frame-step"}); }
+void MpvPlayer::frameBackStep() { command({"frame-back-step"}); }
+
+void MpvPlayer::setSubtitleDelay(qint64 ms) { setProperty("sub-delay", QString::number(ms / 1000.0, 'f', 3)); }
+void MpvPlayer::setSubtitleScale(double scale) {
+    setProperty("sub-scale", QString::number(PlayerStats::clampSubtitleScale(scale), 'f', 2));
+}
+void MpvPlayer::setChapter(int index) {
+    if (index >= 0 && index < m_chapters.size())
+        setProperty("chapter", QString::number(index));
+}
+
+void MpvPlayer::setAspectMode(const QString &mode) {
+    const QVariantMap props = PlayerStats::aspectProperties(mode);
+    for (auto it = props.begin(); it != props.end(); ++it)
+        setProperty(it.key().toUtf8().constData(), it.value().toString());
+    const QString known = PlayerStats::aspectModes().contains(mode) ? mode : QStringLiteral("fit");
+    if (known != m_aspectMode) {
+        m_aspectMode = known;
+        emit aspectModeChanged();
+    }
+}
 
 void MpvPlayer::addSubtitle(const QString &pathOrUrl, const QString &title) {
     QStringList args{"sub-add", pathOrUrl, "select"};
@@ -489,6 +515,23 @@ void MpvPlayer::handleProperty(const char *name, int format, void *data) {
         if (asFlag() != m_muted) { m_muted = asFlag(); emit mutedChanged(); }
     } else if (key == "speed") {
         if (has) { m_speed = asDouble(); emit speedChanged(); }
+    } else if (key == "sub-delay") {
+        const qint64 v = qRound64(asDouble() * 1000);
+        if (v != m_subtitleDelay) { m_subtitleDelay = v; emit subtitleDelayChanged(); }
+    } else if (key == "sub-scale") {
+        if (has && asDouble() != m_subtitleScale) { m_subtitleScale = asDouble(); emit subtitleScaleChanged(); }
+    } else if (key == "chapter") {
+        const int v = has && format == MPV_FORMAT_INT64 ? int(*static_cast<int64_t *>(data)) : -1;
+        if (v != m_chapter) { m_chapter = v; emit chapterChanged(); }
+    } else if (key == "chapter-list") {
+        QVariantList chapters;
+        const QVariantList list = has && format == MPV_FORMAT_NODE ? nodeToVariant(*static_cast<mpv_node *>(data)).toList() : QVariantList();
+        for (const QVariant &value : list) {
+            const QVariantMap c = value.toMap();
+            chapters.append(QVariantMap{{"time", qRound64(c.value("time").toDouble() * 1000)},
+                                        {"title", c.value("title").toString()}});
+        }
+        if (chapters != m_chapters) { m_chapters = chapters; emit chaptersChanged(); }
     } else if (key == "track-list") {
         readTracks(has && format == MPV_FORMAT_NODE ? data : nullptr);
     } else if (key == "aid" || key == "sid") {
