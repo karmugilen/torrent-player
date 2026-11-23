@@ -26,6 +26,7 @@
 #include "subtitles.h"
 #include "theme.h"
 #include "translator.h"
+#include "notifier.h"
 
 #include <QNetworkInformation>
 #include <QSignalSpy>
@@ -1303,6 +1304,121 @@ private slots:
         QVERIFY(PipWindow::enterCommands({}, QSize(480, 270), QPoint()).isEmpty());
         QVERIFY(PipWindow::leaveCommands(tiled, {}).isEmpty());
     }
+
+    // --- engine recovery / library completion / notifications (desktop-core) ---
+
+    void engineRestartDelayBackoff() {
+        QCOMPARE(Engine::restartDelayMs(1), 1000);
+        QCOMPARE(Engine::restartDelayMs(2), 3000);
+        QCOMPARE(Engine::restartDelayMs(3), 10000);
+        QCOMPARE(Engine::restartDelayMs(4), -1);
+        QCOMPARE(Engine::restartDelayMs(0), -1);
+        QCOMPARE(Engine::restartDelayMs(99), -1);
+    }
+
+    void libraryIsCompleteMatchesAndroidVerifiedSelected() {
+        Library::Entry e;
+        e.directPlay = false;
+        e.ready = true;
+        e.checking = false;
+        e.selected = {0, 1};
+        e.liveFiles = QJsonArray{
+            QJsonObject{{"index", 0}, {"length", 100.0}, {"verifiedBytes", 100.0}},
+            QJsonObject{{"index", 1}, {"length", 50.0}, {"verifiedBytes", 50.0}},
+        };
+        QVERIFY(Library::isComplete(e));
+
+        e.liveFiles = QJsonArray{
+            QJsonObject{{"index", 0}, {"length", 100.0}, {"verifiedBytes", 99.0}},
+            QJsonObject{{"index", 1}, {"length", 50.0}, {"verifiedBytes", 50.0}},
+        };
+        QVERIFY(!Library::isComplete(e));
+
+        e.directPlay = true;
+        e.liveFiles = QJsonArray{
+            QJsonObject{{"index", 0}, {"length", 100.0}, {"verifiedBytes", 100.0}},
+            QJsonObject{{"index", 1}, {"length", 50.0}, {"verifiedBytes", 50.0}},
+        };
+        QVERIFY(!Library::isComplete(e)); // Direct Play never "completes" a download
+
+        e.directPlay = false;
+        e.checking = true;
+        QVERIFY(!Library::isComplete(e));
+        e.checking = false;
+        e.ready = false;
+        QVERIFY(!Library::isComplete(e));
+        e.ready = true;
+        e.selected = {};
+        QVERIFY(!Library::isComplete(e));
+    }
+
+    void libraryCompletedFlagRoundTripsAndDefaultsFromProgress() {
+        // Older library.json without "completed": treat finished downloads as already notified.
+        const Library::Entry fromLegacy =
+            Library::fromJson(QJsonObject{{"key", "done"}, {"progress", 1.0}, {"directPlay", false}});
+        QVERIFY(fromLegacy.completed);
+        Library::Entry e;
+        e.key = "done";
+        e.completed = true;
+        QVERIFY(Library::fromJson(Library::toJson(e)).completed);
+        e.completed = false;
+        e.progress = 0.5;
+        QVERIFY(!Library::fromJson(Library::toJson(e)).completed);
+        // Direct Play at progress 1 must not look completed for notifications.
+        QVERIFY(!Library::fromJson(QJsonObject{{"key", "dp"}, {"progress", 1.0}, {"directPlay", true}}).completed);
+    }
+
+    void deleteExportedRemovesEmptyParentsUpToSaveRoot() {
+        QTemporaryDir dir;
+        const QString save = dir.filePath("Downloads/Torrent Player");
+        const QString nested = save + "/Show/Season 1";
+        QVERIFY(QDir().mkpath(nested));
+        const QString filePath = nested + "/ep.mkv";
+        {
+            QFile f(filePath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("x");
+        }
+        // Sibling keeps the season folder when only one file is deleted.
+        {
+            QFile f(nested + "/other.mkv");
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("y");
+        }
+        Library::deleteExported({filePath}, save);
+        QVERIFY(!QFile::exists(filePath));
+        QVERIFY(QFile::exists(nested + "/other.mkv"));
+        QVERIFY(QDir(nested).exists());
+
+        Library::deleteExported({nested + "/other.mkv"}, save);
+        QVERIFY(!QDir(nested).exists());
+        QVERIFY(!QDir(save + "/Show").exists());
+        QVERIFY(QDir(save).exists()); // save root stays
+    }
+
+    void notifierSettingDefaultsOnAndPersists() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("notifications.json");
+        {
+            Notifier n(path);
+            QVERIFY(n.enabled());
+            QCOMPARE(Notifier::title(false), QString("Download finished"));
+            QCOMPARE(Notifier::title(true), QString("Download failed"));
+            QCOMPARE(Notifier::body("Sintel", {}), QString("Sintel"));
+            QCOMPARE(Notifier::body("Sintel", "disk full"), QString("Sintel\ndisk full"));
+            n.setEnabled(false);
+            QVERIFY(!n.enabled());
+        }
+        Notifier reloaded(path);
+        QVERIFY(!reloaded.enabled());
+        reloaded.setEnabled(true);
+        QVERIFY(reloaded.enabled());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(json.value("notifyDownloads").toBool(), true);
+    }
+
 };
 
 QTEST_MAIN(TorrentPlayerTests)
