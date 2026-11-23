@@ -6,8 +6,9 @@ import QtQuick.Layouts
 Item {
     id: card
     property bool current: false
-    // The 16:9 picture's height; the library trims it on a short window.
+    // The 16:9 picture's height; 0 means the short-window row layout.
     property int pictureHeight: Math.round((width - 18) * 9 / 16)
+    readonly property bool compactRow: pictureHeight <= 0
     readonly property string cardKey: model.key
     signal clicked()
 
@@ -21,7 +22,7 @@ Item {
     Rectangle {
         id: body
         anchors.fill: parent
-        anchors.margins: 8
+        anchors.margins: card.compactRow ? 4 : 8
         radius: win.radius
         color: hover.hovered || card.current ? win.surfaceHigh : win.surface
         border.color: card.current ? theme.accent : (hover.hovered ? Qt.lighter(win.line, 1.35) : win.line)
@@ -30,11 +31,91 @@ Item {
         Behavior on color { ColorAnimation { duration: 90 } }
         Behavior on border.color { ColorAnimation { duration: 90 } }
 
-        // 16:9 picture: the poster or a frame from the video.
+        // -------- short window: one row so the name stays visible --------
+        RowLayout {
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 10
+            visible: card.compactRow
+
+            Rectangle {
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 44
+                radius: win.smallRadius
+                color: "#111114"
+                clip: true
+                Image {
+                    anchors.fill: parent
+                    source: model.thumbnail
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    visible: status === Image.Ready
+                    sourceSize.width: 96
+                }
+                Label {
+                    anchors.centerIn: parent
+                    visible: model.thumbnail === ""
+                    text: (model.name || "?").charAt(0).toUpperCase()
+                    font.pixelSize: 18
+                    font.weight: Font.Bold
+                    color: "#2c2c33"
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Label {
+                    Layout.fillWidth: true
+                    text: model.name
+                    elide: Text.ElideRight
+                    color: win.textColor
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Label {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    color: model.state === "error" ? win.danger : win.muted
+                    font.pixelSize: 11
+                    text: {
+                        if (model.state === "error")
+                            return model.error
+                        if (model.state === "done")
+                            return win.stateLabel(model.state) + " · " + fmt.bytes(model.size)
+                        return win.stateLabel(model.state) + " · " + fmt.percent(model.progress)
+                    }
+                }
+            }
+            ToolButton {
+                visible: model.state !== "done"
+                text: model.state === "error" ? "↻" : (model.state === "paused" ? "▶" : "❚❚")
+                font.pixelSize: 11
+                implicitWidth: 28
+                implicitHeight: 28
+                Accessible.name: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
+                ToolTip.text: Accessible.name
+                ToolTip.visible: hovered
+                onClicked: card.pauseOrRetry()
+            }
+            ToolButton {
+                visible: model.hasVideo
+                text: "▶"
+                font.pixelSize: 12
+                implicitWidth: 28
+                implicitHeight: 28
+                Accessible.name: qsTr("Play")
+                ToolTip.text: qsTr("Play")
+                ToolTip.visible: hovered
+                onClicked: win.play(model.key)
+            }
+        }
+
+        // -------- normal card: poster on top --------
         Rectangle {
             id: picture
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 1 }
             height: card.pictureHeight
+            visible: !card.compactRow
             color: "#111114"
             radius: Math.max(0, win.radius - 1)
             clip: true
@@ -55,7 +136,6 @@ Item {
                 font.weight: Font.Bold
                 color: "#2c2c33"
             }
-            // Play over the picture, for torrents with a video.
             RoundButton {
                 anchors.centerIn: parent
                 visible: model.hasVideo && (hover.hovered || card.current)
@@ -71,7 +151,6 @@ Item {
                 ToolTip.delay: 600
                 onClicked: win.play(model.key)
             }
-            // Direct Play streams only: nothing is saved to Downloads.
             Rectangle {
                 anchors { left: parent.left; top: parent.top; margins: 8 }
                 visible: model.directPlay
@@ -108,6 +187,7 @@ Item {
         ColumnLayout {
             anchors { left: parent.left; right: parent.right; top: picture.bottom; margins: 12 }
             spacing: 6
+            visible: !card.compactRow
 
             Label {
                 id: nameLabel
@@ -172,7 +252,6 @@ Item {
         }
 
         HoverHandler { id: hover }
-        // A click opens the torrent, like a tap on Android.
         TapHandler {
             onTapped: { card.clicked(); win.openTorrent(model.key) }
         }

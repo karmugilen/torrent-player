@@ -14,7 +14,7 @@ Page {
     property string kindFilter: "all"
     property string sortMode: "recent"
     property bool searchOpen: false
-    readonly property bool filtersShown: library.count >= 4 || search.text !== "" || kindFilter !== "all" || sortMode !== "recent" || searchOpen
+    readonly property bool filtersShown: (library.count >= 4 || search.text !== "" || kindFilter !== "all" || sortMode !== "recent" || searchOpen) && (win.height >= 300 || kindFilter !== "all" || search.text !== "")
 
     function openSearch() {
         searchOpen = true
@@ -281,13 +281,16 @@ Page {
             // One column on a narrow window; on a huge one, cards stay near 300-420 px.
             readonly property int columns: Math.max(1, Math.floor(width / 300))
             cellWidth: Math.floor(width / columns)
-            // A short window trims the picture so a whole card still fits.
+            // Short windows drop the poster (pictureHeight 0) so the name stays visible.
+            readonly property bool useRow: win.height < 360 || height < 160
             readonly property int pictureHeight: {
-                const minPic = win.height < 400 ? 36 : 72
-                const chrome = win.height < 400 ? 72 : 106
+                if (useRow)
+                    return 0
+                const minPic = win.height < 400 ? 48 : 72
+                const chrome = win.height < 400 ? 80 : 106
                 return Math.max(minPic, Math.min(Math.round((cellWidth - 18) * 9 / 16), Math.max(minPic, height - chrome)))
             }
-            cellHeight: pictureHeight + (win.height < 400 ? 72 : 106)
+            cellHeight: useRow ? 64 : (pictureHeight + (win.height < 400 ? 80 : 106))
             ScrollBar.vertical: ScrollBar {}
             delegate: TorrentCard {
                 pictureHeight: grid.pictureHeight
