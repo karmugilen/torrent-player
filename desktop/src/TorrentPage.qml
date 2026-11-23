@@ -468,6 +468,17 @@ Page {
                         }
                     }
 
+                    // Swarm map (Android ConnectionMapSection); built by the map worker.
+                    SwarmMapSection {
+                        Layout.fillWidth: true
+                        Layout.topMargin: win.compact ? 4 : 8
+                        Layout.bottomMargin: win.compact ? 12 : 16
+                        torrentKey: page.torrentKey
+                        engineId: info.engineId || ""
+                        active: page.showing
+                        onOpenPeers: win.openPeers(page.torrentKey)
+                    }
+
                     // Files: filters, then search (on a row of its own when narrow).
                     GridLayout {
                         Layout.fillWidth: true
