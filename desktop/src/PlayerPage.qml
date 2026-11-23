@@ -235,8 +235,17 @@ Page {
     }
     // From the remembered value, which is current at once (mpv reports back a moment later).
     function changeVolume(step) {
-        setVolume((player.muted ? 0 : stats.volume) + step)
+        setVolume(stats.volume + step)
         osd.show(qsTr("Volume %1").arg(fmt.percent(stats.volume)))
+    }
+    // One notch (120) is 5%; touchpads send many small steps that add up to it.
+    function wheelVolume(wheel) {
+        if (win.inPip) return
+        wheelRest += wheel.angleDelta.y
+        const notches = Math.trunc(wheelRest / 120)
+        if (notches === 0) return
+        wheelRest -= notches * 120
+        changeVolume(0.05 * notches)
     }
     function toggleMute() {
         player.muted = !player.muted
@@ -568,15 +577,7 @@ Page {
             if (win.inPip) page.togglePip()
             else page.toggleFullScreen()
         }
-        onWheel: (wheel) => {
-            if (win.inPip) return
-            // One notch (120) is 5%; touchpads send many small steps that add up to it.
-            page.wheelRest += wheel.angleDelta.y
-            const notches = Math.trunc(page.wheelRest / 120)
-            if (notches === 0) return
-            page.wheelRest -= notches * 120
-            page.changeVolume(0.05 * notches)
-        }
+        onWheel: (wheel) => page.wheelVolume(wheel)
     }
     Timer {
         id: hideTimer
@@ -843,6 +844,12 @@ Page {
             GradientStop { position: 1; color: "transparent" }
         }
         HoverHandler { id: topHover }
+        // Clicks between the buttons don't reach the video (no pause by a near miss); the wheel is volume.
+        MouseArea {
+            anchors.fill: parent
+            onPressed: page.showControls()
+            onWheel: (wheel) => page.wheelVolume(wheel)
+        }
         RowLayout {
             anchors { fill: parent; leftMargin: 6; rightMargin: 16 }
             spacing: 6
@@ -878,6 +885,12 @@ Page {
             GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.85) }
         }
         HoverHandler { id: controlsHover }
+        // Clicks between the buttons don't reach the video (no pause by a near miss); the wheel is volume.
+        MouseArea {
+            anchors.fill: parent
+            onPressed: page.showControls()
+            onWheel: (wheel) => page.wheelVolume(wheel)
+        }
         ColumnLayout {
             id: barColumn
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: page.tiny ? 8 : 16; rightMargin: page.tiny ? 8 : 16; bottomMargin: page.tiny ? 2 : 6 }
