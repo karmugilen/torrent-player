@@ -3,42 +3,40 @@ import QtQuick
 // Desktop scrolling for a Flickable / ListView / GridView:
 //   WheelScroll { flickable: myView }
 //
-// Touchpad goal (Android / browser):
-//   • Fingers down  → content follows at a lively pace
-//   • Fingers up    → keep coasting; faster flick ⇒ longer/faster coast
-//   • Edge          → brief overshoot then spring back (Flickable rebound)
+// MUST be declared as a direct child of the Flickable so this handler's parent
+// (event scope) is the full viewport. A zero-size wrapper Item broke delivery —
+// wheel events never reached us and Qt's sticky default scroll ran instead.
 //
-// Wayland often sends a slow "momentum" tail after lift. We ignore that tail and
-// drive coast ourselves from the peak finger velocity, otherwise the fling dies
-// the moment you let go (the sticky stop the user reported).
-Item {
+// Touchpad: follow fingers, then coast with Flickable.flick from peak/release
+// velocity (faster flick → faster coast). Ignore compositor ScrollMomentum so
+// it cannot cancel our fling. Mouse: discrete notches.
+WheelHandler {
     id: root
-    width: 0
-    height: 0
 
     required property Flickable flickable
     property real lineHeight: 40
     property real wheelStepPx: Math.max(lineHeight * Math.max(1, Qt.styleHints.wheelScrollLines), 120)
-    // Lively but not wild — compositor already accelerates the pad.
     property real pixelScale: 1.55
-    // How hard a flick launches the coast (Android lists fling strongly).
     property real flingBoost: 2.4
     signal scrolled()
+
+    // Event scope = parent Flickable (full viewport). target null = we only use onWheel.
+    target: null
+    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+    activeTimeout: 100
 
     readonly property real scrollTop: flickable.originY
     readonly property real scrollBottom: Math.max(scrollTop, flickable.originY + flickable.contentHeight - flickable.height)
 
     property bool inTouchpadGesture: false
     property bool coasting: false
-    // Peak |contentY velocity| (px/s) seen during the current finger gesture.
     property real peakVelocityY: 0
     property real lastVelocityY: 0
     property double lastEventMs: 0
-    // Recent samples for a short velocity window (last ~70 ms of real motion).
     property var samples: []
 
-    Timer {
-        id: coastTimer
+    // Timer as a property (not a child) — WheelHandler has no default child list.
+    property Timer coastTimer: Timer {
         interval: 32
         repeat: false
         onTriggered: root.beginCoast()
@@ -52,7 +50,6 @@ Item {
             return
         flickable.pixelAligned = false
         flickable.boundsBehavior = Flickable.DragAndOvershootBounds
-        // Floaty coast (lower = glides longer).
         flickable.flickDeceleration = 700
         flickable.maximumFlickVelocity = 12000
     }
@@ -68,7 +65,6 @@ Item {
         const to = clampY(y)
         if (Math.abs(to - flickable.contentY) < 0.01)
             return false
-        // Only cancel an in-flight fling when the user is actively dragging again.
         if (!coasting)
             flickable.cancelFlick()
         flickable.contentY = to
@@ -106,14 +102,12 @@ Item {
             lastVelocityY = instant
             if (Math.abs(instant) > Math.abs(peakVelocityY))
                 peakVelocityY = instant
-            // Keep ~70 ms of samples for a release-velocity estimate.
             samples = samples.concat([{ t: now, dy: dy }]).filter(s => now - s.t <= 70)
         }
         lastEventMs = now
     }
 
     function releaseVelocity() {
-        // Prefer the last 70 ms of finger motion (ignores a final near-zero frame).
         if (samples.length >= 2) {
             const first = samples[0]
             const last = samples[samples.length - 1]
@@ -122,7 +116,6 @@ Item {
             for (let i = 0; i < samples.length; i++)
                 sum += samples[i].dy
             const windowV = sum / dt
-            // Blend window with peak so a sharp flick still launches hard.
             if (Math.abs(peakVelocityY) > Math.abs(windowV))
                 return windowV * 0.35 + peakVelocityY * 0.65
             return windowV
@@ -131,9 +124,6 @@ Item {
     }
 
     function beginCoast() {
-        if (!inTouchpadGesture && !coasting) {
-            // Already cleared.
-        }
         const v = releaseVelocity()
         inTouchpadGesture = false
         samples = []
@@ -157,8 +147,6 @@ Item {
         }
 
         coasting = true
-        // Positive v → contentY increases (scroll down). Boost so flick speed
-        // tracks how hard the user flicked.
         flickable.flick(0, v * flingBoost)
     }
 
@@ -172,80 +160,64 @@ Item {
         return false
     }
 
-    function isCompositorMomentum(event) {
-        // After finger-up, many compositors send ScrollMomentum frames. Driving
-        // those as absolute contentY kills our fling and feels sticky.
-        return event.phase === Qt.ScrollMomentum
-    }
+    onWheel: (event) => {
+        const touchpad = isTouchpadEvent(event)
 
-    WheelHandler {
-        id: handler
-        target: null
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        activeTimeout: 100
-
-        onWheel: (event) => {
-            const touchpad = root.isTouchpadEvent(event)
-
-            if (touchpad) {
-                // Compositor momentum: we own the coast — swallow and keep flicking.
-                if (root.isCompositorMomentum(event) || (root.coasting && event.phase === Qt.NoScrollPhase && event.pixelDelta.y !== 0 && !root.inTouchpadGesture)) {
-                    event.accepted = true
-                    return
-                }
-
-                if (event.phase === Qt.ScrollBegin) {
-                    root.coasting = false
-                    root.inTouchpadGesture = true
-                    root.peakVelocityY = 0
-                    root.lastVelocityY = 0
-                    root.lastEventMs = 0
-                    root.samples = []
-                    root.flickable.cancelFlick()
-                    coastTimer.stop()
-                }
-
-                let dy = 0
-                if (event.pixelDelta.y !== 0)
-                    dy = -event.pixelDelta.y * root.pixelScale * (event.inverted ? -1 : 1)
-                else if (event.angleDelta.y !== 0)
-                    dy = -event.angleDelta.y / 8 * root.pixelScale * (event.inverted ? -1 : 1)
-                else {
-                    event.accepted = root.inTouchpadGesture || event.phase !== Qt.NoScrollPhase
-                    if (event.phase === Qt.ScrollEnd) {
-                        coastTimer.stop()
-                        root.beginCoast()
-                    }
-                    return
-                }
-
-                // Finger still down: track 1:1 (with gain). Do not treat as coasting.
-                root.coasting = false
-                root.inTouchpadGesture = true
-                root.scrollBy(dy, false)
-                root.noteSample(dy)
-
-                if (event.phase === Qt.ScrollEnd) {
-                    coastTimer.stop()
-                    root.beginCoast()
-                } else {
-                    coastTimer.restart()
-                }
+        if (touchpad) {
+            if (event.phase === Qt.ScrollMomentum || (coasting && !inTouchpadGesture)) {
                 event.accepted = true
                 return
             }
 
-            // Mouse wheel notch — no kinetic coast.
-            root.endGesture()
-            if (event.angleDelta.y === 0)
+            if (event.phase === Qt.ScrollBegin) {
+                coasting = false
+                inTouchpadGesture = true
+                peakVelocityY = 0
+                lastVelocityY = 0
+                lastEventMs = 0
+                samples = []
+                flickable.cancelFlick()
+                coastTimer.stop()
+            }
+
+            let dy = 0
+            if (event.pixelDelta.y !== 0)
+                dy = -event.pixelDelta.y * pixelScale * (event.inverted ? -1 : 1)
+            else if (event.angleDelta.y !== 0)
+                dy = -event.angleDelta.y / 8 * pixelScale * (event.inverted ? -1 : 1)
+            else {
+                event.accepted = inTouchpadGesture || event.phase !== Qt.NoScrollPhase
+                if (event.phase === Qt.ScrollEnd) {
+                    coastTimer.stop()
+                    beginCoast()
+                }
                 return
-            const dy = -event.angleDelta.y / 120 * root.wheelStepPx * (event.inverted ? -1 : 1)
-            event.accepted = root.scrollBy(dy, false) === true
+            }
+
+            coasting = false
+            inTouchpadGesture = true
+            scrollBy(dy, false)
+            noteSample(dy)
+
+            if (event.phase === Qt.ScrollEnd) {
+                coastTimer.stop()
+                beginCoast()
+            } else {
+                coastTimer.restart()
+            }
+            event.accepted = true
+            return
         }
+
+        endGesture()
+        if (event.angleDelta.y === 0)
+            return
+        const dy = -event.angleDelta.y / 120 * wheelStepPx * (event.inverted ? -1 : 1)
+        event.accepted = scrollBy(dy, false) === true
     }
 
-    // When the fling finishes (or is canceled by a new gesture), clear the flag.
-    Connections {
+    // Connections must be a property — WheelHandler has no default child list.
+    property Connections flickConnections: Connections {
         target: root.flickable
         function onMovementEnded() { root.coasting = false }
         function onFlickEnded() { root.coasting = false }
