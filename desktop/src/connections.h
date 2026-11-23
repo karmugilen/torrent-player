@@ -25,7 +25,13 @@ struct PeerInfo {
     QString source;
     QString bittorrentVersion;
     bool holePunched = false;
+    // Activity since the previous 1 s poll: "receiving", "sending", or empty.
+    QString activity;
 };
+
+inline QString peerConnectionKey(const PeerInfo &peer) {
+    return peer.transport + QLatin1Char('/') + peer.address;
+}
 
 // Sortable list of peers for the Peers page.
 class PeerListModel : public QAbstractListModel {
@@ -46,6 +52,7 @@ public:
         BittorrentVersionRole,
         HolePunchedRole,
         FlagsRole,
+        ActivityRole,
     };
 
     explicit PeerListModel(QObject *parent = nullptr);
@@ -83,6 +90,7 @@ class Connections : public QObject {
     Q_PROPERTY(int peerCount READ peerCount NOTIFY snapshotChanged)
     Q_PROPERTY(QObject *peers READ peers CONSTANT)
     Q_PROPERTY(QVariantList countries READ countries NOTIFY snapshotChanged)
+    Q_PROPERTY(QVariantList transports READ transports NOTIFY snapshotChanged)
     Q_PROPERTY(QString sortRole READ sortRole WRITE setSortRole NOTIFY sortChanged)
     Q_PROPERTY(bool sortAscending READ sortAscending WRITE setSortAscending NOTIFY sortChanged)
 
@@ -98,8 +106,7 @@ public:
     QString torrentKey() const { return m_torrentKey; }
     void setTorrentKey(const QString &key);
 
-    // Explicit override; when empty, resolved from library.entry(torrentKey)->id,
-    // then torrentKey (details() does not currently expose engineId).
+    // Explicit override; when empty, resolved from library.entry(torrentKey)->id.
     QString engineId() const { return m_engineId; }
     void setEngineId(const QString &id);
 
@@ -113,6 +120,7 @@ public:
     int peerCount() const { return m_peerModel.rowCount(); }
     QObject *peers() { return &m_peerModel; }
     QVariantList countries() const { return m_countries; }
+    QVariantList transports() const { return m_transports; }
 
     QString sortRole() const { return m_peerModel.sortRole(); }
     void setSortRole(const QString &role);
@@ -124,6 +132,12 @@ public:
     // Parses the engine JSON the Android client reads. Exposed for unit tests.
     static QVector<PeerInfo> parsePeers(const QJsonObject &root);
     static bool parsePaused(const QJsonObject &root);
+    // "N peers · BT1 X · BT2 Y · Z hole-punched" (Android swarmPeerSummary).
+    static QString peerSummary(const QVector<PeerInfo> &peers);
+    // Per-peer activity between two polls: receiving (download grew) wins over sending.
+    static void applyActivity(QVector<PeerInfo> *peers,
+                              const QHash<QString, PeerInfo> &previous);
+    static QVariantList transportCounts(const QVector<PeerInfo> &peers);
     // Builds country rows with label points from world-map.json metadata.
     static QVariantList countryCounts(const QVector<PeerInfo> &peers,
                                       const QHash<QString, QVariantMap> &labels);
@@ -156,7 +170,10 @@ private:
     bool m_haveSnapshot = false;
     PeerListModel m_peerModel;
     QVariantList m_countries;
+    QVariantList m_transports;
     QHash<QString, QVariantMap> m_labels;
+    QHash<QString, PeerInfo> m_previousPeers;
+    QVector<PeerInfo> m_peers;
     QTimer m_timer;
     int m_requestGeneration = 0;
 };

@@ -486,6 +486,80 @@ private slots:
         QVERIFY(Connections::parsePeers(paused).isEmpty());
     }
 
+    void swarmPeerSummaryMatchesAndroid() {
+        auto peer = [](const QString &version = {}, const QString &source = {},
+                       const QString &transport = QStringLiteral("TCP")) {
+            PeerInfo row;
+            row.address = QStringLiteral("1.2.3.4:1");
+            row.transport = transport;
+            row.bittorrentVersion = version;
+            row.source = source;
+            row.holePunched = source == QLatin1String("C");
+            return row;
+        };
+        {
+            QVector<PeerInfo> peers{peer(QStringLiteral("v1")), peer(QStringLiteral("v1"), QStringLiteral("C")),
+                                    peer(QStringLiteral("v2")), peer(QStringLiteral("v2"), QStringLiteral("C"))};
+            for (int i = 0; i < peers.size(); ++i)
+                peers[i].address = QStringLiteral("%1.0.0.1:1").arg(i + 1);
+            QCOMPARE(Connections::peerSummary(peers),
+                     QStringLiteral("4 peers · BT1 2 · BT2 2 · 2 hole-punched"));
+        }
+        QCOMPARE(Connections::peerSummary({peer(QStringLiteral("v1"), QStringLiteral("Tr")),
+                                           peer(QStringLiteral("v1"), QStringLiteral("X"))}),
+                 QStringLiteral("2 peers · BT1 2 · BT2 0 · 0 hole-punched"));
+        QCOMPARE(Connections::peerSummary({peer(QStringLiteral("v2"), QStringLiteral("Tr"))}),
+                 QStringLiteral("1 peer · BT1 0 · BT2 1 · 0 hole-punched"));
+        QCOMPARE(Connections::peerSummary({peer(), peer(), peer()}), QStringLiteral("3 peers"));
+        QCOMPARE(Connections::peerSummary({peer(QStringLiteral("v1")), peer()}),
+                 QStringLiteral("2 peers · BT1 1 · BT2 0"));
+        PeerInfo seed = peer(QStringLiteral("v1"), QStringLiteral("Tr"), QStringLiteral("WebSeed"));
+        seed.address = QStringLiteral("seed:80");
+        QCOMPARE(Connections::peerSummary({peer(QStringLiteral("v1"), QStringLiteral("C")),
+                                           peer(QStringLiteral("v2"), QStringLiteral("Tr")), seed}),
+                 QStringLiteral("3 peers · BT1 1 · BT2 1 · 1 hole-punched"));
+        QCOMPARE(Connections::peerSummary({seed}), QStringLiteral("1 peer · 0 hole-punched"));
+
+        const QVariantList transports = Connections::transportCounts(
+            {peer(QStringLiteral("v1"), {}, QStringLiteral("uTP")),
+             peer(QStringLiteral("v1"), {}, QStringLiteral("TCP")),
+             peer(QStringLiteral("v1"), {}, QStringLiteral("TCP"))});
+        QCOMPARE(transports.size(), 2);
+        QCOMPARE(transports[0].toMap().value("name").toString(), QStringLiteral("TCP"));
+        QCOMPARE(transports[0].toMap().value("count").toInt(), 2);
+        QCOMPARE(transports[1].toMap().value("name").toString(), QStringLiteral("uTP"));
+    }
+
+    void peerActivityDetectsReceivingAndSending() {
+        PeerInfo before;
+        before.address = QStringLiteral("1.2.3.4:5000");
+        before.transport = QStringLiteral("TCP");
+        before.downloaded = 1000;
+        before.uploaded = 500;
+        QHash<QString, PeerInfo> previous{{peerConnectionKey(before), before}};
+
+        QVector<PeerInfo> receiving{before};
+        receiving[0].downloaded = 1500;
+        Connections::applyActivity(&receiving, previous);
+        QCOMPARE(receiving[0].activity, QStringLiteral("receiving"));
+
+        QVector<PeerInfo> sending{before};
+        sending[0].uploaded = 800;
+        Connections::applyActivity(&sending, previous);
+        QCOMPARE(sending[0].activity, QStringLiteral("sending"));
+
+        QVector<PeerInfo> idle{before};
+        Connections::applyActivity(&idle, previous);
+        QVERIFY(idle[0].activity.isEmpty());
+
+        // Download growth wins when both counters move.
+        QVector<PeerInfo> both{before};
+        both[0].downloaded = 1500;
+        both[0].uploaded = 800;
+        Connections::applyActivity(&both, previous);
+        QCOMPARE(both[0].activity, QStringLiteral("receiving"));
+    }
+
     void loadsWorldMapLabels() {
         QFile file(QStringLiteral(":/world-map.json"));
         QVERIFY2(file.open(QIODevice::ReadOnly), "world-map.json missing from resources");

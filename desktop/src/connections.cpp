@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QMap>
 #include <QtMath>
 
 #include <algorithm>
@@ -77,6 +78,8 @@ QVariant PeerListModel::data(const QModelIndex &index, int role) const {
         return peer.holePunched;
     case FlagsRole:
         return flagsFor(peer);
+    case ActivityRole:
+        return peer.activity;
     default:
         return {};
     }
@@ -95,7 +98,8 @@ QHash<int, QByteArray> PeerListModel::roleNames() const {
             {SourceRole, "source"},
             {BittorrentVersionRole, "bittorrentVersion"},
             {HolePunchedRole, "holePunched"},
-            {FlagsRole, "flags"}};
+            {FlagsRole, "flags"},
+            {ActivityRole, "activity"}};
 }
 
 void PeerListModel::setPeers(QVector<PeerInfo> peers) {
@@ -161,7 +165,17 @@ void Connections::setEngine(Engine *engine) {
 void Connections::setLibrary(Library *library) {
     if (m_library == library)
         return;
+    if (m_library)
+        disconnect(m_library, nullptr, this, nullptr);
     m_library = library;
+    if (m_library) {
+        // Entry ids appear after attach/retry; refresh status and start the timer
+        // without stacking extra HTTP polls (those race the 1 s timer generation).
+        connect(m_library, &Library::revisionChanged, this, [this] {
+            updateTimer();
+            emit snapshotChanged();
+        });
+    }
     emit libraryChanged();
     updateTimer();
     if (m_active)
@@ -176,8 +190,11 @@ void Connections::setTorrentKey(const QString &key) {
     m_loading = !resolvedEngineId().isEmpty();
     m_unavailable = false;
     m_paused = false;
+    m_previousPeers.clear();
+    m_peers.clear();
     m_peerModel.setPeers({});
     m_countries = {};
+    m_transports = {};
     emit torrentKeyChanged();
     emit snapshotChanged();
     updateTimer();
@@ -193,8 +210,11 @@ void Connections::setEngineId(const QString &id) {
     m_loading = !resolvedEngineId().isEmpty();
     m_unavailable = false;
     m_paused = false;
+    m_previousPeers.clear();
+    m_peers.clear();
     m_peerModel.setPeers({});
     m_countries = {};
+    m_transports = {};
     emit engineIdChanged();
     emit snapshotChanged();
     updateTimer();
@@ -221,14 +241,17 @@ void Connections::setActive(bool active) {
     m_active = active;
     emit activeChanged();
     updateTimer();
-    if (m_active && !m_engineId.isEmpty())
+    if (m_active && !resolvedEngineId().isEmpty())
         poll();
     if (!m_active) {
         m_haveSnapshot = false;
         m_loading = false;
         m_unavailable = false;
+        m_previousPeers.clear();
+        m_peers.clear();
         m_peerModel.setPeers({});
         m_countries = {};
+        m_transports = {};
         emit snapshotChanged();
     }
 }
@@ -242,9 +265,9 @@ QString Connections::status() const {
         return tr("Connection map unavailable");
     if (!m_haveSnapshot || m_loading)
         return tr("Finding connections…");
-    if (peerCount() == 0)
+    if (m_peers.isEmpty())
         return tr("Waiting for peers");
-    return tr("%n peers", "", peerCount());
+    return peerSummary(m_peers);
 }
 
 void Connections::setSortRole(const QString &role) {
@@ -300,6 +323,78 @@ QVector<PeerInfo> Connections::parsePeers(const QJsonObject &root) {
 
 bool Connections::parsePaused(const QJsonObject &root) {
     return root.value(QStringLiteral("paused")).toBool();
+}
+
+QString Connections::peerSummary(const QVector<PeerInfo> &peers) {
+    // Mirror Android swarmPeerSummary: omit BT1/BT2/hole-punch parts the engine
+    // cannot know (no bittorrentVersion / no source field on any peer).
+    QString text = peers.size() == 1 ? tr("1 peer") : tr("%n peers", "", peers.size());
+    QVector<PeerInfo> swarm;
+    swarm.reserve(peers.size());
+    bool anySource = false;
+    for (const PeerInfo &peer : peers) {
+        if (peer.transport.compare(QStringLiteral("WebSeed"), Qt::CaseInsensitive) != 0)
+            swarm.push_back(peer);
+        if (!peer.source.isEmpty())
+            anySource = true;
+    }
+    // Web seeds are HTTP sources tagged "v1"; they must not count toward BT1/BT2.
+    bool anyVersion = false;
+    for (const PeerInfo &peer : swarm) {
+        if (!peer.bittorrentVersion.isEmpty()) {
+            anyVersion = true;
+            break;
+        }
+    }
+    if (anyVersion) {
+        int bt1 = 0;
+        int bt2 = 0;
+        for (const PeerInfo &peer : swarm) {
+            if (peer.bittorrentVersion == QLatin1String("v1"))
+                ++bt1;
+            else if (peer.bittorrentVersion == QLatin1String("v2"))
+                ++bt2;
+        }
+        text += QStringLiteral(" · BT1 %1 · BT2 %2").arg(bt1).arg(bt2);
+    }
+    if (anySource) {
+        int punched = 0;
+        for (const PeerInfo &peer : peers) {
+            if (peer.holePunched)
+                ++punched;
+        }
+        text += QStringLiteral(" · %1 hole-punched").arg(punched);
+    }
+    return text;
+}
+
+void Connections::applyActivity(QVector<PeerInfo> *peers, const QHash<QString, PeerInfo> &previous) {
+    if (!peers)
+        return;
+    for (PeerInfo &peer : *peers) {
+        peer.activity.clear();
+        const auto it = previous.constFind(peerConnectionKey(peer));
+        if (it == previous.cend())
+            continue;
+        if (peer.downloaded > it->downloaded)
+            peer.activity = QStringLiteral("receiving");
+        else if (peer.uploaded > it->uploaded)
+            peer.activity = QStringLiteral("sending");
+    }
+}
+
+QVariantList Connections::transportCounts(const QVector<PeerInfo> &peers) {
+    QMap<QString, int> counts;
+    for (const PeerInfo &peer : peers) {
+        const QString name = peer.transport.isEmpty() ? QStringLiteral("Unknown") : peer.transport;
+        counts[name] += 1;
+    }
+    QVariantList rows;
+    for (auto it = counts.constBegin(); it != counts.constEnd(); ++it) {
+        rows.append(QVariantMap{{QStringLiteral("name"), it.key()},
+                                {QStringLiteral("count"), it.value()}});
+    }
+    return rows;
 }
 
 QVariantList Connections::countryCounts(const QVector<PeerInfo> &peers,
@@ -373,8 +468,11 @@ void Connections::applySnapshot(const QJsonObject &body, int status) {
         m_unavailable = true;
         m_haveSnapshot = false;
         m_paused = false;
+        m_previousPeers.clear();
+        m_peers.clear();
         m_peerModel.setPeers({});
         m_countries = {};
+        m_transports = {};
         emit snapshotChanged();
         return;
     }
@@ -382,7 +480,15 @@ void Connections::applySnapshot(const QJsonObject &body, int status) {
     m_haveSnapshot = true;
     m_paused = parsePaused(body);
     QVector<PeerInfo> peers = m_paused ? QVector<PeerInfo>{} : parsePeers(body);
+    applyActivity(&peers, m_previousPeers);
+    QHash<QString, PeerInfo> next;
+    next.reserve(peers.size());
+    for (const PeerInfo &peer : peers)
+        next.insert(peerConnectionKey(peer), peer);
+    m_previousPeers = std::move(next);
     m_countries = countryCounts(peers, m_labels);
+    m_transports = transportCounts(peers);
+    m_peers = peers;
     m_peerModel.setPeers(std::move(peers));
     emit snapshotChanged();
 }
