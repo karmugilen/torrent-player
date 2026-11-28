@@ -87,6 +87,10 @@ Dialog {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+        WheelScroll {
+            flickable: addFlick
+            lineHeight: 48
+        }
         ColumnLayout {
             id: content
             width: addFlick.width

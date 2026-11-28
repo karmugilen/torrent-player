@@ -400,10 +400,15 @@ ApplicationWindow {
         // As the content item it takes the dialog's width, so its wrapped height
         // doesn't feed back into the dialog's size.
         contentItem: Flickable {
+            id: quitFlick
             implicitHeight: quitText.implicitHeight
             contentHeight: quitText.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            WheelScroll {
+                flickable: quitFlick
+                lineHeight: 40
+            }
             Label {
                 id: quitText
                 width: quitDialog.availableWidth

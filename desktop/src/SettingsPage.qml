@@ -143,8 +143,8 @@ Page {
         contentWidth: width
         contentHeight: column.height + 48
         clip: true
-        // WheelScroll retunes bounds/deceleration for touchpad fling + edge bounce.
-        boundsBehavior: Flickable.DragAndOvershootBounds
+        // WheelScroll applies compositor deltas 1:1 (including ScrollMomentum).
+        boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: settingsFlick.contentHeight > settingsFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
         WheelScroll {
             flickable: settingsFlick

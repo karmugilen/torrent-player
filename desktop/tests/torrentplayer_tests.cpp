@@ -1941,10 +1941,10 @@ private slots:
         QVERIFY(root);
         auto *flick = qobject_cast<QQuickItem *>(root.data());
         QVERIFY(flick);
-        // boundsBehavior: DragAndOvershootBounds is 3
-        QCOMPARE(flick->property("boundsBehavior").toInt(), 3);
+        // boundsBehavior: StopAtBounds is 0 — compositor owns inertia, no custom flick coast
+        QCOMPARE(flick->property("boundsBehavior").toInt(), 0);
         QCOMPARE(flick->property("pixelAligned").toBool(), false);
-        QCOMPARE(flick->property("flickDeceleration").toDouble(), 750.0);
+        QCOMPARE(flick->property("flickDeceleration").toDouble(), 1500.0);
     }
 };
 
