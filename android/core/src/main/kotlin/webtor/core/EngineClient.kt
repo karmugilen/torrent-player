@@ -397,10 +397,12 @@ class EngineClient(
 
     fun maxPeers(): Int = get("/settings").optInt("maxPeers", 40)
 
-    fun setSeeding(enabled: Boolean, allowed: Boolean, ratioMilli: Int, minutes: Int, uploadKiB: Int) {
+    fun setSeeding(enabled: Boolean, allowed: Boolean, ratioMilli: Int, minutes: Int, uploadKiB: Int = 0) {
+        // uploadKiB is ignored: upload stays unlimited so incomplete downloads can give
+        // back freely, and finished seeding is only gated by ratio/time/Wi-Fi/charging.
         post("/settings", JSONObject().put("seedingEnabled", enabled).put("seedingAllowed", allowed)
             .put("seedRatioMilli", ratioMilli).put("seedTimeMinutes", minutes)
-            .put("uploadRateBytesSec", if (enabled) uploadKiB.toLong() * 1024L else 0L))
+            .put("uploadRateBytesSec", 0L))
     }
 
     fun setMaxPeers(maxPeers: Int): Int =

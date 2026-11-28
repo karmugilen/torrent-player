@@ -245,7 +245,6 @@ fun SettingsScreen(
                                     state = state,
                                     onSeedRatio = onSeedRatio,
                                     onSeedTime = onSeedTime,
-                                    onSeedUpload = onSeedUpload,
                                 )
                             }
                             item(key = "seeding_conditions") {
@@ -703,7 +702,7 @@ private fun SeedingMainSection(
     SettingsGroup("Seeding") {
         SwitchSetting(
             title = "Seed finished downloads",
-            supporting = "Shares what you downloaded until a limit below is reached. Pauses while a video plays.",
+            supporting = "While a torrent is still downloading, the app already uploads pieces back to the swarm with no speed cap. Turn this on to keep sharing after it finishes, until a limit below. Pauses while a video plays.",
             checked = state.seedingEnabled,
             onCheckedChange = onSeeding,
         )
@@ -715,7 +714,6 @@ private fun SeedingLimitsSection(
     state: UiState,
     onSeedRatio: (Int) -> Unit,
     onSeedTime: (Int) -> Unit,
-    onSeedUpload: (Int) -> Unit,
 ) {
     SettingsGroup("Limits") {
         ChoiceSetting(
@@ -723,7 +721,7 @@ private fun SeedingLimitsSection(
             supporting = if (state.seedRatioMilli == 0) {
                 "Never stops for ratio. Pick Forever below to keep sharing with no time stop."
             } else {
-                null
+                "Applies after a download finishes. Upload speed is unlimited."
             },
             options = Policy.settings.seedRatioMilli.options.zip(Policy.settings.seedRatioMilli.optionLabels),
             selected = state.seedRatioMilli,
@@ -740,14 +738,6 @@ private fun SeedingLimitsSection(
             options = Policy.settings.seedTimeMinutes.options.zip(Policy.settings.seedTimeMinutes.optionLabels),
             selected = state.seedTimeMinutes,
             onSelect = onSeedTime,
-        )
-        GroupDivider()
-        ChoiceSetting(
-            title = "Upload speed limit",
-            supporting = null,
-            options = Policy.settings.seedUploadKiB.options.zip(Policy.settings.seedUploadKiB.optionLabels),
-            selected = state.seedUploadKiB,
-            onSelect = onSeedUpload,
         )
     }
 }
