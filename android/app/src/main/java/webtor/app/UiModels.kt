@@ -22,6 +22,9 @@ data class DeleteRequest(
 
 enum class AppTheme { AMOLED, AERO, ANTIQUITY, RETRO, WADA }
 
+/** Home library card density. Persisted as settings key `homeLayout` ("Big" / "Small"). */
+enum class HomeLayout { Big, Small }
+
 data class UiState(
     val screen: Screen = Screen.Library,
     val openTorrentKey: String? = null,
@@ -54,6 +57,7 @@ data class UiState(
     val seedChargingOnly: Boolean = Policy.settings.seedChargingOnly.default,
     val darkTheme: Boolean = Policy.settings.darkTheme.default,
     val appTheme: AppTheme = AppTheme.valueOf(Policy.settings.appTheme.default),
+    val homeLayout: HomeLayout = HomeLayout.Big,
     val dynamicColors: Boolean = Policy.settings.dynamicColors.default,
     val reducedEffects: Boolean = Policy.settings.reducedEffects.default,
     val directPlayDefault: Boolean = Policy.settings.directPlayDefault.default,

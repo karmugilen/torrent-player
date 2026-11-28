@@ -19,6 +19,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -67,6 +70,7 @@ fun LibraryScreen(
     onPauseBatch: ((Set<String>) -> Unit)? = null,
     onResumeBatch: ((Set<String>) -> Unit)? = null,
     onDeleteBatch: ((Set<String>, Boolean) -> Unit)? = null,
+    onHomeLayout: (HomeLayout) -> Unit = {},
 ) {
     val snackbar = remember { SnackbarHostState() }
     var query by rememberSaveable { mutableStateOf("") }
@@ -177,6 +181,26 @@ fun LibraryScreen(
                         }
                     },
                     actions = {
+                        val layout = state.homeLayout
+                        IconButton(
+                            onClick = {
+                                onHomeLayout(
+                                    if (layout == HomeLayout.Big) HomeLayout.Small else HomeLayout.Big,
+                                )
+                            },
+                        ) {
+                            if (layout == HomeLayout.Big) {
+                                Icon(
+                                    Icons.Filled.ViewAgenda,
+                                    contentDescription = "Switch to small cards",
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Filled.ViewModule,
+                                    contentDescription = "Switch to big cards",
+                                )
+                            }
+                        }
                         IconButton(onClick = onSettings) {
                             Icon(
                                 Icons.Default.Settings,
@@ -209,13 +233,19 @@ fun LibraryScreen(
             }
         },
     ) { padding ->
+        val smallLayout = state.homeLayout == HomeLayout.Small
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (inSelectionMode) 8.dp else 88.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(
+                start = if (smallLayout) 12.dp else 16.dp,
+                end = if (smallLayout) 12.dp else 16.dp,
+                top = 8.dp,
+                bottom = if (inSelectionMode) 8.dp else 88.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (smallLayout) 6.dp else 10.dp),
         ) {
             if (!state.engineReady || state.restoring) item { LibraryNotice(state.statusLine) }
             state.error?.takeIf { !state.addSheetOpen }?.let { item { LibraryNotice(it, true) } }
@@ -391,6 +421,7 @@ fun LibraryScreen(
                 val isSelected = entry.key in selectedKeys
                 TorrentRow(
                     entry = entry,
+                    layout = state.homeLayout,
                     isSelected = isSelected,
                     inSelectionMode = inSelectionMode,
                     onToggleSelect = {
@@ -469,6 +500,7 @@ private fun LibraryNotice(message: String, error: Boolean = false) = Text(
 @Composable
 private fun TorrentRow(
     entry: DownloadEntry,
+    layout: HomeLayout,
     isSelected: Boolean,
     inSelectionMode: Boolean,
     onToggleSelect: () -> Unit,
@@ -479,6 +511,7 @@ private fun TorrentRow(
     onDelete: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
     val busy = entry.controlsBusy()
     val progress by animateFloatAsState(entry.progress, tween(200), label = "downloadProgress")
     // Tap the picture to watch (YouTube style); the rest of the card opens details.
@@ -495,6 +528,7 @@ private fun TorrentRow(
         canPlay -> onPlay
         else -> onOpen
     }
+    val hasVideoPreview = entry.files.any { it.index in entry.selected && it.name.isVideoName() }
 
     ThemedCard(
         modifier = Modifier
@@ -503,100 +537,262 @@ private fun TorrentRow(
                 onClick = onOpen,
                 onLongClick = onToggleSelect,
             ),
+        color = if (isSelected) colors.primaryContainer else colors.surfaceContainer,
+        border = if (isSelected) BorderStroke(2.dp, colors.outline) else null,
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // YouTube style: wide picture on top, red watched line along its bottom.
-            if (entry.files.any { it.index in entry.selected && it.name.isVideoName() }) {
-                EpisodeVideoPreview(
-                    entry = entry,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                        .then(if (playEnabled) Modifier.clickable(onClick = watch) else Modifier),
-                    large = true,
-                ) {
-                    val file = entry.resumeFile()
-                    val watched = file?.takeIf { showsPlaybackBar(it.playbackPositionMs, it.playbackDurationMs) }
-                        ?.let { playbackFraction(it.playbackPositionMs, it.playbackDurationMs) }
-                    watched?.let { fraction ->
-                        Box(
-                            Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp)
-                                .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
-                                .background(Color.White.copy(alpha = 0.3f)),
-                        ) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Color(0xFFE53935)))
-                        }
+        when (layout) {
+            HomeLayout.Small -> SmallTorrentRowBody(
+                entry = entry,
+                busy = busy,
+                progress = progress,
+                hasVideoPreview = hasVideoPreview,
+                playEnabled = playEnabled,
+                watch = watch,
+                isSelected = isSelected,
+                inSelectionMode = inSelectionMode,
+                onToggleSelect = onToggleSelect,
+                onPause = onPause,
+                onResume = onResume,
+                onDelete = onDelete,
+                onRetry = onRetry,
+            )
+            HomeLayout.Big -> BigTorrentRowBody(
+                entry = entry,
+                busy = busy,
+                progress = progress,
+                hasVideoPreview = hasVideoPreview,
+                playEnabled = playEnabled,
+                watch = watch,
+                isSelected = isSelected,
+                inSelectionMode = inSelectionMode,
+                onToggleSelect = onToggleSelect,
+                onPause = onPause,
+                onResume = onResume,
+                onDelete = onDelete,
+                onRetry = onRetry,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BigTorrentRowBody(
+    entry: DownloadEntry,
+    busy: Boolean,
+    progress: Float,
+    hasVideoPreview: Boolean,
+    playEnabled: Boolean,
+    watch: () -> Unit,
+    isSelected: Boolean,
+    inSelectionMode: Boolean,
+    onToggleSelect: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onDelete: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // YouTube style: wide picture on top, red watched line along its bottom.
+        if (hasVideoPreview) {
+            EpisodeVideoPreview(
+                entry = entry,
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    .then(if (playEnabled) Modifier.clickable(onClick = watch) else Modifier),
+                large = true,
+            ) {
+                val file = entry.resumeFile()
+                val watched = file?.takeIf { showsPlaybackBar(it.playbackPositionMs, it.playbackDurationMs) }
+                    ?.let { playbackFraction(it.playbackPositionMs, it.playbackDurationMs) }
+                watched?.let { fraction ->
+                    Box(
+                        Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp)
+                            .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                            .background(Color.White.copy(alpha = 0.3f)),
+                    ) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Color(0xFFE53935)))
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.Top,
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            if (inSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (inSelectionMode) {
-                    Checkbox(
-                        checked = isSelected,
-                        onCheckedChange = { onToggleSelect() },
-                        modifier = Modifier.align(Alignment.CenterVertically),
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = entry.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatusMark(entry)
-                        // Material 3 tonal icon button, pill shaped: dark grey with a white icon.
-                        if (!inSelectionMode) FilledTonalIconButton(
-                            onClick = onDelete,
-                            enabled = !busy,
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = Color.White.copy(alpha = 0.10f),
-                                contentColor = Color.White,
-                            ),
-                            modifier = Modifier.size(width = 52.dp, height = 40.dp),
-                        ) {
-                            Icon(Icons.Outlined.Delete, contentDescription = "Remove download", modifier = Modifier.size(22.dp))
-                        }
-                    }
                     Text(
-                        text = entryTelemetry(entry),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = entry.title,
+                        style = MaterialTheme.typography.titleMedium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    entry.leftOffCaption()?.let { caption ->
-                        Text(
-                            text = caption,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    StatusMark(entry)
+                    // Material 3 tonal icon button, pill shaped: dark grey with a white icon.
+                    if (!inSelectionMode) FilledTonalIconButton(
+                        onClick = onDelete,
+                        enabled = !busy,
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = Color.White.copy(alpha = 0.10f),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.size(width = 52.dp, height = 40.dp),
+                    ) {
+                        Icon(Icons.Outlined.Delete, contentDescription = "Remove download", modifier = Modifier.size(22.dp))
                     }
                 }
+                Text(
+                    text = entryTelemetry(entry),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                entry.leftOffCaption()?.let { caption ->
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (!entry.complete && !entry.directPlay) {
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surface,
+            )
+        }
+        entry.error?.let {
+            Text(
+                text = it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        // Direct Play has no buttons: it streams while you watch and pauses when you leave.
+        if (!inSelectionMode && !entry.directPlay) {
+            TorrentRowActions(
+                entry = entry,
+                busy = busy,
+                onPause = onPause,
+                onResume = onResume,
+                onRetry = onRetry,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmallTorrentRowBody(
+    entry: DownloadEntry,
+    busy: Boolean,
+    progress: Float,
+    hasVideoPreview: Boolean,
+    playEnabled: Boolean,
+    watch: () -> Unit,
+    isSelected: Boolean,
+    inSelectionMode: Boolean,
+    onToggleSelect: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onDelete: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (inSelectionMode) {
+            Checkbox(
+                checked = isSelected,
+                onCheckedChange = { onToggleSelect() },
+            )
+        }
+        if (hasVideoPreview) {
+            EpisodeVideoPreview(
+                entry = entry,
+                modifier = Modifier
+                    .width(96.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(if (playEnabled) Modifier.clickable(onClick = watch) else Modifier),
+                large = false,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .width(96.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    entry.title.take(1).uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusMark(entry)
+                Text(
+                    text = entryTelemetry(entry),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
             }
             if (!entry.complete && !entry.directPlay) {
                 LinearProgressIndicator(
                     progress = { progress.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp),
+                        .height(3.dp),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surface,
                 )
@@ -605,32 +801,67 @@ private fun TorrentRow(
                 Text(
                     text = it,
                     color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            // Direct Play has no buttons: it streams while you watch and pauses when you leave.
             if (!inSelectionMode && !entry.directPlay) {
-                val small = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
-                val smallMod = Modifier.height(32.dp)
-                when {
-                    busy -> OutlinedButton(onClick = {}, enabled = false, contentPadding = small, modifier = smallMod) {
-                        Text(entry.stateLabel(), style = MaterialTheme.typography.labelMedium)
-                    }
-                    entry.error != null -> OutlinedButton(onClick = onRetry, contentPadding = small, modifier = smallMod) {
-                        Text("Retry", style = MaterialTheme.typography.labelMedium)
-                    }
-                    entry.complete -> Unit
-                    entry.paused || (entry.engineId == null && entry.lifecycleState != EntryLifecycleState.DOWNLOADING) -> {
-                        val hasAnyUri = entry.files.any { it.index in entry.selected && !it.uri.isNullOrBlank() }
-                        OutlinedButton(onClick = onResume, contentPadding = small, modifier = smallMod) {
-                            Text(if (!hasAnyUri) "Download" else "Resume", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    else -> OutlinedButton(onClick = onPause, contentPadding = small, modifier = smallMod) {
-                        Text("Pause", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+                TorrentRowActions(
+                    entry = entry,
+                    busy = busy,
+                    onPause = onPause,
+                    onResume = onResume,
+                    onRetry = onRetry,
+                    compact = true,
+                )
             }
+        }
+        if (!inSelectionMode) {
+            IconButton(
+                onClick = onDelete,
+                enabled = !busy,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = "Remove download",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TorrentRowActions(
+    entry: DownloadEntry,
+    busy: Boolean,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRetry: () -> Unit,
+    compact: Boolean = false,
+) {
+    val pad = if (compact) PaddingValues(horizontal = 10.dp, vertical = 0.dp) else PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+    val height = if (compact) 28.dp else 32.dp
+    val mod = Modifier.height(height)
+    val labelStyle = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium
+    when {
+        busy -> OutlinedButton(onClick = {}, enabled = false, contentPadding = pad, modifier = mod) {
+            Text(entry.stateLabel(), style = labelStyle)
+        }
+        entry.error != null -> OutlinedButton(onClick = onRetry, contentPadding = pad, modifier = mod) {
+            Text("Retry", style = labelStyle)
+        }
+        entry.complete -> Unit
+        entry.paused || (entry.engineId == null && entry.lifecycleState != EntryLifecycleState.DOWNLOADING) -> {
+            val hasAnyUri = entry.files.any { it.index in entry.selected && !it.uri.isNullOrBlank() }
+            OutlinedButton(onClick = onResume, contentPadding = pad, modifier = mod) {
+                Text(if (!hasAnyUri) "Download" else "Resume", style = labelStyle)
+            }
+        }
+        else -> OutlinedButton(onClick = onPause, contentPadding = pad, modifier = mod) {
+            Text("Pause", style = labelStyle)
         }
     }
 }

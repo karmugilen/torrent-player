@@ -186,6 +186,7 @@ class LibrarySession(
                         statusLine = if (loaded.isEmpty()) it.statusLine else "Restoring downloads…",
                         darkTheme = settings.getBoolean("darkTheme", defaults.darkTheme),
                         appTheme = parseSavedTheme(settings.getString("appTheme", defaults.appTheme.name)),
+                        homeLayout = parseSavedHomeLayout(settings.getString("homeLayout", defaults.homeLayout.name)),
                         dynamicColors = settings.getBoolean("dynamicColors", defaults.dynamicColors),
                         reducedEffects = settings.getBoolean("reducedEffects", defaults.reducedEffects),
                         directPlayDefault = settings.getBoolean("directPlayDefault", defaults.directPlayDefault),
@@ -312,6 +313,11 @@ class LibrarySession(
     fun setAppTheme(theme: AppTheme) {
         settings.edit().putString("appTheme", theme.name).apply()
         _ui.update { it.copy(appTheme = theme) }
+    }
+
+    fun setHomeLayout(layout: HomeLayout) {
+        settings.edit().putString("homeLayout", layout.name).apply()
+        _ui.update { it.copy(homeLayout = layout) }
     }
 
     fun setReducedEffects(enabled: Boolean) {
@@ -2990,6 +2996,9 @@ internal fun parseSavedTheme(name: String?): AppTheme = when (name?.uppercase())
     "WADA" -> AppTheme.WADA
     else -> AppTheme.AMOLED
 }
+
+internal fun parseSavedHomeLayout(name: String?): HomeLayout =
+    HomeLayout.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: HomeLayout.Big
 
 /** The video Play next opens after [ended], in natural episode order. */
 internal fun nextVideoAfter(entry: DownloadEntry, ended: SavedFile): SavedFile? {

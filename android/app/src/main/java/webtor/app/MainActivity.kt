@@ -305,6 +305,7 @@ class MainActivity : ComponentActivity() {
             onPauseBatch = session::pauseBatch,
             onResumeBatch = session::resumeBatch,
             onDeleteBatch = session::deleteBatch,
+            onHomeLayout = session::setHomeLayout,
         )
     }
 

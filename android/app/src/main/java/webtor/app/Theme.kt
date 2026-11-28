@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -404,10 +405,21 @@ val LocalPieceColors = compositionLocalOf { DefaultPieceColors }
 
 /** Opaque Material surfaces are shared by the system and optional colour palettes. */
 @Composable
-fun ThemedCard(modifier: Modifier = Modifier, shape: Shape? = null,
-    tonalElevation: Dp = 1.dp, content: @Composable BoxScope.() -> Unit) {
-    Surface(modifier, shape = shape ?: MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = tonalElevation) {
+fun ThemedCard(
+    modifier: Modifier = Modifier,
+    shape: Shape? = null,
+    tonalElevation: Dp = 1.dp,
+    color: Color = MaterialTheme.colorScheme.surfaceContainer,
+    border: BorderStroke? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Surface(
+        modifier,
+        shape = shape ?: MaterialTheme.shapes.medium,
+        color = color,
+        tonalElevation = tonalElevation,
+        border = border,
+    ) {
         Box(content = content)
     }
 }
