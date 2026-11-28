@@ -56,6 +56,10 @@ Rectangle {
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
         ScrollBar.horizontal: ScrollBar { policy: flick.contentWidth > flick.width ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        WheelScroll {
+            flickable: flick
+            lineHeight: 48
+        }
 
         MouseArea {
             width: Math.max(flick.width, helpBody.implicitWidth + 48)

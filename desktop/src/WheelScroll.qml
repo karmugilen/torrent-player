@@ -1,63 +1,74 @@
 import QtQuick
 
-// Desktop scrolling for a Flickable / ListView / GridView:
+// Desktop scrolling for Flickable / ListView / GridView:
 //   WheelScroll { flickable: myView }
 //
-// MUST be declared as a direct child of the Flickable so this handler's parent
-// (event scope) is the Flickable viewport. WheelHandler has no default child list,
-// so Timer / Connections are declared as properties.
+// Direct child of the Flickable (event scope = viewport). Helpers are properties
+// because WheelHandler has no default child list.
 //
-// Touchpad:
-//   • Two-finger drag follows fingers with lively response (pixelScale).
-//   • Soft rubber-band overshoot at the ends with spring-back rebound.
-//   • Fast flick release coasts smoothly (kinetic deceleration via Flickable.flick),
-//     where faster flick → longer/faster coast.
-//   • Touching the touchpad during coast immediately halts the glide and tracks fingers.
-//   • Ignores compositor ScrollMomentum frames so they cannot kill or fight our flick.
-// Mouse: discrete notches (wheelStepPx).
+// Why this exists: on Hyprland/Wayland, Qt often delivers touchpad scroll as
+// sparse angleDelta notches (~120) with 50–150 ms gaps and little/no
+// ScrollMomentum. Setting contentY only on those events looks like
+// jump → freeze → jump. We keep a small velocity integrator at ~120 Hz that:
+//   • applies each event immediately (responsive)
+//   • fills gaps between events with decaying velocity (smooth)
+//   • coasts after finger-up (natural)
+// Mouse notches stay discrete steps with no coast.
 WheelHandler {
     id: root
 
     required property Flickable flickable
     property real lineHeight: 40
     property real wheelStepPx: Math.max(lineHeight * Math.max(1, Qt.styleHints.wheelScrollLines), 120)
-    property real pixelScale: 1.55
-    property real flingBoost: 2.4
-    property real overshootPx: 96
+    // Extra gain for touchpad. Wayland deltas are already scale-aware; 1.6 restores
+    // Chrome-like distance when Hyprland scroll_factor is low and events are notch-sized.
+    property real pixelScale: 1.6
+    // px/s² friction while coasting / filling gaps (higher = shorter coast).
+    property real friction: 5200
+    property real minVelocity: 40
+    property real maxVelocity: 14000
     signal scrolled()
 
-    // Event scope = parent Flickable content viewport. target null = we handle in onWheel.
     target: null
     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-    activeTimeout: 100
+    activeTimeout: 160
 
     readonly property real scrollTop: flickable ? flickable.originY : 0
-    readonly property real scrollBottom: flickable ? Math.max(scrollTop, flickable.originY + flickable.contentHeight - flickable.height) : 0
+    readonly property real scrollBottom: flickable
+        ? Math.max(scrollTop, flickable.originY + flickable.contentHeight - flickable.height)
+        : 0
 
-    property bool inTouchpadGesture: false
-    property bool coasting: false
-    property real peakVelocityY: 0
-    property real lastVelocityY: 0
+    property real velY: 0
     property double lastEventMs: 0
-    property var samples: []
+    property bool fingerDown: false
+    property bool padMode: false
 
-    // Timer as a property (not a child) — WheelHandler has no default child list.
-    property Timer coastTimer: Timer {
-        interval: 40
-        repeat: false
-        onTriggered: root.beginCoast()
+    property Timer tick: Timer {
+        interval: 8
+        repeat: true
+        running: root.padMode && (root.fingerDown || Math.abs(root.velY) > root.minVelocity)
+        onTriggered: root.integrate()
     }
 
     Component.onCompleted: tuneFlickable()
     onFlickableChanged: tuneFlickable()
 
+    // Wayland often omits ScrollEnd; when WheelHandler goes inactive, start coast.
+    onActiveChanged: {
+        if (!active && padMode && fingerDown) {
+            fingerDown = false
+            lastEventMs = 0
+        }
+    }
+
     function tuneFlickable() {
         if (!flickable)
             return
         flickable.pixelAligned = false
-        flickable.boundsBehavior = Flickable.DragAndOvershootBounds
-        flickable.flickDeceleration = 750
-        flickable.maximumFlickVelocity = 12000
+        flickable.boundsBehavior = Flickable.StopAtBounds
+        // Flickable.flick is unused; keep mild defaults if something else flicks.
+        flickable.flickDeceleration = 1500
+        flickable.maximumFlickVelocity = 4000
     }
 
     function clampY(y) {
@@ -65,133 +76,81 @@ WheelHandler {
     }
 
     function scrollBy(dy, smooth) {
-        if (inTouchpadGesture) {
-            const maxOver = Math.min(overshootPx, Math.max(48, flickable.height * 0.15))
-            if (flickable.contentY < scrollTop && dy < 0) {
-                const resistance = Math.max(0.15, 0.45 * (1 - (scrollTop - flickable.contentY) / maxOver))
-                dy = dy * resistance
-            } else if (flickable.contentY > scrollBottom && dy > 0) {
-                const resistance = Math.max(0.15, 0.45 * (1 - (flickable.contentY - scrollBottom) / maxOver))
-                dy = dy * resistance
-            }
-            const nextY = Math.max(scrollTop - maxOver, Math.min(scrollBottom + maxOver, flickable.contentY + dy))
-            return scrollToRaw(nextY, smooth)
-        }
         return scrollTo(flickable.contentY + dy, smooth)
     }
 
     function scrollTo(y, smooth) {
-        return scrollToRaw(clampY(y), smooth)
-    }
-
-    function scrollToRaw(to, smooth) {
+        if (!flickable)
+            return false
+        const to = clampY(y)
         if (Math.abs(to - flickable.contentY) < 0.01)
             return false
-        if (!coasting)
-            flickable.cancelFlick()
         flickable.contentY = to
         scrolled()
         return true
     }
 
     function scrollToTop() {
-        endGesture()
-        return scrollTo(scrollTop, false)
+        stopMotion()
+        return scrollTo(scrollTop)
     }
     function scrollToEnd() {
-        endGesture()
-        return scrollTo(scrollBottom, false)
+        stopMotion()
+        return scrollTo(scrollBottom)
     }
     function scrollPage(pages) {
-        endGesture()
-        return scrollBy(pages * Math.max(lineHeight, flickable.height - 3 * lineHeight), false)
+        stopMotion()
+        return scrollBy(pages * Math.max(lineHeight, flickable.height - 3 * lineHeight))
     }
 
-    function endGesture() {
-        inTouchpadGesture = false
-        coasting = false
-        peakVelocityY = 0
-        lastVelocityY = 0
+    function stopMotion() {
+        velY = 0
+        fingerDown = false
+        padMode = false
         lastEventMs = 0
-        samples = []
-        coastTimer.stop()
-        if (flickable && (flickable.contentY < scrollTop - 0.5 || flickable.contentY > scrollBottom + 0.5))
-            flickable.returnToBounds()
     }
 
-    function noteSample(dy) {
+    function integrate() {
+        if (!flickable || !padMode)
+            return
+        const dt = tick.interval / 1000
         const now = Date.now()
-        if (lastEventMs > 0) {
-            const dt = Math.max(0.004, (now - lastEventMs) / 1000)
-            const instant = dy / dt
-            lastVelocityY = instant
-            if (Math.sign(instant) !== Math.sign(peakVelocityY))
-                peakVelocityY = instant
-            else if (Math.abs(instant) > Math.abs(peakVelocityY))
-                peakVelocityY = instant
-            samples = samples.concat([{ t: now, dy: dy }]).filter(s => now - s.t <= 80)
-        }
-        lastEventMs = now
-    }
 
-    function releaseVelocity() {
-        if (samples.length >= 2) {
-            const first = samples[0]
-            const last = samples[samples.length - 1]
-            const dt = Math.max(0.008, (last.t - first.t) / 1000)
-            let sum = 0
-            for (let i = 0; i < samples.length; i++)
-                sum += samples[i].dy
-            const windowV = sum / dt
-            if (Math.abs(windowV) < 80)
-                return 0
-            if (Math.sign(peakVelocityY) === Math.sign(windowV) && Math.abs(peakVelocityY) > Math.abs(windowV))
-                return windowV * 0.35 + peakVelocityY * 0.65
-            return windowV
-        }
-        return (Math.abs(peakVelocityY) >= 80) ? peakVelocityY : 0
-    }
-
-    function beginCoast() {
-        if (coasting && samples.length === 0)
+        // While fingers are down, only fill gaps when events go quiet (>16 ms).
+        // Right after an event, content already moved; skip to avoid double motion.
+        const quiet = lastEventMs <= 0 || (now - lastEventMs) > 16
+        if (fingerDown && !quiet)
             return
 
-        const v = releaseVelocity()
-        inTouchpadGesture = false
-        samples = []
-        lastEventMs = 0
-        peakVelocityY = 0
-        lastVelocityY = 0
-
-        // If stretched past bounds, spring back smoothly instead of flinging further
-        if (flickable.contentY < scrollTop - 0.5 || flickable.contentY > scrollBottom + 0.5) {
-            coasting = false
-            flickable.returnToBounds()
+        if (Math.abs(velY) <= minVelocity) {
+            if (!fingerDown) {
+                velY = 0
+                padMode = false
+            }
             return
         }
 
-        if (Math.abs(v) < 180) {
-            coasting = false
+        const dy = velY * dt
+        const prev = flickable.contentY
+        const moved = scrollBy(dy)
+        if (!moved || Math.abs(flickable.contentY - prev) < 0.01) {
+            // Hit a bound — kill residual velocity.
+            velY = 0
+            if (!fingerDown)
+                padMode = false
             return
         }
 
-        // v > 0 means moving down (contentY increasing). If at bottom, do not fling further.
-        if (flickable.contentY >= scrollBottom - 0.5 && v > 0) {
-            coasting = false
-            return
+        if (!fingerDown) {
+            const s = velY > 0 ? 1 : -1
+            velY -= s * friction * dt
+            if (velY * s < 0)
+                velY = 0
+        } else {
+            // Light damping between sparse finger events so motion stays lively
+            // without runaway when notches keep arriving.
+            velY *= Math.exp(-1.8 * dt)
         }
-        // v < 0 means moving up (contentY decreasing). If at top, do not fling further.
-        if (flickable.contentY <= scrollTop + 0.5 && v < 0) {
-            coasting = false
-            return
-        }
-
-        coasting = true
-        // In Qt Quick Flickable.flick(xVelocity, yVelocity):
-        // Negative yVelocity drives contentY upwards (increasing contentY, scrolling down).
-        // Positive yVelocity drives contentY downwards (decreasing contentY, scrolling up).
-        // Therefore yVelocity must be -v * flingBoost.
-        flickable.flick(0, -v * flingBoost)
     }
 
     function isTouchpadEvent(event) {
@@ -204,77 +163,80 @@ WheelHandler {
         return false
     }
 
+    function touchpadDeltaY(event) {
+        const invert = event.inverted ? -1 : 1
+        if (event.pixelDelta && event.pixelDelta.y !== 0)
+            return -event.pixelDelta.y * pixelScale * invert
+        if (event.angleDelta && event.angleDelta.y !== 0) {
+            // Wayland often sends ±120 notches for pads. /8 ≈ 15 px and looks
+            // stepped on video; map notches to a Chrome-sized step instead.
+            const steps = event.angleDelta.y / 120
+            if (Math.abs(Math.abs(steps) - Math.round(Math.abs(steps))) < 0.01 && Math.abs(event.angleDelta.y) >= 60)
+                return -steps * Math.max(48, lineHeight) * pixelScale * invert
+            // Fine-grained angle stream: /8 ≈ pixels.
+            return -event.angleDelta.y / 8 * pixelScale * invert
+        }
+        return 0
+    }
+
+    function noteImpulse(dy) {
+        const now = Date.now()
+        let dt = 0.02
+        if (lastEventMs > 0)
+            dt = Math.max(0.008, Math.min(0.08, (now - lastEventMs) / 1000))
+        lastEventMs = now
+        const inst = dy / dt
+        // Blend toward fresh impulse; keep sign changes snappy.
+        if (Math.sign(inst) !== Math.sign(velY) && Math.abs(inst) > minVelocity)
+            velY = inst
+        else
+            velY = velY * 0.25 + inst * 0.75
+        if (velY > maxVelocity)
+            velY = maxVelocity
+        else if (velY < -maxVelocity)
+            velY = -maxVelocity
+    }
+
     onWheel: (event) => {
-        const touchpad = isTouchpadEvent(event)
+        if (!flickable)
+            return
 
-        if (touchpad) {
-            // Compositor-generated momentum tail: we drive kinetic coast ourselves, so ignore
-            if (event.phase === Qt.ScrollMomentum) {
-                event.accepted = true
-                return
+        if (isTouchpadEvent(event)) {
+            padMode = true
+
+            if (event.phase === Qt.ScrollBegin) {
+                fingerDown = true
+                velY = 0
+                lastEventMs = Date.now()
+            } else if (event.phase === Qt.ScrollEnd) {
+                fingerDown = false
+                // Keep velY — tick coasts from here.
+            } else if (event.phase === Qt.ScrollMomentum) {
+                // Compositor coast frames: fold into our integrator (do not ignore).
+                fingerDown = false
+            } else if (event.phase === Qt.NoScrollPhase || event.phase === Qt.ScrollUpdate) {
+                // ScrollUpdate or unphased pad motion: treat as finger contact.
+                if (event.phase === Qt.ScrollUpdate)
+                    fingerDown = true
             }
 
-            // Finger touch-down or renewed gesture interrupts any active coast immediately
-            if (event.phase === Qt.ScrollBegin || (coasting && !inTouchpadGesture && event.phase !== Qt.ScrollEnd)) {
-                coasting = false
-                inTouchpadGesture = true
-                peakVelocityY = 0
-                lastVelocityY = 0
-                lastEventMs = 0
-                samples = []
-                flickable.cancelFlick()
-                coastTimer.stop()
+            const dy = touchpadDeltaY(event)
+            if (dy !== 0) {
+                noteImpulse(dy)
+                scrollBy(dy)
+            } else if (event.phase === Qt.ScrollEnd && Math.abs(velY) <= minVelocity) {
+                stopMotion()
             }
 
-            let dy = 0
-            if (event.pixelDelta.y !== 0)
-                dy = -event.pixelDelta.y * pixelScale * (event.inverted ? -1 : 1)
-            else if (event.angleDelta.y !== 0)
-                dy = -event.angleDelta.y / 8 * pixelScale * (event.inverted ? -1 : 1)
-            else {
-                event.accepted = inTouchpadGesture || event.phase !== Qt.NoScrollPhase
-                if (event.phase === Qt.ScrollEnd) {
-                    coastTimer.stop()
-                    beginCoast()
-                }
-                return
-            }
-
-            coasting = false
-            inTouchpadGesture = true
-            scrollBy(dy, false)
-            noteSample(dy)
-
-            if (event.phase === Qt.ScrollEnd) {
-                coastTimer.stop()
-                beginCoast()
-            } else {
-                coastTimer.restart()
-            }
             event.accepted = true
             return
         }
 
-        // Mouse wheel notch — discrete step, no kinetic coast
-        endGesture()
-        if (event.angleDelta.y === 0)
+        // Mouse wheel notch — discrete step, kill any pad coast.
+        stopMotion()
+        if (!event.angleDelta || event.angleDelta.y === 0)
             return
         const dy = -event.angleDelta.y / 120 * wheelStepPx * (event.inverted ? -1 : 1)
-        event.accepted = scrollBy(dy, false) === true
-    }
-
-    // Connections must be a property — WheelHandler has no default child list.
-    property Connections flickConnections: Connections {
-        target: root.flickable
-        function onMovementEnded() {
-            root.coasting = false
-            if (root.flickable && (root.flickable.contentY < root.scrollTop - 0.5 || root.flickable.contentY > root.scrollBottom + 0.5))
-                root.flickable.returnToBounds()
-        }
-        function onFlickEnded() {
-            root.coasting = false
-            if (root.flickable && (root.flickable.contentY < root.scrollTop - 0.5 || root.flickable.contentY > root.scrollBottom + 0.5))
-                root.flickable.returnToBounds()
-        }
+        event.accepted = scrollBy(dy) === true
     }
 }

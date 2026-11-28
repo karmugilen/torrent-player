@@ -40,6 +40,10 @@ Dialog {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+        WheelScroll {
+            flickable: deleteFlick
+            lineHeight: 40
+        }
         ColumnLayout {
             id: deleteText
             width: deleteFlick.width
