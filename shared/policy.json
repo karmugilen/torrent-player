@@ -18,10 +18,10 @@
     "antiDpiEnabled": { "default": false, "visible": true, "group": "network", "label": "Anti-DPI" },
 
     "seedingEnabled": { "default": true, "visible": true, "group": "seeding", "label": "Seed finished downloads" },
-    "seedRatioMilli": { "default": 1000, "visible": true, "group": "seeding", "label": "Stop at share ratio", "unit": "ratio x1000", "min": 100, "max": 10000, "options": [500, 1000, 2000], "optionLabels": ["0.5×", "1×", "2×"] },
-    "seedTimeMinutes": { "default": 60, "visible": true, "group": "seeding", "label": "Or after seeding for", "unit": "minutes", "min": 1, "max": 1440, "options": [15, 60, 180], "optionLabels": ["15 min", "1 hour", "3 hours"] },
+    "seedRatioMilli": { "default": 2000, "visible": true, "group": "seeding", "label": "Stop at share ratio", "unit": "ratio x1000", "min": 0, "max": 10000, "options": [500, 1000, 2000, 0], "optionLabels": ["0.5×", "1×", "2×", "∞"], "_note": "0 means unlimited ratio (never stop for ratio)." },
+    "seedTimeMinutes": { "default": 180, "visible": true, "group": "seeding", "label": "Or after seeding for", "unit": "minutes", "min": 0, "max": 1440, "options": [15, 60, 180, 0], "optionLabels": ["15 min", "1 hour", "3 hours", "Forever"], "_note": "0 means unlimited time (never stop for time)." },
     "seedUploadKiB": { "default": 256, "visible": true, "group": "seeding", "label": "Upload speed limit", "unit": "KiB/s", "min": 16, "max": 4096, "options": [128, 256, 512], "optionLabels": ["128 KiB/s", "256 KiB/s", "512 KiB/s"] },
-    "seedWiFiOnly": { "default": true, "visible": true, "group": "seeding", "label": "Only on Wi-Fi" },
+    "seedWiFiOnly": { "default": false, "visible": true, "group": "seeding", "label": "Only on Wi-Fi" },
     "seedChargingOnly": { "default": false, "visible": true, "group": "seeding", "label": "Only while charging" },
 
     "pauseOnLowBattery": { "default": false, "visible": true, "group": "device", "label": "Pause on low battery", "batteryPercent": 15 },

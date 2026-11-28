@@ -21,10 +21,10 @@ class PolicyTest {
         assertEquals(55, s.maxPeers.default)
         assertEquals(false, s.antiDpiEnabled.default)
         assertEquals(true, s.seedingEnabled.default)
-        assertEquals(1000, s.seedRatioMilli.default)
-        assertEquals(60, s.seedTimeMinutes.default)
+        assertEquals(2000, s.seedRatioMilli.default)
+        assertEquals(180, s.seedTimeMinutes.default)
         assertEquals(256, s.seedUploadKiB.default)
-        assertEquals(true, s.seedWiFiOnly.default)
+        assertEquals(false, s.seedWiFiOnly.default)
         assertEquals(false, s.seedChargingOnly.default)
         assertEquals(false, s.pauseOnLowBattery.default)
         assertEquals(15, s.pauseOnLowBattery.batteryPercent)
@@ -39,8 +39,8 @@ class PolicyTest {
     @Test fun rangesMatchTheOldLiterals() {
         assertEquals(0 to 240, s.idleDropMinutes.min to s.idleDropMinutes.max)
         assertEquals(8 to 500, s.maxPeers.min to s.maxPeers.max)
-        assertEquals(100 to 10000, s.seedRatioMilli.min to s.seedRatioMilli.max)
-        assertEquals(1 to 1440, s.seedTimeMinutes.min to s.seedTimeMinutes.max)
+        assertEquals(0 to 10000, s.seedRatioMilli.min to s.seedRatioMilli.max)
+        assertEquals(0 to 1440, s.seedTimeMinutes.min to s.seedTimeMinutes.max)
         assertEquals(16 to 4096, s.seedUploadKiB.min to s.seedUploadKiB.max)
     }
 
@@ -54,8 +54,8 @@ class PolicyTest {
             s.networkPolicy.options.zip(s.networkPolicy.optionLabels),
         )
         assertEquals(listOf(0 to "None", 1024 to "1 MB/s", 4096 to "4 MB/s", 8192 to "8 MB/s"), s.downloadRateKiB.options.zip(s.downloadRateKiB.optionLabels))
-        assertEquals(listOf(500 to "0.5×", 1000 to "1×", 2000 to "2×"), s.seedRatioMilli.options.zip(s.seedRatioMilli.optionLabels))
-        assertEquals(listOf(15 to "15 min", 60 to "1 hour", 180 to "3 hours"), s.seedTimeMinutes.options.zip(s.seedTimeMinutes.optionLabels))
+        assertEquals(listOf(500 to "0.5×", 1000 to "1×", 2000 to "2×", 0 to "∞"), s.seedRatioMilli.options.zip(s.seedRatioMilli.optionLabels))
+        assertEquals(listOf(15 to "15 min", 60 to "1 hour", 180 to "3 hours", 0 to "Forever"), s.seedTimeMinutes.options.zip(s.seedTimeMinutes.optionLabels))
         assertEquals(listOf(128 to "128 KiB/s", 256 to "256 KiB/s", 512 to "512 KiB/s"), s.seedUploadKiB.options.zip(s.seedUploadKiB.optionLabels))
         assertEquals(
             listOf("AMOLED" to "AMOLED black", "AERO" to "Aero", "ANTIQUITY" to "Antiquity", "RETRO" to "Retro", "WADA" to "Wada"),

@@ -177,8 +177,14 @@ class LibrarySession(
                         ramCacheMiB = settings.getInt("ramCacheMiB", defaults.ramCacheMiB).coerceIn(RAM_CACHE_STEPS_MIB.first(), RAM_CACHE_STEPS_MIB.last()),
                         ramCacheAuto = settings.getBoolean("ramCacheAuto", !settings.contains("ramCacheMiB")),
                         seedingEnabled = settings.getBoolean("seedingEnabled", defaults.seedingEnabled),
-                        seedRatioMilli = settings.getInt("seedRatioMilli", defaults.seedRatioMilli).coerceIn(Policy.settings.seedRatioMilli.min, Policy.settings.seedRatioMilli.max),
-                        seedTimeMinutes = settings.getInt("seedTimeMinutes", defaults.seedTimeMinutes).coerceIn(Policy.settings.seedTimeMinutes.min, Policy.settings.seedTimeMinutes.max),
+                        seedRatioMilli = coerceSeedRatioMilli(
+                            settings.getInt("seedRatioMilli", defaults.seedRatioMilli),
+                            defaults.seedRatioMilli,
+                        ),
+                        seedTimeMinutes = coerceSeedTimeMinutes(
+                            settings.getInt("seedTimeMinutes", defaults.seedTimeMinutes),
+                            defaults.seedTimeMinutes,
+                        ),
                         seedUploadKiB = settings.getInt("seedUploadKiB", defaults.seedUploadKiB).coerceIn(Policy.settings.seedUploadKiB.min, Policy.settings.seedUploadKiB.max),
                         seedWiFiOnly = settings.getBoolean("seedWiFiOnly", defaults.seedWiFiOnly),
                         seedChargingOnly = settings.getBoolean("seedChargingOnly", defaults.seedChargingOnly),
@@ -678,8 +684,18 @@ class LibrarySession(
             syncService(force = true)
         }
     }
-    fun setSeedRatio(value: Int) { settings.edit().putInt("seedRatioMilli", value).apply(); _ui.update { it.copy(seedRatioMilli = value) }; scope.launch { applySeedingSettings() } }
-    fun setSeedTime(value: Int) { settings.edit().putInt("seedTimeMinutes", value).apply(); _ui.update { it.copy(seedTimeMinutes = value) }; scope.launch { applySeedingSettings() } }
+    fun setSeedRatio(value: Int) {
+        val ratio = coerceSeedRatioMilli(value, _ui.value.seedRatioMilli)
+        settings.edit().putInt("seedRatioMilli", ratio).apply()
+        _ui.update { it.copy(seedRatioMilli = ratio) }
+        scope.launch { applySeedingSettings() }
+    }
+    fun setSeedTime(value: Int) {
+        val minutes = coerceSeedTimeMinutes(value, _ui.value.seedTimeMinutes)
+        settings.edit().putInt("seedTimeMinutes", minutes).apply()
+        _ui.update { it.copy(seedTimeMinutes = minutes) }
+        scope.launch { applySeedingSettings() }
+    }
     fun setSeedUpload(value: Int) { settings.edit().putInt("seedUploadKiB", value).apply(); _ui.update { it.copy(seedUploadKiB = value) }; scope.launch { applySeedingSettings() } }
     fun setSeedWiFi(value: Boolean) { settings.edit().putBoolean("seedWiFiOnly", value).apply(); _ui.update { it.copy(seedWiFiOnly = value) }; scope.launch { applySeedingSettings() } }
     fun setSeedCharging(value: Boolean) { settings.edit().putBoolean("seedChargingOnly", value).apply(); _ui.update { it.copy(seedChargingOnly = value) }; scope.launch { applySeedingSettings() } }
@@ -2987,6 +3003,20 @@ class LibrarySession(
             )
         }
     }
+}
+
+/** 0 = unlimited ratio; otherwise a finite milli-ratio in 100…10000. */
+internal fun coerceSeedRatioMilli(value: Int, default: Int): Int = when {
+    value == 0 -> 0
+    value in 100..10000 -> value
+    else -> default
+}
+
+/** 0 = forever; otherwise a finite duration in 1…1440 minutes. */
+internal fun coerceSeedTimeMinutes(value: Int, default: Int): Int = when {
+    value == 0 -> 0
+    value in 1..1440 -> value
+    else -> default
 }
 
 internal fun parseSavedTheme(name: String?): AppTheme = when (name?.uppercase()) {

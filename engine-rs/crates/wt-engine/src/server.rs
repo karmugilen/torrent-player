@@ -399,8 +399,8 @@ impl EngineServer {
             ram_cache_bytes: AtomicI64::new(64 * 1024 * 1024),
             seeding_enabled: AtomicBool::new(false),
             seeding_allowed: AtomicBool::new(true),
-            seed_ratio_milli: AtomicI64::new(1000),
-            seed_time_minutes: AtomicI64::new(60),
+            seed_ratio_milli: AtomicI64::new(2000),
+            seed_time_minutes: AtomicI64::new(180),
             download_speed: AtomicI64::new(0),
             upload_speed: AtomicI64::new(0),
             download_rate_limit: AtomicI64::new(0),
@@ -2302,10 +2302,12 @@ impl EngineServer {
         if let Some(sa) = req.seeding_allowed {
             self.seeding_allowed.store(sa, Ordering::SeqCst);
         }
-        if let Some(ratio) = req.seed_ratio_milli.filter(|v| (100..=10000).contains(v)) {
+        // 0 = unlimited; otherwise clamp to the finite share-ratio range.
+        if let Some(ratio) = req.seed_ratio_milli.filter(|v| *v == 0 || (100..=10000).contains(v)) {
             self.seed_ratio_milli.store(ratio, Ordering::SeqCst);
         }
-        if let Some(mins) = req.seed_time_minutes.filter(|v| (1..=1440).contains(v)) {
+        // 0 = forever; otherwise clamp to the finite seed-time range.
+        if let Some(mins) = req.seed_time_minutes.filter(|v| *v == 0 || (1..=1440).contains(v)) {
             self.seed_time_minutes.store(mins, Ordering::SeqCst);
         }
         if let Some(down) = req.download_rate_bytes_sec.filter(|&rate| rate >= 0) {

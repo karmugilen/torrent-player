@@ -177,8 +177,9 @@ fn dial_and_seeding_limits_follow_go_bounds() {
     );
     assert_eq!(reply["dialRatePerSec"], 10);
     assert_eq!(reply["idleDropMinutes"], 0);
-    assert_eq!(reply["seedRatioMilli"], 1000);
-    assert_eq!(reply["seedTimeMinutes"], 60);
+    // Invalid ratio/time keep engine defaults (2× / 3 hours).
+    assert_eq!(reply["seedRatioMilli"], 2000);
+    assert_eq!(reply["seedTimeMinutes"], 180);
     let reply = settings(
         &server,
         json!({"dialRatePerSec":999,"idleDropMinutes":999,
@@ -188,6 +189,12 @@ fn dial_and_seeding_limits_follow_go_bounds() {
     assert_eq!(reply["idleDropMinutes"], 240);
     assert_eq!(reply["seedRatioMilli"], 10000);
     assert_eq!(reply["seedTimeMinutes"], 1440);
+    let reply = settings(
+        &server,
+        json!({"seedRatioMilli":0,"seedTimeMinutes":0}),
+    );
+    assert_eq!(reply["seedRatioMilli"], 0);
+    assert_eq!(reply["seedTimeMinutes"], 0);
     server.close();
 }
 

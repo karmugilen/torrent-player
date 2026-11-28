@@ -108,14 +108,16 @@ impl crate::server::EngineServer {
         } else {
             let account = seed_totals(rec);
             let ratio = account.uploaded as f64 / size.max(account.downloaded).max(1) as f64;
+            let ratio_limit = self.seed_ratio_milli.load(Ordering::SeqCst);
+            // 0 = unlimited ratio (never stop for share ratio).
+            let under_ratio = ratio_limit == 0 || ratio < ratio_limit as f64 / 1000.0;
+            let time_limit = self.seed_time_minutes.load(Ordering::SeqCst);
+            // 0 = unlimited time (never stop for seed duration).
+            let under_time = time_limit == 0 || account.seconds < time_limit.saturating_mul(60);
             let allowed = self.seeding_enabled.load(Ordering::SeqCst)
                 && self.seeding_allowed.load(Ordering::SeqCst)
-                && ratio < self.seed_ratio_milli.load(Ordering::SeqCst) as f64 / 1000.0
-                && account.seconds
-                    < self
-                        .seed_time_minutes
-                        .load(Ordering::SeqCst)
-                        .saturating_mul(60);
+                && under_ratio
+                && under_time;
             if allowed {
                 rec.torrent.allow_data_upload();
                 rec.seeding = true;

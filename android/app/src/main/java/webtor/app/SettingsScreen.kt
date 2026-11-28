@@ -166,33 +166,62 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 when (current) {
-                    SettingsCategory.Playback -> item(key = "playback") {
-                        PlaybackSection(
-                            state = state,
-                            onDirectPlayDefault = onDirectPlayDefault,
-                            onIdleDropMinutes = onIdleDropMinutes,
-                            onPlaybackMethod = onPlaybackMethod,
-                            onPauseOnLowBattery = onPauseOnLowBattery,
-                        )
+                    SettingsCategory.Playback -> {
+                        item(key = "playback_player") {
+                            PlaybackPlayerSection()
+                        }
+                        item(key = "playback_adding") {
+                            PlaybackAddingSection(
+                                state = state,
+                                onDirectPlayDefault = onDirectPlayDefault,
+                                onIdleDropMinutes = onIdleDropMinutes,
+                                onPlaybackMethod = onPlaybackMethod,
+                            )
+                        }
+                        item(key = "playback_power") {
+                            PlaybackPowerSection(
+                                state = state,
+                                onPauseOnLowBattery = onPauseOnLowBattery,
+                            )
+                        }
                     }
-                    SettingsCategory.Appearance -> item(key = "appearance") {
-                        AppearanceSection(
-                            state = state,
-                            onHomeLayout = onHomeLayout,
-                            onDarkTheme = onDarkTheme,
-                            onDynamicColors = onDynamicColors,
-                            onAppTheme = onAppTheme,
-                            onReducedEffects = onReducedEffects,
-                        )
+                    SettingsCategory.Appearance -> {
+                        item(key = "appearance_library") {
+                            AppearanceLibrarySection(
+                                state = state,
+                                onHomeLayout = onHomeLayout,
+                            )
+                        }
+                        item(key = "appearance_theme") {
+                            AppearanceThemeSection(
+                                state = state,
+                                onDarkTheme = onDarkTheme,
+                                onDynamicColors = onDynamicColors,
+                                onAppTheme = onAppTheme,
+                            )
+                        }
+                        item(key = "appearance_motion") {
+                            AppearanceMotionSection(
+                                state = state,
+                                onReducedEffects = onReducedEffects,
+                            )
+                        }
                     }
-                    SettingsCategory.Storage -> item(key = "storage") {
-                        StorageSection(
-                            state = state,
-                            onPickFolder = onPickFolder,
-                            onClearFolder = onClearFolder,
-                            onRamCache = onRamCache,
-                            onAutoRamCache = onAutoRamCache,
-                        )
+                    SettingsCategory.Storage -> {
+                        item(key = "storage_folder") {
+                            StorageFolderSection(
+                                state = state,
+                                onPickFolder = onPickFolder,
+                                onClearFolder = onClearFolder,
+                            )
+                        }
+                        item(key = "storage_memory") {
+                            StorageMemorySection(
+                                state = state,
+                                onRamCache = onRamCache,
+                                onAutoRamCache = onAutoRamCache,
+                            )
+                        }
                     }
                     SettingsCategory.Connections -> item(key = "connections") {
                         ConnectionsSection(
@@ -203,16 +232,30 @@ fun SettingsScreen(
                             onMaxPeersCommit = onMaxPeersCommit,
                         )
                     }
-                    SettingsCategory.Seeding -> item(key = "seeding") {
-                        SeedingSection(
-                            state = state,
-                            onSeeding = onSeeding,
-                            onSeedRatio = onSeedRatio,
-                            onSeedTime = onSeedTime,
-                            onSeedUpload = onSeedUpload,
-                            onSeedWiFi = onSeedWiFi,
-                            onSeedCharging = onSeedCharging,
-                        )
+                    SettingsCategory.Seeding -> {
+                        item(key = "seeding_main") {
+                            SeedingMainSection(
+                                state = state,
+                                onSeeding = onSeeding,
+                            )
+                        }
+                        if (state.seedingEnabled) {
+                            item(key = "seeding_limits") {
+                                SeedingLimitsSection(
+                                    state = state,
+                                    onSeedRatio = onSeedRatio,
+                                    onSeedTime = onSeedTime,
+                                    onSeedUpload = onSeedUpload,
+                                )
+                            }
+                            item(key = "seeding_conditions") {
+                                SeedingConditionsSection(
+                                    state = state,
+                                    onSeedWiFi = onSeedWiFi,
+                                    onSeedCharging = onSeedCharging,
+                                )
+                            }
+                        }
                     }
                     SettingsCategory.Maintenance -> {
                         item(key = "maintenance_routine") {
@@ -318,16 +361,10 @@ private fun HubCategoryRow(category: SettingsCategory, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlaybackSection(
-    state: UiState,
-    onDirectPlayDefault: (Boolean) -> Unit,
-    onIdleDropMinutes: (Int) -> Unit,
-    onPlaybackMethod: (PlaybackMethod) -> Unit,
-    onPauseOnLowBattery: (Boolean) -> Unit,
-) {
-    SettingsCard {
-        val ctx = LocalContext.current
-        var builtIn by remember { mutableStateOf(BuiltInPlayer.enabled(ctx)) }
+private fun PlaybackPlayerSection() {
+    val ctx = LocalContext.current
+    var builtIn by remember { mutableStateOf(BuiltInPlayer.enabled(ctx)) }
+    SettingsGroup("Player") {
         ChoiceSetting(
             title = "Video player",
             supporting = if (builtIn) {
@@ -354,7 +391,17 @@ private fun PlaybackSection(
                 onSelect = { remember = it; BuiltInPlayer.setRememberBrightness(ctx, it) },
             )
         }
-        GroupDivider()
+    }
+}
+
+@Composable
+private fun PlaybackAddingSection(
+    state: UiState,
+    onDirectPlayDefault: (Boolean) -> Unit,
+    onIdleDropMinutes: (Int) -> Unit,
+    onPlaybackMethod: (PlaybackMethod) -> Unit,
+) {
+    SettingsGroup("Adding & streaming") {
         ChoiceSetting(
             title = "When adding a torrent",
             supporting = if (state.directPlayDefault) {
@@ -387,7 +434,15 @@ private fun PlaybackSection(
             selected = state.playbackMethod,
             onSelect = onPlaybackMethod,
         )
-        GroupDivider()
+    }
+}
+
+@Composable
+private fun PlaybackPowerSection(
+    state: UiState,
+    onPauseOnLowBattery: (Boolean) -> Unit,
+) {
+    SettingsGroup("Power") {
         SwitchSetting(
             title = "Pause on low battery",
             supporting = if (state.batteryPaused) {
@@ -402,15 +457,11 @@ private fun PlaybackSection(
 }
 
 @Composable
-private fun AppearanceSection(
+private fun AppearanceLibrarySection(
     state: UiState,
     onHomeLayout: (HomeLayout) -> Unit,
-    onDarkTheme: (Boolean) -> Unit,
-    onDynamicColors: (Boolean) -> Unit,
-    onAppTheme: (AppTheme) -> Unit,
-    onReducedEffects: (Boolean) -> Unit,
 ) {
-    SettingsCard {
+    SettingsGroup("Library") {
         ChoiceSetting(
             title = "Home layout",
             supporting = when (state.homeLayout) {
@@ -422,7 +473,17 @@ private fun AppearanceSection(
             onSelect = onHomeLayout,
             segmented = true,
         )
-        GroupDivider()
+    }
+}
+
+@Composable
+private fun AppearanceThemeSection(
+    state: UiState,
+    onDarkTheme: (Boolean) -> Unit,
+    onDynamicColors: (Boolean) -> Unit,
+    onAppTheme: (AppTheme) -> Unit,
+) {
+    SettingsGroup("Theme") {
         SwitchSetting("Dark mode", null, state.darkTheme, onDarkTheme)
         GroupDivider()
         SwitchSetting(
@@ -446,26 +507,32 @@ private fun AppearanceSection(
             enabled = !state.dynamicColors,
             onSelect = onAppTheme,
         )
-        GroupDivider()
+    }
+}
+
+@Composable
+private fun AppearanceMotionSection(
+    state: UiState,
+    onReducedEffects: (Boolean) -> Unit,
+) {
+    SettingsGroup("Motion") {
         SwitchSetting("Reduce motion", "Fewer animations.", state.reducedEffects, onReducedEffects)
     }
 }
 
 @Composable
-private fun StorageSection(
+private fun StorageFolderSection(
     state: UiState,
     onPickFolder: () -> Unit,
     onClearFolder: () -> Unit,
-    onRamCache: (Int) -> Unit,
-    onAutoRamCache: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    SettingsCard {
-        val storageKnown = state.freeBytes >= 0L
-        val totalStorage = (state.managedBytes + state.freeBytes).coerceAtLeast(1L)
-        val storageFraction = if (storageKnown) {
-            (state.managedBytes.toFloat() / totalStorage.toFloat()).coerceIn(0f, 1f)
-        } else 0f
+    val storageKnown = state.freeBytes >= 0L
+    val totalStorage = (state.managedBytes + state.freeBytes).coerceAtLeast(1L)
+    val storageFraction = if (storageKnown) {
+        (state.managedBytes.toFloat() / totalStorage.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    SettingsGroup("Folder") {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -516,12 +583,22 @@ private fun StorageSection(
                 }
             }
         }
-        GroupDivider()
-        // The slider moves freely; the engine applies the size when it is released.
-        var ramStep by remember(state.ramCacheMiB, state.ramCacheAuto) {
-            mutableFloatStateOf(ramCacheStepIndex(state.ramCacheMiB).toFloat())
-        }
-        val ramDraft = RAM_CACHE_STEPS_MIB[ramStep.roundToInt().coerceIn(RAM_CACHE_STEPS_MIB.indices)]
+    }
+}
+
+@Composable
+private fun StorageMemorySection(
+    state: UiState,
+    onRamCache: (Int) -> Unit,
+    onAutoRamCache: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    // The slider moves freely; the engine applies the size when it is released.
+    var ramStep by remember(state.ramCacheMiB, state.ramCacheAuto) {
+        mutableFloatStateOf(ramCacheStepIndex(state.ramCacheMiB).toFloat())
+    }
+    val ramDraft = RAM_CACHE_STEPS_MIB[ramStep.roundToInt().coerceIn(RAM_CACHE_STEPS_MIB.indices)]
+    SettingsGroup("Memory") {
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         ) {
@@ -619,52 +696,72 @@ private fun ConnectionsSection(
 }
 
 @Composable
-private fun SeedingSection(
+private fun SeedingMainSection(
     state: UiState,
     onSeeding: (Boolean) -> Unit,
-    onSeedRatio: (Int) -> Unit,
-    onSeedTime: (Int) -> Unit,
-    onSeedUpload: (Int) -> Unit,
-    onSeedWiFi: (Boolean) -> Unit,
-    onSeedCharging: (Boolean) -> Unit,
 ) {
-    SettingsCard {
+    SettingsGroup("Seeding") {
         SwitchSetting(
             title = "Seed finished downloads",
             supporting = "Shares what you downloaded until a limit below is reached. Pauses while a video plays.",
             checked = state.seedingEnabled,
             onCheckedChange = onSeeding,
         )
-        if (state.seedingEnabled) {
-            GroupDivider()
-            ChoiceSetting(
-                title = "Stop at share ratio",
-                supporting = null,
-                options = Policy.settings.seedRatioMilli.options.zip(Policy.settings.seedRatioMilli.optionLabels),
-                selected = state.seedRatioMilli,
-                onSelect = onSeedRatio,
-            )
-            GroupDivider()
-            ChoiceSetting(
-                title = "Or after seeding for",
-                supporting = null,
-                options = Policy.settings.seedTimeMinutes.options.zip(Policy.settings.seedTimeMinutes.optionLabels),
-                selected = state.seedTimeMinutes,
-                onSelect = onSeedTime,
-            )
-            GroupDivider()
-            ChoiceSetting(
-                title = "Upload speed limit",
-                supporting = null,
-                options = Policy.settings.seedUploadKiB.options.zip(Policy.settings.seedUploadKiB.optionLabels),
-                selected = state.seedUploadKiB,
-                onSelect = onSeedUpload,
-            )
-            GroupDivider()
-            SwitchSetting("Only on Wi-Fi", null, state.seedWiFiOnly, onSeedWiFi)
-            GroupDivider()
-            SwitchSetting("Only while charging", null, state.seedChargingOnly, onSeedCharging)
-        }
+    }
+}
+
+@Composable
+private fun SeedingLimitsSection(
+    state: UiState,
+    onSeedRatio: (Int) -> Unit,
+    onSeedTime: (Int) -> Unit,
+    onSeedUpload: (Int) -> Unit,
+) {
+    SettingsGroup("Limits") {
+        ChoiceSetting(
+            title = "Stop at share ratio",
+            supporting = if (state.seedRatioMilli == 0) {
+                "Never stops for ratio. Pick Forever below to keep sharing with no time stop."
+            } else {
+                null
+            },
+            options = Policy.settings.seedRatioMilli.options.zip(Policy.settings.seedRatioMilli.optionLabels),
+            selected = state.seedRatioMilli,
+            onSelect = onSeedRatio,
+        )
+        GroupDivider()
+        ChoiceSetting(
+            title = "Or after seeding for",
+            supporting = if (state.seedTimeMinutes == 0) {
+                "Never stops for time."
+            } else {
+                null
+            },
+            options = Policy.settings.seedTimeMinutes.options.zip(Policy.settings.seedTimeMinutes.optionLabels),
+            selected = state.seedTimeMinutes,
+            onSelect = onSeedTime,
+        )
+        GroupDivider()
+        ChoiceSetting(
+            title = "Upload speed limit",
+            supporting = null,
+            options = Policy.settings.seedUploadKiB.options.zip(Policy.settings.seedUploadKiB.optionLabels),
+            selected = state.seedUploadKiB,
+            onSelect = onSeedUpload,
+        )
+    }
+}
+
+@Composable
+private fun SeedingConditionsSection(
+    state: UiState,
+    onSeedWiFi: (Boolean) -> Unit,
+    onSeedCharging: (Boolean) -> Unit,
+) {
+    SettingsGroup("When to seed") {
+        SwitchSetting("Only on Wi-Fi", null, state.seedWiFiOnly, onSeedWiFi)
+        GroupDivider()
+        SwitchSetting("Only while charging", null, state.seedChargingOnly, onSeedCharging)
     }
 }
 
