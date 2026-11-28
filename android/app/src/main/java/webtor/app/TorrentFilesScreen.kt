@@ -46,7 +46,7 @@ import webtor.core.PieceTelemetry
 
 enum class DetailFileFilter { ALL, VIDEOS, SUBTITLES }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TorrentFilesScreen(
     entry: DownloadEntry,
@@ -210,6 +210,8 @@ fun TorrentFilesScreen(
                 DownloadSummary(
                     entry, error,
                     onPlay = onPlay,
+                    onDelete = onDelete,
+                    deleteEnabled = !busy,
                     embedded = embedded,
                     playingIndex = playingIndex,
                     magnetAvailable = magnetUri != null,
@@ -318,11 +320,14 @@ fun TorrentFilesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadSummary(
     entry: DownloadEntry,
     error: String?,
     onPlay: (Int) -> Unit,
+    onDelete: () -> Unit,
+    deleteEnabled: Boolean,
     magnetAvailable: Boolean,
     copiedMagnet: Boolean,
     onShareMagnet: () -> Unit,
@@ -425,10 +430,10 @@ private fun DownloadSummary(
                     )
                 }
             }
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 TextButton(onClick = onShareMagnet, enabled = magnetAvailable) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -437,6 +442,15 @@ private fun DownloadSummary(
                 }
                 TextButton(onClick = onCopyMagnet, enabled = magnetAvailable) {
                     Text(if (copiedMagnet) "Copied" else "Copy magnet")
+                }
+                TextButton(
+                    onClick = onDelete,
+                    enabled = deleteEnabled,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delete")
                 }
             }
             if (!magnetAvailable) {
@@ -620,7 +634,8 @@ private fun TorrentFileRow(
     val isVideo = file.name.isVideoName() || file.path.isVideoName()
     val isSub = file.name.isSubtitleName() || file.path.isSubtitleName()
     val complete = !directPlay && file.isVerifiedComplete
-    val canPlayVideo = isVideo && (directPlay || !file.uri.isNullOrBlank()) && (isSelected || complete)
+    val canPlayVideo = canTapDetailRowToPlay(file, isSelected, directPlay, canPlay = true, playing = false)
+    val rowTapPlays = canTapDetailRowToPlay(file, isSelected, directPlay, canPlay = canPlay, playing = playing)
     val canOpenOther = !isVideo && (isSelected || complete) && !file.uri.isNullOrBlank() && complete
     val showPriority = isSelected && !directPlay && !complete
     val priorityDownload = focused && showPriority
@@ -640,7 +655,13 @@ private fun TorrentFileRow(
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .then(
+                if (rowTapPlays) Modifier.clickable(onClickLabel = "Play ${file.name}", onClick = onPlay)
+                else Modifier
+            ),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = if (playing) colors.secondaryContainer else colors.surfaceContainerLow),
         border = BorderStroke(

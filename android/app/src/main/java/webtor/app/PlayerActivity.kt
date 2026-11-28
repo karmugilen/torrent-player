@@ -483,9 +483,25 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                 onPause = { app.session.pause(entry) },
                                 onResume = { app.session.resume(entry) },
                                 onDrop = { app.session.drop(entry) },
-                                onDelete = { },
+                                onDelete = { app.session.requestDelete(entry) },
                                 embedded = true,
                                 playingIndex = items.getOrNull(playlistPos.intValue)?.let { fileOf(it)?.second?.index },
+                            )
+                        }
+                        ui.deleteRequest?.takeIf { it.key == detailKey }?.let { req ->
+                            DeleteDialog(
+                                title = req.title,
+                                onKeepFiles = {
+                                    app.session.closeFiles()
+                                    close()
+                                    app.session.deleteKeep()
+                                },
+                                onEraseFiles = {
+                                    app.session.closeFiles()
+                                    close()
+                                    app.session.deleteErase()
+                                },
+                                onDismiss = app.session::dismissDelete,
                             )
                         }
                     }
@@ -1030,6 +1046,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         if (isInPictureInPictureMode && pageMode) {
             val session = (application as WebtorApp).session
             if (session.ui.value.openTorrentKey == detailKey) session.closeFiles()
+            if (session.ui.value.deleteRequest?.key == detailKey) session.dismissDelete()
         }
         // Closed from the small window: stop and report the position.
         if (!isInPictureInPictureMode && lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED) close()
@@ -1076,6 +1093,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
 
     override fun onDestroy() {
+        if (!isChangingConfigurations && detailKey != null) {
+            val session = (application as WebtorApp).session
+            if (session.ui.value.deleteRequest?.key == detailKey) session.dismissDelete()
+        }
         if (pageMode) runCatching { orientationListener.disable() }
         runCatching { unregisterReceiver(pipReceiver) }
         teardown()

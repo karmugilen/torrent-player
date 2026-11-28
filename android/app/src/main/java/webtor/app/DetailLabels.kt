@@ -79,3 +79,18 @@ internal fun detailFileBorder(priorityDownload: Boolean, comeBack: Boolean): Det
     comeBack -> DetailFileBorder.LEFT_OFF
     else -> DetailFileBorder.NEUTRAL
 }
+
+/** True when tapping the file row body starts video playback (non-video and active rows do not). */
+internal fun canTapDetailRowToPlay(
+    file: SavedFile,
+    isSelected: Boolean,
+    directPlay: Boolean,
+    canPlay: Boolean,
+    playing: Boolean,
+): Boolean {
+    if (!canPlay || playing) return false
+    val isVideo = file.name.isVideoName() || file.path.isVideoName()
+    if (!isVideo) return false
+    val complete = !directPlay && file.isVerifiedComplete
+    return (directPlay || !file.uri.isNullOrBlank()) && (isSelected || complete)
+}

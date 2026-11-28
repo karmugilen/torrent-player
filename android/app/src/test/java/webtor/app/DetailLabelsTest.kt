@@ -154,6 +154,29 @@ class DetailLabelsTest {
         assertEquals(DetailFileBorder.NEUTRAL, detailFileBorder(priorityDownload = false, comeBack = false))
     }
 
+    @Test
+    fun tapRowToPlayRequiresPlayableIdleVideo() {
+        val readyVideo = video(index = 0, name = "ep1.mkv").copy(uri = "http://127.0.0.1/0")
+        val completeUnselected = video(index = 1, name = "ep2.mkv", length = 100L, verifiedBytes = 100L)
+            .copy(uri = "content://ep2")
+        val noUriVideo = video(index = 2, name = "ep3.mkv")
+        val nonVideo = video(index = 3, name = "notes.pdf", length = 100L, verifiedBytes = 100L)
+            .copy(uri = "content://notes")
+        val subtitle = video(index = 4, name = "ep1.srt", length = 100L, verifiedBytes = 100L)
+            .copy(uri = "content://sub")
+
+        assertTrue(canTapDetailRowToPlay(readyVideo, isSelected = true, directPlay = false, canPlay = true, playing = false))
+        assertTrue(canTapDetailRowToPlay(noUriVideo, isSelected = true, directPlay = true, canPlay = true, playing = false))
+        assertTrue(canTapDetailRowToPlay(completeUnselected, isSelected = false, directPlay = false, canPlay = true, playing = false))
+
+        assertFalse(canTapDetailRowToPlay(readyVideo, isSelected = true, directPlay = false, canPlay = false, playing = false))
+        assertFalse(canTapDetailRowToPlay(readyVideo, isSelected = true, directPlay = false, canPlay = true, playing = true))
+        assertFalse(canTapDetailRowToPlay(noUriVideo, isSelected = true, directPlay = false, canPlay = true, playing = false))
+        assertFalse(canTapDetailRowToPlay(noUriVideo, isSelected = false, directPlay = true, canPlay = true, playing = false))
+        assertFalse(canTapDetailRowToPlay(nonVideo, isSelected = true, directPlay = false, canPlay = true, playing = false))
+        assertFalse(canTapDetailRowToPlay(subtitle, isSelected = true, directPlay = false, canPlay = true, playing = false))
+    }
+
     private fun video(
         index: Int,
         name: String = "episode.mkv",
