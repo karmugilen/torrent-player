@@ -88,7 +88,7 @@
 - No “All files access” permission is needed.
 
 ### Sharing back
-- Completed downloads seed by default until a share ratio of 1.0 or 60 minutes, at up to 256 KiB/s, on Wi-Fi only, paused during playback. Every limit can be changed in Settings → Seeding.
+- Completed downloads seed by default until a share ratio of **2×** or **3 hours** (new installs). **∞** ratio and **Forever** time are available. Upload while downloading is unlimited; Wi‑Fi-only seeding defaults off. Change any of this in Settings → Seeding.
 - While you watch, Direct Play uploads to other peers in the swarm, so clients that reward uploaders send to you sooner.
 
 ### Battery and background
@@ -104,7 +104,7 @@
 
 ### Look and feel
 - Material You colors from your wallpaper on Android 12+, light or dark mode, and four themes: Aero, Antiquity, Retro and Wada.
-- Settings are grouped into Downloads, Playback, Network, Seeding, Battery and memory, Appearance, Data and About.
+- Settings uses a **hub → subpages** layout with grouped cards for Playback, Appearance, Storage, Seeding, and Maintenance.
 
 ---
 
@@ -119,7 +119,7 @@
 Both are signed with the same key (`CN=Torrent Player`), so either one updates the other in place.
 
 ```bash
-adb install -r torrent-player-2.4.5.apk
+adb install -r torrent-player-2.7.0.apk
 ```
 
 - Package: `webtor.app` (arm64-v8a)
@@ -182,7 +182,7 @@ Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretor
 | Episode playlist + subtitles | ✅ | ❌ | ❌ | ❌ |
 | Offline peer world map | ✅ | ❌ | ❌ | ❌ |
 | Piece heat / swarm details | ✅ | ❌ | ❌ | ❌ |
-| Seeding limits (ratio / time / speed) | ✅ | ✅ | ✅ | ✅ |
+| Seeding limits (ratio / time) | ✅ | ✅ | ✅ | ✅ |
 | BitTorrent 2.0 | ✅ | ✅ | ❌ | ❌ |
 | Native Rust engine | ✅ | ❌ | ❌ | ❌ |
 | Create torrents | ❌ | ✅ | ❌ | ❌ |
@@ -357,6 +357,10 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 
 Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player/releases).
 
+- **2.7.0**: Settings hub → subpages with grouped Playback / Appearance / Storage / Seeding. New installs seed **2× for 3 hours** (∞ and Forever available); Wi‑Fi-only seeding defaults off; unlimited upload while downloading. Details: Delete near the player, tap a video row to play; Big/Small home. **Desktop:** smooth touchpad scrolling, swarm map, library filters, PiP, engine restart and download notifications (Linux / Windows / macOS).
+- **2.6.0**: Home cards show **3 real keyframe pictures** (swipe to browse, tap to play) fetched before download. Direct Play **pauses when you close the player**. Player: subtitles you pick show, seek bar keeps seeking off the thin bar, small player shows buffer, Fit renamed Best fit. Engine keeps video index and picture pieces across restarts; force-stop subtitle crash fixed.
+- **2.5.1**: AMOLED black theme (default); quieter hold-for-speed pill; Left off follows PiP.
+- **2.5.0**: YouTube-like page player with swipe to fullscreen/PiP; series episode names, Previous/Next and Up next; brightness swipe; engine picks a free port when busy.
 - **2.4.5**: Player aspect ratio button (Fit, Crop, Stretch, 16:9, 4:3) and rotation lock; video waits until its length is known before playing.
 - **2.4.4**: Built-in video player with a seek bar that shows downloaded parts, seek prefetch, gestures, hold-and-slide speed, audio and subtitle tracks, and picture-in-picture. Pick it or your own player on first play.
 - **2.4.3**: Hole punching starts right away for peers behind routers and now works over IPv6. Direct Play gives back to the swarm while you watch and serves only verified video headers. Quieter Direct Play notification, and notification permission is asked when the app opens.
