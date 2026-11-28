@@ -15,8 +15,13 @@ void LibraryProxyModel::setNameFilter(const QString &text) {
     if (m_nameFilter == text)
         return;
     m_nameFilter = text;
+    // beginFilterChange/endFilterChange landed in Qt 6.10; CI and Arch still build with 6.8.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     endFilterChange();
+#else
+    invalidateFilter();
+#endif
     emit filterChanged();
 }
 
@@ -25,8 +30,12 @@ void LibraryProxyModel::setKindFilter(const QString &kind) {
     if (m_kindFilter == normalized)
         return;
     m_kindFilter = normalized;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     endFilterChange();
+#else
+    invalidateFilter();
+#endif
     emit filterChanged();
 }
 
