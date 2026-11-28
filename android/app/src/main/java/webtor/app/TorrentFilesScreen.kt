@@ -446,7 +446,6 @@ private fun DownloadSummary(
                 TextButton(
                     onClick = onDelete,
                     enabled = deleteEnabled,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
