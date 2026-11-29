@@ -22,13 +22,21 @@ fn test_offline_peer_countries() {
         "US",
         "IPv4 /16 majority for 8.8.8.8"
     );
-    // IPv6 has no row in the coarse table.
+    // Native IPv6 has no row in the coarse table.
     assert_eq!(
         server
             .geoip
             .lookup_country("[2001:4860:4860::8888]:6881")
             .unwrap_or_default(),
         ""
+    );
+    // IPv4-mapped IPv6 uses the same /16 table as plain IPv4.
+    assert_eq!(
+        server
+            .geoip
+            .lookup_country("[::ffff:8.8.8.8]:6881")
+            .unwrap_or_default(),
+        "US"
     );
     for address in [
         "127.0.0.1:6881",

@@ -117,29 +117,23 @@ impl GeoIpResolver {
         };
 
         let ip = host.parse::<IpAddr>().ok()?;
-        match ip {
-            IpAddr::V4(v4) => {
-                let octets = v4.octets();
-                if v4.is_private()
-                    || v4.is_loopback()
-                    || v4.is_link_local()
-                    || v4.is_broadcast()
-                    || v4.is_documentation()
-                    || octets[0] == 0
-                {
-                    return None;
-                }
-                self.ensure_loaded();
-                self.table.read().as_ref()?.lookup_v4(v4)
-            }
-            IpAddr::V6(v6) => {
-                // Coarse table is IPv4-only; keep IPv6 unlabeled.
-                if v6.is_loopback() || v6.is_multicast() {
-                    return None;
-                }
-                None
-            }
+        let v4 = match ip {
+            IpAddr::V4(v4) => v4,
+            // Dual-stack peers often show as ::ffff:a.b.c.d — treat as IPv4.
+            IpAddr::V6(v6) => v6.to_ipv4_mapped()?,
+        };
+        let octets = v4.octets();
+        if v4.is_private()
+            || v4.is_loopback()
+            || v4.is_link_local()
+            || v4.is_broadcast()
+            || v4.is_documentation()
+            || octets[0] == 0
+        {
+            return None;
         }
+        self.ensure_loaded();
+        self.table.read().as_ref()?.lookup_v4(v4)
     }
 }
 

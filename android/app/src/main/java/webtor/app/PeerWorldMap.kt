@@ -160,12 +160,17 @@ fun PeerWorldMap(peers: List<PeerConnection>) {
             countries == null -> "Loading world map…"
             selected != null -> "${selected.name} · ${counts[selected.code]} connected peers"
             mapped.isNotEmpty() -> "${mapped.size} countries · $locatedCount located peers · $unknown unknown"
+            peers.isNotEmpty() -> "$unknown peers connected · countries not available yet"
             else -> "No peer locations available"
         },
         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
     )
     Text(
-        "Approximate countries · tap a marker",
+        when {
+            peers.isNotEmpty() && mapped.isEmpty() ->
+                "IPv4 peers get approximate countries; IPv6 and local addresses stay unlabeled. Open Connections for the live diagram."
+            else -> "Approximate countries · tap a marker"
+        },
         style = MaterialTheme.typography.labelSmall,
         color = colors.onSurfaceVariant,
     )

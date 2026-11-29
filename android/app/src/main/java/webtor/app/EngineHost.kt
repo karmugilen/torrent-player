@@ -40,22 +40,24 @@ class EngineHost(private val context: Context) : EngineTransport {
                 runCatching { File(context.filesDir, "webtorrent").takeIf { it.exists() }?.deleteRecursively() }
                 // Coarse IPv4 /16 country table (~64 KB) for the peer world map.
                 // Geo data is optional; a damaged asset must not stop downloads.
+                // Read via open() — not openFd() — because the .bin may be
+                // stored compressed in the APK; openFd fails on compressed assets.
                 runCatching {
                     val asset = "geoip-country-v4-16.bin"
                     val destination = File(downloadDir(), asset)
-                    context.assets.openFd(asset).use { descriptor ->
-                        if (destination.length() != descriptor.length) {
-                            val temporary = File(downloadDir(), "$asset.tmp")
-                            context.assets.open(asset).use { input ->
-                                temporary.outputStream().use { input.copyTo(it) }
-                            }
-                            check(temporary.renameTo(destination))
+                    val bytes = context.assets.open(asset).use { it.readBytes() }
+                    if (!destination.isFile || destination.length() != bytes.size.toLong()) {
+                        val temporary = File(downloadDir(), "$asset.tmp")
+                        temporary.writeBytes(bytes)
+                        check(temporary.renameTo(destination)) {
+                            "Could not install offline peer country table"
                         }
                     }
                     // Drop any leftover full MMDB from older installs.
                     downloadDir().listFiles()
                         ?.filter { it.name.startsWith("geoip-country") && it.name.endsWith(".mmdb") }
                         ?.forEach { it.delete() }
+                    Log.i(TAG, "Offline peer country table ready (${bytes.size} bytes)")
                 }.onFailure { Log.w(TAG, "Offline peer countries unavailable", it) }
                 // One process-owned observer waits in native code. Its StateFlow
                 // callbacks are cancellable and never hold a coroutine IO worker.
