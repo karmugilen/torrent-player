@@ -16,7 +16,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -28,6 +30,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import webtor.core.PeerConnection
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 private data class MapCountry(
     val code: String,
@@ -75,11 +78,18 @@ fun PeerWorldMap(peers: List<PeerConnection>) {
     val mapped = countries.orEmpty().filter { it.code in counts }
     val locatedCount = mapped.sumOf { counts[it.code] ?: 0 }
     val unknown = peers.size - locatedCount
+    val maxCount = mapped.maxOfOrNull { counts[it.code] ?: 1 }?.coerceAtLeast(1) ?: 1
     val summary = mapped.sortedByDescending { counts[it.code] }.joinToString { "${it.name}: ${counts[it.code]}" }
+    val oceanDeep = colors.primary.copy(alpha = 0.04f)
+    val ocean = colors.surface
+    val landIdle = colors.surfaceVariant.copy(alpha = 0.92f)
+    val landStroke = colors.outline.copy(alpha = 0.22f)
+    val landActive = colors.primary.copy(alpha = 0.28f)
+    val landActiveStroke = colors.primary.copy(alpha = 0.55f)
     Canvas(
         Modifier.fillMaxWidth().aspectRatio(2f)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, colors.primary.copy(alpha = 0.12f), RoundedCornerShape(12.dp)).semantics {
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, colors.primary.copy(alpha = 0.14f), RoundedCornerShape(14.dp)).semantics {
             contentDescription = "World map of approximate peer countries. $summary. $unknown peers with unknown location."
         }.pointerInput(mapped, counts) {
             detectTapGestures { tap ->
@@ -88,24 +98,30 @@ fun PeerWorldMap(peers: List<PeerConnection>) {
                     (project(country.longitude, country.latitude, dimensions) - tap).getDistanceSquared()
                 }
                 selectedCode = nearest?.takeIf {
-                    (project(it.longitude, it.latitude, dimensions) - tap).getDistance() < 24.dp.toPx()
+                    (project(it.longitude, it.latitude, dimensions) - tap).getDistance() < 28.dp.toPx()
                 }?.code
             }
         },
     ) {
-        drawRect(Brush.radialGradient(
-            listOf(colors.primary.copy(alpha = 0.05f), colors.surface),
-            center = Offset(size.width / 2, size.height / 2), radius = size.width.coerceAtLeast(1f),
-        ))
-        for (longitude in -120..120 step 60) {
-            val x = project(longitude.toFloat(), 0f, size).x
-            drawLine(colors.outlineVariant.copy(alpha = 0.35f), Offset(x, 0f), Offset(x, size.height))
-        }
-        for (latitude in -60..60 step 30) {
-            val y = project(0f, latitude.toFloat(), size).y
-            drawLine(colors.outlineVariant.copy(alpha = 0.35f), Offset(0f, y), Offset(size.width, y))
-        }
+        // Quiet ocean: soft vertical wash, no busy grid.
+        drawRect(
+            Brush.verticalGradient(
+                listOf(oceanDeep, ocean, colors.surfaceContainerLowest.copy(alpha = 0.9f)),
+            ),
+        )
+        // Sparse equator / meridian hints only.
+        val guide = colors.outlineVariant.copy(alpha = 0.18f)
+        drawLine(guide, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), strokeWidth = 1f)
+        drawLine(guide, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), strokeWidth = 1f)
+
         countries.orEmpty().forEach { country ->
+            val active = country.code in counts
+            val heat = if (active) {
+                val share = (counts[country.code] ?: 1).toFloat() / maxCount
+                landActive.copy(alpha = 0.18f + 0.28f * share)
+            } else {
+                landIdle
+            }
             country.rings.forEach { ring ->
                 val path = Path()
                 ring.forEachIndexed { index, point ->
@@ -115,17 +131,26 @@ fun PeerWorldMap(peers: List<PeerConnection>) {
                     } else path.lineTo(position.x, position.y)
                 }
                 path.close()
-                drawPath(path, if (country.code in counts) colors.primary.copy(alpha = 0.18f) else colors.surfaceVariant)
-                drawPath(path, colors.primary.copy(alpha = if (country.code in counts) 0.4f else 0.12f), style = Stroke(0.5.dp.toPx()))
+                drawPath(path, heat)
+                drawPath(
+                    path,
+                    if (active) landActiveStroke else landStroke,
+                    style = Stroke(width = if (active) 1.1.dp.toPx() else 0.6.dp.toPx(), cap = StrokeCap.Round),
+                )
             }
         }
         mapped.forEach { country ->
             val point = project(country.longitude, country.latitude, size)
-            val radius = (3f + (counts[country.code] ?: 1).coerceAtMost(12) * 0.4f).dp.toPx()
-            drawCircle(colors.primary.copy(alpha = 0.2f), radius + 4.dp.toPx(), point)
-            drawCircle(colors.primary.copy(alpha = 0.6f), radius + 2.dp.toPx(), point, style = Stroke(0.75.dp.toPx()))
-            drawCircle(colors.primary, radius * 0.65f, point)
-            if (selectedCode == country.code) drawCircle(colors.onSurface, radius + 3.dp.toPx(), point, style = Stroke(1.dp.toPx()))
+            val n = (counts[country.code] ?: 1).coerceAtMost(16)
+            val radius = (4.2f + sqrt(n.toFloat()) * 1.35f).dp.toPx()
+            val selected = selectedCode == country.code
+            drawCircle(colors.primary.copy(alpha = 0.16f), radius + 6.dp.toPx(), point)
+            drawCircle(colors.primary.copy(alpha = 0.55f), radius + 2.2.dp.toPx(), point, style = Stroke(1.1.dp.toPx()))
+            drawCircle(colors.primary, radius * 0.72f, point)
+            drawCircle(Color.White.copy(alpha = 0.35f), radius * 0.28f, point - Offset(radius * 0.18f, radius * 0.18f))
+            if (selected) {
+                drawCircle(colors.onSurface, radius + 4.dp.toPx(), point, style = Stroke(1.6.dp.toPx()))
+            }
         }
     }
     val selected = mapped.firstOrNull { it.code == selectedCode }
@@ -139,9 +164,13 @@ fun PeerWorldMap(peers: List<PeerConnection>) {
         },
         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
     )
-    Text("Country estimates · tap a marker", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
     Text(
-        "IP Geolocation by DB-IP · offline data, Oct 2026",
+        "Approximate countries · tap a marker",
+        style = MaterialTheme.typography.labelSmall,
+        color = colors.onSurfaceVariant,
+    )
+    Text(
+        "IP Geolocation by DB-IP · coarse offline /16 table",
         modifier = Modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://db-ip.com"))) },
         style = MaterialTheme.typography.labelSmall, color = colors.primary,
     )

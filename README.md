@@ -98,7 +98,7 @@
 - Background work is sized to your CPU, and the UI updates from engine events instead of polling.
 
 ### Swarm insight
-- A live world map of approximate peer countries, using a bundled offline DB-IP database (no lookups leave the phone).
+- A live world map of approximate peer countries, using a small offline IPv4 /16 table derived from DB-IP (no lookups leave the phone).
 - A piece heat grid and a device → protocol → peer diagram.
 - Per-torrent counts of BitTorrent v1 and v2 peers, hole-punched peers and BEP 55 activity.
 

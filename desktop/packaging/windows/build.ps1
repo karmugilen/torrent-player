@@ -176,7 +176,7 @@ foreach ($rd in $runtimeDlls) {
     Copy-Item $rd.FullName $Stage -Force
 }
 Copy-Item "$Root\engine-rs\target\release\engine-host.exe" $Stage
-Copy-Item "$Root\android\app\src\main\assets\geoip-country-*.mmdb" $Stage
+Copy-Item "$Root\android\app\src\main\assets\geoip-country*.bin" $Stage
 Copy-Item "$Root\desktop\LICENSE" "$Stage\LICENSE.txt"
 
 if (-not (Test-Path "$Stage\platforms\qwindows.dll")) {

@@ -40,7 +40,7 @@ BitTorrent is peer-to-peer. When you add or play a torrent, or seed one:
   256 KiB/s and only on Wi-Fi. You can turn it off in Settings, Seeding.
 
 Peer country flags and the peer map use an offline database bundled with the
-app (DB-IP Lite); no lookups are sent.
+app (coarse IPv4 /16 table derived from DB-IP Lite); no lookups are sent.
 
 ## Permissions
 

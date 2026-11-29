@@ -112,7 +112,7 @@ Core Features:
 • Direct Play: Stream a video from RAM without saving the whole file. Only each video's start and end are kept (up to 1 GB) so episodes reopen fast.
 • Continue Watching and Play Next: Resume where you left off and move on to the next episode, with its start fetched in advance.
 • Fast Seeking: A small model learned on your phone predicts when each peer will deliver a block, so the data at the play position is requested from the peers likely to send it first. It runs and is stored only on the device.
-• Peer Map: Shows peer countries using an offline database bundled with the app (DB-IP Lite, CC BY 4.0). No lookup requests are made.
+• Peer Map: Shows approximate peer countries using a small offline IPv4 /16 table derived from DB-IP Lite (CC BY 4.0). No lookup requests are made.
 
 Privacy & Freedom:
 

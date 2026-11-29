@@ -31,17 +31,17 @@ class EngineHost(private val context: Context) : EngineTransport {
         Thread({
             try {
                 check(downloadDir().mkdirs() || downloadDir().isDirectory) { "Could not create engine storage" }
-                // Start the engine before the optional ~8MB GeoIP copy so a
+                // Start the engine before the optional GeoIP copy so a
                 // cold start is not blocked on asset I/O.
                 check(startEngine(downloadDir().absolutePath.toByteArray(StandardCharsets.UTF_8), maxPeers) == 0) { "Native engine initialization failed" }
                 Log.i(TAG, "native engine ready")
                 ready.complete(true)
                 // The Go engine before 2.4.0 kept its state here. Nothing reads it now.
                 runCatching { File(context.filesDir, "webtorrent").takeIf { it.exists() }?.deleteRecursively() }
-                // A memory-mapped country database keeps peer lookup offline.
+                // Coarse IPv4 /16 country table (~64 KB) for the peer world map.
                 // Geo data is optional; a damaged asset must not stop downloads.
                 runCatching {
-                    val asset = "geoip-country-2026-10.mmdb"
+                    val asset = "geoip-country-v4-16.bin"
                     val destination = File(downloadDir(), asset)
                     context.assets.openFd(asset).use { descriptor ->
                         if (destination.length() != descriptor.length) {
@@ -52,6 +52,10 @@ class EngineHost(private val context: Context) : EngineTransport {
                             check(temporary.renameTo(destination))
                         }
                     }
+                    // Drop any leftover full MMDB from older installs.
+                    downloadDir().listFiles()
+                        ?.filter { it.name.startsWith("geoip-country") && it.name.endsWith(".mmdb") }
+                        ?.forEach { it.delete() }
                 }.onFailure { Log.w(TAG, "Offline peer countries unavailable", it) }
                 // One process-owned observer waits in native code. Its StateFlow
                 // callbacks are cancellable and never hold a coroutine IO worker.

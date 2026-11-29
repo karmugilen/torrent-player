@@ -26,7 +26,7 @@ QString engineBinaryName(Os os);
 // and AppImage usr/lib/torrentplayer), then /usr/lib/torrentplayer on Linux.
 QStringList engineCandidates(Os os, const QString &appDir, const QString &environmentOverride);
 
-// Folders that may hold geoip-country*.mmdb, in search order.
+// Folders that may hold geoip-country*.bin, in search order.
 QStringList geoipDirectories(Os os, const QString &appDir, const QString &environmentDir);
 // Windows links need admin rights, so the data folder gets a copy there.
 bool geoipCopiesFile(Os os);

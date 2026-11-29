@@ -36,7 +36,7 @@ C="$APP/Contents"
 # ---- engine, GeoIP, icon, Info.plist ------------------------------------------------
 install -m755 "$ROOT/engine-rs/target/release/engine-host" "$C/MacOS/engine-host"
 mkdir -p "$C/Resources"
-cp "$ROOT"/android/app/src/main/assets/geoip-country-*.mmdb "$C/Resources/"
+cp "$ROOT"/android/app/src/main/assets/geoip-country*.bin "$C/Resources/"
 cp "$ROOT/desktop/LICENSE" "$C/Resources/LICENSE"
 
 ICONSET="$BUILD/torrentplayer.iconset"

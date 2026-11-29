@@ -7,7 +7,7 @@
 #
 # Layout inside the AppImage (the app looks for these relative to its binary):
 #   usr/bin/torrentplayer, usr/lib/torrentplayer/engine-host,
-#   usr/share/torrentplayer/geoip-country-*.mmdb
+#   usr/share/torrentplayer/geoip-country*.bin
 # Needs rsvg-convert (librsvg). QMAKE picks the Qt to bundle (default: qmake6, else qmake, on PATH).
 set -eu
 
@@ -47,7 +47,7 @@ export TMPDIR="$WORK"
 APPDIR="$WORK/AppDir"
 mkdir -p "$APPDIR/usr/lib/torrentplayer" "$APPDIR/usr/share/torrentplayer"
 install -m755 "$BUILD/engine-host" "$APPDIR/usr/lib/torrentplayer/engine-host"
-install -m644 "$ROOT"/android/app/src/main/assets/geoip-country-*.mmdb "$APPDIR/usr/share/torrentplayer/"
+install -m644 "$ROOT"/android/app/src/main/assets/geoip-country*.bin "$APPDIR/usr/share/torrentplayer/"
 install -Dm644 "$ROOT/desktop/LICENSE" "$APPDIR/usr/share/licenses/torrentplayer/LICENSE"
 # appimagetool makes .DirIcon from a PNG in the AppDir root; render one from the SVG.
 mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"

@@ -171,13 +171,14 @@ fun PieceHeatGridSection(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 // Done = primary teal; Getting/working = bright amber so workers pop.
+                // Waiting outlines stay a touch stronger so empty cells read clearly.
                 val verifiedColor = pieceColors.done ?: colors.primary
                 val receivingColor = pieceColors.getting
                 val receivingGlow = pieceColors.gettingGlow
-                val missingStroke = colors.outline.copy(alpha = 0.35f)
-                val excludedStroke = colors.outline.copy(alpha = 0.55f)
-                val excludedFill = colors.surfaceVariant.copy(alpha = 0.25f)
-                val boardColor = colors.surfaceVariant.copy(alpha = 0.55f)
+                val missingStroke = colors.outline.copy(alpha = 0.48f)
+                val excludedStroke = colors.outline.copy(alpha = 0.62f)
+                val excludedFill = colors.surfaceVariant.copy(alpha = 0.28f)
+                val boardColor = colors.surfaceVariant.copy(alpha = 0.42f)
 
                 Box(
                     Modifier
@@ -210,11 +211,11 @@ fun PieceHeatGridSection(
                         val (cell, gap) = pieceHeatSquareCell(size.width, size.height, layout)
                         if (cell <= 0f) return@Canvas
                         val radius = CornerRadius(
-                            x = (cell * 0.28f).coerceIn(2.5f, 6f),
-                            y = (cell * 0.28f).coerceIn(2.5f, 6f),
+                            x = (cell * 0.26f).coerceIn(2.2f, 5.5f),
+                            y = (cell * 0.26f).coerceIn(2.2f, 5.5f),
                         )
-                        val stroke = Stroke(width = 1.1f)
-                        val activeStroke = Stroke(width = 1.8f)
+                        val stroke = Stroke(width = 1.25f)
+                        val activeStroke = Stroke(width = 2f)
                         val receivingAlpha = pulse?.value ?: 1f
 
                         // One solid color per tile: state and progress are read from color,
@@ -245,20 +246,18 @@ fun PieceHeatGridSection(
                                 working -> receivingColor.copy(alpha = receivingAlpha)
                                 progress >= 1f -> tint
                                 // Partial blocks deepen toward the done color as pieces land.
-                                progress > 0f -> tint.copy(alpha = 0.22f + 0.6f * progress)
-                                priority != null -> tint.copy(alpha = 0.16f)
-                                else -> null
+                                progress > 0f -> tint.copy(alpha = 0.28f + 0.62f * progress)
+                                priority != null -> tint.copy(alpha = 0.20f)
+                                else -> colors.surface.copy(alpha = 0.35f)
                             }
-                            if (fill != null) {
-                                drawRoundRect(color = fill, topLeft = origin, size = cellSize, cornerRadius = radius)
-                            }
+                            drawRoundRect(color = fill, topLeft = origin, size = cellSize, cornerRadius = radius)
                             when {
                                 working -> drawRoundRect(
                                     color = if (priority != null) tint else receivingGlow,
                                     topLeft = origin, size = cellSize, cornerRadius = radius, style = activeStroke,
                                 )
                                 progress < 1f -> drawRoundRect(
-                                    color = if (priority != null) tint.copy(alpha = 0.85f) else missingStroke,
+                                    color = if (priority != null) tint.copy(alpha = 0.9f) else missingStroke,
                                     topLeft = origin, size = cellSize, cornerRadius = radius,
                                     style = if (priority != null) activeStroke else stroke,
                                 )
