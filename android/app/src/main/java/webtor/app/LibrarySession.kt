@@ -222,34 +222,21 @@ class LibrarySession(
                 refreshStorageStats()
                 waitForEngine()
                 if (_ui.value.engineReady) {
-                    runCatching { withContext(io) { client.setMaxPeers(_ui.value.maxPeers) } }
-                    runCatching { withContext(io) { client.setDownloadRateBytesSec(_ui.value.downloadRateKiB.toLong() * 1024L) } }
-                    runCatching {
-                        mutex.withLock {
-                            withContext(io) { client.setDialRatePerSec(if (_ui.value.fastPeerSearch) Policy.engine.fastPeerSearchDialRatePerSec else Policy.engine.dialRatePerSec) }
-                            withContext(io) { client.setPeerExploration(_ui.value.peerExploration) }
-                            withContext(io) { client.setGhostMode(_ui.value.ghostMode) }
-                            withContext(io) { client.setGhostProMode(_ui.value.ghostProMode) }
-                            withContext(io) { client.setClaudeSeekMode(_ui.value.claudeSeekMode) }
-                            withContext(io) { client.setHedgeRequests(_ui.value.hedgeRequests) }
-                            withContext(io) { client.setSlowPeerYield(_ui.value.slowPeerYield) }
-                            withContext(io) { client.setDropChokers(_ui.value.dropChokers) }
-                            // Always the released seek method; the A/B toggle was removed.
-                            withContext(io) { client.setDeadlineSeek(Policy.engine.deadlineSeek) }
-                            withContext(io) { client.setIdleDropMinutes(_ui.value.idleDropMinutes) }
-                        }
-                    }
                     runCatching {
                         if (_ui.value.ramCacheAuto) refreshAutoRamCache()
-                        else withContext(io) { client.setRamCacheMiB(_ui.value.ramCacheMiB) }
-                    }
-                        .onFailure { failure ->
-                            if (failure is CancellationException) throw failure
-                            _ui.update { it.copy(error = readableError(failure)) }
+                        val resolvedRam = _ui.value.ramCacheMiB
+                        val plan = EngineSettingsPlan.startRequests(
+                            _ui.value.toEngineSettingsSnapshot(resolvedRam),
+                            currentDeviceConditions(),
+                        )
+                        mutex.withLock {
+                            withContext(io) { client.applyEngineRequests(plan) }
                         }
-                    applySeedingSettings(force = true)
-                    runCatching { withContext(io) { client.setPayloadTransfersAllowed(payloadAllowed()) } }
-                    setAntiDpi(_ui.value.antiDpiEnabled)
+                        lastSeedSignature = seedSignature(_ui.value, currentDeviceConditions())
+                    }.onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        _ui.update { it.copy(error = readableError(failure)) }
+                    }
                     val nativeCache = runCatching { withContext(io) { client.getCache() } }.getOrNull()
                     if (nativeCache != null) {
                         _ui.update { it.copy(nativeCacheSummary = nativeCache) }
@@ -465,6 +452,23 @@ class LibrarySession(
 
     private fun payloadAllowed(): Boolean = _ui.value.networkAllowed && !_ui.value.batteryPaused
 
+    private fun currentDeviceConditions(): DeviceConditions {
+        val playing = (app as? WebtorApp)?.playbackLeases?.activeKeys().orEmpty().isNotEmpty()
+        return DeviceConditions(
+            connected = networkSnapshot.connected,
+            wifi = networkSnapshot.wifi,
+            metered = networkSnapshot.metered,
+            charging = batteryCharging,
+            batteryPercent = batteryPercent,
+            playing = playing,
+        )
+    }
+
+    private fun seedSignature(state: UiState, conditions: DeviceConditions): String {
+        val allowed = EngineSettingsPlan.seedingAllowed(state.toEngineSettingsSnapshot(), conditions)
+        return "${state.seedingEnabled}:$allowed:${state.seedRatioMilli}:${state.seedTimeMinutes}:0"
+    }
+
     private fun registerBatteryMonitor() {
         if (batteryReceiverRegistered) return
         batteryReceiverRegistered = true
@@ -507,13 +511,17 @@ class LibrarySession(
             while (!engineHost.awaitReady()) delay(1_000)
             while (networkUpdates.tryReceive().isSuccess) { /* drain superseded events */ }
             val snapshot = networkSnapshot
-            val allowed = payloadAllowed()
             try {
+                val plan = EngineSettingsPlan.requestsFor(
+                    "networkPolicy",
+                    _ui.value.toEngineSettingsSnapshot(),
+                    currentDeviceConditions(),
+                )
                 withContext(io) {
-                    client.setPayloadTransfersAllowed(allowed)
+                    client.applyEngineRequests(plan)
                     client.networkChanged(snapshot.generation, snapshot.connected)
                 }
-                applySeedingSettings()
+                lastSeedSignature = seedSignature(_ui.value, currentDeviceConditions())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -661,14 +669,11 @@ class LibrarySession(
     private suspend fun applySeedingSettings(force: Boolean = false) {
         if (!_ui.value.engineReady) return
         val state = _ui.value
-        val battery = app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
-        val batteryStatus = battery?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
-        val charging = batteryStatus == android.os.BatteryManager.BATTERY_STATUS_CHARGING || batteryStatus == android.os.BatteryManager.BATTERY_STATUS_FULL
-        val playing = (app as? WebtorApp)?.playbackLeases?.activeKeys().orEmpty().isNotEmpty()
-        val allowed = state.networkAllowed && networkSnapshot.connected && (!state.seedWiFiOnly || networkSnapshot.wifi) && (!state.seedChargingOnly || charging) && !playing
-        val signature = "${state.seedingEnabled}:$allowed:${state.seedRatioMilli}:${state.seedTimeMinutes}:${state.seedUploadKiB}"
+        val conditions = currentDeviceConditions()
+        val signature = seedSignature(state, conditions)
         if (!force && signature == lastSeedSignature) return
-        runCatching { withContext(io) { client.setSeeding(state.seedingEnabled, allowed, state.seedRatioMilli, state.seedTimeMinutes, state.seedUploadKiB) } }
+        val plan = EngineSettingsPlan.requestsFor("seedingEnabled", state.toEngineSettingsSnapshot(), conditions)
+        runCatching { withContext(io) { client.applyEngineRequests(plan) } }
             .onSuccess { lastSeedSignature = signature }
             .onFailure { if (it is CancellationException) throw it; _ui.update { s -> s.copy(error = readableError(it)) } }
     }
