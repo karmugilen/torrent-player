@@ -122,6 +122,7 @@ fun SettingsScreen(
     onDownloadRateKiB: (Int) -> Unit = {},
     onPauseOnLowBattery: (Boolean) -> Unit = {},
     onHomeLayout: (HomeLayout) -> Unit = {},
+    onPreloadStart: (Boolean) -> Unit = {},
 ) {
     var openCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     val handleBack: () -> Unit = {
@@ -176,6 +177,7 @@ fun SettingsScreen(
                                 onDirectPlayDefault = onDirectPlayDefault,
                                 onIdleDropMinutes = onIdleDropMinutes,
                                 onPlaybackMethod = onPlaybackMethod,
+                                onPreloadStart = onPreloadStart,
                             )
                         }
                         item(key = "playback_power") {
@@ -399,6 +401,7 @@ private fun PlaybackAddingSection(
     onDirectPlayDefault: (Boolean) -> Unit,
     onIdleDropMinutes: (Int) -> Unit,
     onPlaybackMethod: (PlaybackMethod) -> Unit,
+    onPreloadStart: (Boolean) -> Unit = {},
 ) {
     SettingsGroup("Adding & streaming") {
         ChoiceSetting(
@@ -411,6 +414,17 @@ private fun PlaybackAddingSection(
             options = Policy.settings.directPlayDefault.options.zip(Policy.settings.directPlayDefault.optionLabels),
             selected = state.directPlayDefault,
             onSelect = onDirectPlayDefault,
+        )
+        GroupDivider()
+        SwitchSetting(
+            title = "Wait for start buffer",
+            supporting = if (state.preloadStart) {
+                "Play waits up to 3 seconds or until about 2 MB is ready, then opens the player."
+            } else {
+                "Play opens the player immediately; the engine still fetches the start in the background."
+            },
+            checked = state.preloadStart,
+            onCheckedChange = onPreloadStart,
         )
         GroupDivider()
         ChoiceSetting(

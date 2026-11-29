@@ -46,11 +46,13 @@ fun EpisodeVideoPreview(
     entry: DownloadEntry,
     modifier: Modifier = Modifier,
     large: Boolean = false,
+    /** Prefer this file's frames (Continue Watching); otherwise the first video. */
+    fileIndex: Int? = null,
     /** Drawn on top of the pictures. */
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
-    // Always the first video's 3 frames, for a pack too.
-    val frames = rememberVideoPreviews(entry, firstPreviewVideo(entry)?.index)
+    val previewIndex = fileIndex ?: firstPreviewVideo(entry)?.index
+    val frames = rememberVideoPreviews(entry, previewIndex)
     Box(modifier) {
         VideoPreviewPager(entry, frames, Modifier.fillMaxSize(), large)
         overlay()

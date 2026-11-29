@@ -6,7 +6,7 @@ val LEGACY_DOWNLOAD_QUEUE_PREF_KEYS = listOf("downloadQueueMode", "downloadQueue
 /** Former playback experiment switches; playback now has one built-in mode. */
 val RETIRED_EXPERIMENT_PREF_KEYS = listOf(
     "playBoost", "adaptiveBuffer", "burstAwareBuffer", "peerExploration", "ghostMode",
-    "ghostProMode", "claudeSeekMode", "fastPeerSearch", "preloadStart",
+    "ghostProMode", "claudeSeekMode", "fastPeerSearch",
     "hedgeRequests", "slowPeerYield", "dropChokers", "fileOnlyPlayback", "playNext",
     "deadlineSeek",
 )

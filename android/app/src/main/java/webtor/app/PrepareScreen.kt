@@ -124,11 +124,18 @@ fun PrepareScreen(
                 horizontalAlignment = Alignment.Start,
             ) {
                 Text("Finding files", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    prefetchStatus(draft) ?: "Looking for peers…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        prefetchStatus(draft) ?: "Looking for peers…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    draft.swarmHealthOrNull()?.let { SwarmHealthBadge(it) }
+                }
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(4.dp),
                     color = MaterialTheme.colorScheme.primary,
@@ -147,12 +154,19 @@ fun PrepareScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(torrent.name ?: "Torrent", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "${draft.selected.size} of ${torrent.files.size} files selected · ${formatBytes(selectedSize)}" +
-                            if (storageKnown) " · ${formatBytes(freeBytes)} free" else "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${draft.selected.size} of ${torrent.files.size} files selected · ${formatBytes(selectedSize)}" +
+                                if (storageKnown) " · ${formatBytes(freeBytes)} free" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        draft.swarmHealthOrNull()?.let { SwarmHealthBadge(it) }
+                    }
                     Text(
                         "Videos are selected by default. Select matching subtitle files to include them in supported players.",
                         style = MaterialTheme.typography.bodySmall,

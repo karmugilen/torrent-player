@@ -140,7 +140,11 @@ fun AddSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                SourceInput(magnet, engineReady, connecting && existingEntry == null, ready, busy, status, onMagnet, onAdd, onOpenFile, existingEntry != null, sourceFileName)
+                SourceInput(
+                    magnet, engineReady, connecting && existingEntry == null, ready, busy, status,
+                    onMagnet, onAdd, onOpenFile, existingEntry != null, sourceFileName,
+                    swarmHealth = draft?.swarmHealthOrNull(),
+                )
             }
             (error ?: draft?.error)?.let { message -> item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), shape = MaterialTheme.shapes.medium) {
@@ -152,7 +156,18 @@ fun AddSheet(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(torrent?.name ?: "Choose files", style = MaterialTheme.typography.titleMedium)
-                        Text("${selection.size} of ${files.size} files selected · ${formatBytes(selectedBytes)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${selection.size} of ${files.size} files selected · ${formatBytes(selectedBytes)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            draft?.swarmHealthOrNull()?.let { SwarmHealthBadge(it) }
+                        }
                         Text("Videos and matching subtitles start selected.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -214,6 +229,7 @@ private fun SourceInput(
     magnet: String, engineReady: Boolean, connecting: Boolean, ready: Boolean, busy: Boolean, status: String?,
     onMagnet: (String) -> Unit, onAdd: () -> Unit, onOpenFile: () -> Unit, alreadyAdded: Boolean = false,
     sourceFileName: String? = null,
+    swarmHealth: SwarmHealth? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
@@ -305,7 +321,18 @@ private fun SourceInput(
         if (!engineReady) Text("Starting download engine…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!alreadyAdded && (connecting || status != null && !ready)) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(status ?: "Finding torrent metadata…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    status ?: "Finding torrent metadata…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                swarmHealth?.let { SwarmHealthBadge(it) }
+            }
         }
         when {
             alreadyAdded || ready || fromFile -> Unit

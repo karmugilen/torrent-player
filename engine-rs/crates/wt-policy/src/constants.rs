@@ -28,10 +28,10 @@ pub const PLAYBACK_BOOST_TAIL_BYTES: i64 = 8 * 1024 * 1024;
 /// Ghost Pro fat readahead (~48 MiB).
 pub const PLAYBACK_BOOST_READAHEAD_BYTES: i64 = 48 * 1024 * 1024;
 
-/// Direct Play durable startup head (~2 MiB).
-pub const DIRECT_STARTUP_HEAD: i64 = 2 << 20;
-/// Direct Play durable startup tail (~2 MiB).
-pub const DIRECT_STARTUP_TAIL: i64 = 2 << 20;
+/// Direct Play durable startup head (~4 MiB). Also used as the open-plan head.
+pub const DIRECT_STARTUP_HEAD: i64 = 4 << 20;
+/// Direct Play durable startup tail (~3 MiB). Also used as the open-plan tail.
+pub const DIRECT_STARTUP_TAIL: i64 = 3 << 20;
 
 /// Resume hold TTL (90 s).
 pub const PLAYBACK_RESUME_TTL: Duration = Duration::from_secs(90);

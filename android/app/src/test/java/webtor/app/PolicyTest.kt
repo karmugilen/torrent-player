@@ -80,7 +80,7 @@ class PolicyTest {
 
     @Test fun playAndEngineMatchTheOldLiterals() {
         val p = Policy.play
-        assertEquals(listOf(true, true, true, false, false, true), listOf(p.boost, p.fileOnly, p.adaptiveBuffer, p.burstAwareBuffer, p.preloadStart, p.playNext))
+        assertEquals(listOf(true, true, true, false, true, true), listOf(p.boost, p.fileOnly, p.adaptiveBuffer, p.burstAwareBuffer, p.preloadStart, p.playNext))
         assertEquals(5, p.playNextCountdownSeconds)
         val e = Policy.engine
         assertEquals(false, e.ghostMode)

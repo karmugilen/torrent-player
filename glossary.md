@@ -1,5 +1,9 @@
 # Glossary
 
+## T1 feel-faster (2026-11-29)
+- Product pack on branch `t1-feel-faster` (off progressive-architecture-123): Continue Watching shelf (≤8, hide if empty, tap resumes); soft Fast/OK/Slow swarm badge on Add/Prepare/library cards (Fast ≥8 peers & ≥1 MB/s; Slow <2 peers or <100 KB/s; badge only after peers known; never blocks Watch); Direct Play open spans 8/4/3 MiB forward/head/tail; `preloadStart` on by default (≤3 s or ≥2 MiB verified) with Settings → Playback toggle; warm last 3 continue targets on app open (obeys network mode + battery); SLA signal remains engine `first_byte` event (open→first delivered byte), no Settings graph.
+- Soft health: `SwarmHealth.kt`. Open sizing: `DIRECT_PLAY_OPEN_FORWARD_BYTES` + `DIRECT_STARTUP_HEAD`/`TAIL` in wt-policy.
+
 ## Ziyron and latest state (2026-11-01)
 - Engine extracted to public repo `karmugilen/ziyron` (MPL-2.0, because it derives from anacrolix/torrent), local at `~/funProjects/ziyron`. The app still uses its own `engine-rs`. The app's MIT licence on this code must be settled before 2.4.0.
 - `zmpv 'MAGNET'` (`~/.local/bin`, runs `ziyron play`): plays in mpv, with speed, peers and grid in the terminal. Code is local only, branch `feature/zmpv` (`fcad60b`).

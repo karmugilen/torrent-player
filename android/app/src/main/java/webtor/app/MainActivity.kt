@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                 onDownloadRateKiB = session::setDownloadRateKiB,
                                 onPauseOnLowBattery = session::setPauseOnLowBattery,
                                 onHomeLayout = session::setHomeLayout,
+                                onPreloadStart = session::setPreloadStart,
                             )
                             Screen.Files -> {
                                 val entry = state.library.find { it.key == state.openTorrentKey }

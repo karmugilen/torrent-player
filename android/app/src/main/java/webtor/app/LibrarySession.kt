@@ -248,6 +248,7 @@ class LibrarySession(
                         pauseOnLowBattery = pauseOnLowBattery,
                         batteryPaused = pauseOnLowBattery && batteryPercent in 0..Policy.settings.pauseOnLowBattery.batteryPercent && !batteryCharging,
                         downloadRateKiB = savedDownloadRateKiB(),
+                        preloadStart = settings.getBoolean("preloadStart", defaults.preloadStart),
                     )
                 }
                 if (_ui.value.batteryPaused) networkUpdates.trySend(Unit)
@@ -290,6 +291,7 @@ class LibrarySession(
                 _ui.update { it.copy(restoring = false, statusLine = if (it.engineReady) "Ready" else it.statusLine) }
                 persist()
                 syncService()
+                warmContinueTargets()
                 topUpDirectPlayThumbnails()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -965,6 +967,11 @@ class LibrarySession(
         }
     }
 
+    fun setPreloadStart(enabled: Boolean) {
+        settings.edit().putBoolean("preloadStart", enabled).apply()
+        _ui.update { it.copy(preloadStart = enabled) }
+    }
+
     fun setDirectPlayDefault(enabled: Boolean) {
         settings.edit().putBoolean("directPlayDefault", enabled).apply()
         _ui.update { it.copy(directPlayDefault = enabled) }
@@ -1638,6 +1645,38 @@ class LibrarySession(
             restoreEntry(current, startPaused = false, commandGeneration = nextGen)
             persist()
             syncService()
+        }
+    }
+
+    /**
+     * T1: on app open, reconnect the last 3 Continue Watching targets so Resume
+     * is warm. Obeys [payloadAllowed] (network mode + battery). Direct Play uses
+     * [warmDirectPlay]; downloads restore when the engine session was dropped.
+     */
+    private fun warmContinueTargets() {
+        if (!payloadAllowed() || !_ui.value.engineReady) return
+        val targets = _ui.value.library.continueWatchingTargets(limit = 3)
+        for (target in targets) {
+            val entry = target.entry
+            if (entry.directPlay) {
+                warmDirectPlay(entry.key)
+                continue
+            }
+            fun eligible(e: DownloadEntry?) = e != null && !e.directPlay && e.engineId == null &&
+                !e.paused && !e.isDeleting && !serviceSuppressed && !shutdownInProgress() &&
+                payloadAllowed() && e.metadataReady
+            if (!eligible(entry)) continue
+            scope.launchCommand {
+                val current = _ui.value.library.find { it.key == entry.key }
+                if (!eligible(current)) return@launchCommand
+                val nextGen = current!!.generation + 1
+                patch(current.key) {
+                    it.copy(generation = nextGen, lifecycleState = EntryLifecycleState.PREPARING, error = null)
+                }
+                restoreEntry(current, startPaused = false, commandGeneration = nextGen)
+                persist()
+                syncService()
+            }
         }
     }
 
@@ -2709,8 +2748,9 @@ class LibrarySession(
         }
     }
 
+    /** T1: wait up to 3 s or until ≥2 MiB verified (whichever first). */
     private suspend fun awaitPlaybackPreload(id: String, fileIndex: Int, length: Long) {
-        val deadline = android.os.SystemClock.elapsedRealtime() + 8_000L
+        val deadline = android.os.SystemClock.elapsedRealtime() + 3_000L
         val needed = minOf(2L * 1024 * 1024, length.coerceAtLeast(0L))
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             val snapshot = withContext(io) { client.torrent(id) }

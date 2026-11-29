@@ -55,14 +55,14 @@
   },
 
   "play": {
-    "_source": "android/app/src/main/java/webtor/app/UiModels.kt (playBoost, fileOnlyPlayback, adaptiveBuffer, burstAwareBuffer, preloadStart, playNext) and LibrarySession.kt play paths (client.play(...)). Fixed built-in mode, not user switches (TransferDecision.kt RETIRED_EXPERIMENT_PREF_KEYS). The /play body gets 'boost', 'fileOnly', 'adaptiveBuffer', 'burstAwareBuffer' only when true.",
+    "_source": "android/app/src/main/java/webtor/app/UiModels.kt (playBoost, fileOnlyPlayback, adaptiveBuffer, burstAwareBuffer, preloadStart, playNext) and LibrarySession.kt play paths (client.play(...)). Most play flags are fixed built-in mode (TransferDecision.kt RETIRED_EXPERIMENT_PREF_KEYS); preloadStart is a user Settings → Playback toggle again (T1). The /play body gets 'boost', 'fileOnly', 'adaptiveBuffer', 'burstAwareBuffer' only when true.",
     "boost": true,
     "fileOnly": true,
     "_fileOnly": "Sent as fileOnly only for downloads, never for Direct Play torrents (fileOnlyPlayback && !directPlay).",
     "adaptiveBuffer": true,
     "burstAwareBuffer": false,
-    "preloadStart": false,
-    "_preloadStart": "When true the app waits for the playback preload before opening the player.",
+    "preloadStart": true,
+    "_preloadStart": "Default on (T1). App waits up to 3 s or until ≥2 MiB verified before opening the player. User can disable in Settings → Playback.",
     "playNext": true,
     "_playNext": "Warms the next episode (/play nextFileIndex) and auto-plays it after 5 s.",
     "playNextCountdownSeconds": 5

@@ -34,7 +34,7 @@ class SettingsDefaultsTest {
     }
 
     @Test
-    fun playOpensWithoutWaitingForPreload() {
-        assertFalse(UiState().preloadStart)
+    fun playWaitsForStartBufferByDefault() {
+        assertTrue(UiState().preloadStart)
     }
 }

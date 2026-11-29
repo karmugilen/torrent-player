@@ -14,6 +14,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -106,6 +107,7 @@ fun LibraryScreen(
         }
     }
     val activityLine = libraryActivityLine(state.library)
+    val continueTargets = remember(state.library) { state.library.continueWatchingTargets(limit = 8) }
 
     CompactDensity {
     Scaffold(
@@ -259,6 +261,15 @@ fun LibraryScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            if (continueTargets.isNotEmpty() && !inSelectionMode) {
+                item(key = "continue_watching") {
+                    ContinueWatchingRow(
+                        targets = continueTargets,
+                        onPlay = { target -> onPlay(target.entry, target.file.index) },
                     )
                 }
             }
@@ -645,6 +656,7 @@ private fun BigTorrentRowBody(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    entry.swarmHealthOrNull()?.let { SwarmHealthBadge(it) }
                     StatusMark(entry)
                     // Material 3 tonal icon button, pill shaped: dark grey with a white icon.
                     if (!inSelectionMode) FilledTonalIconButton(
@@ -777,6 +789,7 @@ private fun SmallTorrentRowBody(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                entry.swarmHealthOrNull()?.let { SwarmHealthBadge(it) }
                 StatusMark(entry)
                 Text(
                     text = entryTelemetry(entry),
@@ -930,6 +943,95 @@ fun VideoPreviewPager(
                             ),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatchingRow(
+    targets: List<ContinueWatchingTarget>,
+    onPlay: (ContinueWatchingTarget) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Continue Watching",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 0.dp),
+        ) {
+            items(targets, key = { "${it.entry.key}:${it.file.index}" }) { target ->
+                ContinueWatchingCard(target = target, onPlay = { onPlay(target) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatchingCard(
+    target: ContinueWatchingTarget,
+    onPlay: () -> Unit,
+) {
+    val entry = target.entry
+    val file = target.file
+    val colors = MaterialTheme.colorScheme
+    val watched = file.takeIf { showsPlaybackBar(it.playbackPositionMs, it.playbackDurationMs) }
+        ?.let { playbackFraction(it.playbackPositionMs, it.playbackDurationMs) }
+    ThemedCard(
+        modifier = Modifier
+            .width(168.dp)
+            .clickable(onClick = onPlay),
+        color = colors.surfaceContainer,
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f),
+            ) {
+                EpisodeVideoPreview(
+                    entry = entry,
+                    modifier = Modifier.fillMaxSize(),
+                    large = false,
+                    fileIndex = file.index,
+                )
+                watched?.let { fraction ->
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color.White.copy(alpha = 0.3f)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(fraction)
+                                .background(Color(0xFFE53935)),
+                        )
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    entry.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    leftOffLine(file.playbackPositionMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

@@ -15,8 +15,8 @@ use crate::piece_span::{span_from_file, FileLayout, PieceSpan};
 /// Settled forward span = urgent tip + readahead (Go `playbackWindowBytes`).
 pub const PLAYBACK_WINDOW_BYTES: i64 = PLAYBACK_URGENT_BYTES + PLAYBACK_READAHEAD_BYTES;
 
-/// Direct Play open forward window (`4<<20` in `PlaybackSession::open`).
-pub const DIRECT_PLAY_OPEN_FORWARD_BYTES: i64 = 4 << 20;
+/// Direct Play open forward window (urgent tip + early readahead on open).
+pub const DIRECT_PLAY_OPEN_FORWARD_BYTES: i64 = 8 << 20;
 
 /// Direct Play simultaneous reader cap (Go: 4). Kept here so gates stay pure.
 pub const DIRECT_PLAY_MAX_READERS: usize = 4;
