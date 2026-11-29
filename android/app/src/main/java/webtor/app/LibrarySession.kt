@@ -43,6 +43,48 @@ class LibrarySession(
 ) {
     private val storage = DownloadStorage(app)
     private val catalog = LibraryCatalog(storage, Dispatchers.IO)
+    private val restoreSink = object : LibraryCatalog.RestoreSink {
+        override fun find(key: String): DownloadEntry? = catalog.find(_ui.value.library, key)
+        override fun patch(key: String, transform: (DownloadEntry) -> DownloadEntry) {
+            this@LibrarySession.patch(key, transform)
+        }
+        override suspend fun persist() {
+            this@LibrarySession.persist()
+        }
+        override fun shutdownInProgress(): Boolean = this@LibrarySession.shutdownInProgress()
+        override fun isEngineReady(): Boolean = _ui.value.engineReady
+        override suspend fun waitForEngine() {
+            this@LibrarySession.waitForEngine()
+        }
+        override fun clearRecentlyInvalidated(id: String) {
+            recentlyInvalidatedIds.remove(id)
+        }
+        override fun schedulePendingMaterialization(entry: DownloadEntry, torrent: TorrentStatus) {
+            this@LibrarySession.schedulePendingMaterialization(entry, torrent)
+        }
+        override fun syncService(force: Boolean) {
+            this@LibrarySession.syncService(force)
+        }
+        override suspend fun waitReadyForRestore(id: String) {
+            waitReady(id, timeoutMs = 30_000, forPrepare = false)
+        }
+        override suspend fun refreshAutoRamCache() {
+            this@LibrarySession.refreshAutoRamCache()
+        }
+        override fun directPlayMemoryBytes(): Long = this@LibrarySession.directPlayMemoryBytes()
+        override fun onTransientRestoreFailure(key: String, generation: Long) {
+            scheduleTransientRestoreRetry(key, generation)
+        }
+        override fun descriptorsFor(
+            files: List<SavedFile>,
+            pfds: List<ParcelFileDescriptor?>,
+            selected: Set<Int>,
+        ): List<Int?> = this@LibrarySession.descriptorsFor(files, pfds, selected)
+        override suspend fun <R> withCommandLock(block: suspend () -> R): R = mutex.withLock { block() }
+        override fun refreshStorageStats() {
+            this@LibrarySession.refreshStorageStats()
+        }
+    }
     private val settings = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO
@@ -2356,126 +2398,23 @@ class LibrarySession(
             // under the same lock so pause/resume cannot race an old snapshot.
             mutex.withLock {
                 val live = _ui.value.library.find { it.key == entry.key } ?: return@withLock
-                if (shouldRestoreAtStartup(live) || (_ui.value.seedingEnabled && live.complete && !live.directPlay && !live.paused && !live.isDeleting && live.engineId == null)) restoreEntry(live, startPaused = false)
+                if (catalog.shouldRestoreEntry(live, _ui.value.seedingEnabled)) {
+                    restoreEntry(live, startPaused = false)
+                }
             }
         }
     }
 
     private fun failRestore(key: String, commandGeneration: Long, message: String, retryable: Boolean = false) {
-        patch(key) {
-            if (it.generation != commandGeneration || it.isDeleting) it
-            else it.copy(
-                engineId = null,
-                // Retain RUN intent so a bounded transient retry can recover.
-                // The error state remains visible and is never presented as a
-                // user pause.
-                paused = false,
-                status = null,
-                lifecycleState = EntryLifecycleState.ERROR,
-                error = message,
-            )
-        }
+        patch(key) { catalog.failedRestorePatch(it, commandGeneration, message) }
         if (retryable) scheduleTransientRestoreRetry(key, commandGeneration)
     }
 
     private fun schedulePendingMaterialization(entry: DownloadEntry, torrent: TorrentStatus) {
         if (!pendingMaterializations.add(entry.key)) return
         scope.launch {
-            var created: List<SavedFile>? = null
-            var createdGroupUri: String? = null
             try {
-                val live = _ui.value.library.find { it.key == entry.key } ?: return@launch
-                if (live.engineId != entry.engineId || live.metadataReady || live.isDeleting || live.paused) return@launch
-                val selected = if (live.autoSelect) defaultVideoSelection(torrent.files) else live.selected
-                if (selected.isEmpty()) throw IllegalStateException("The torrent contains no downloadable files.")
-                val metadata = withContext(io) { runCatching { client.metadata(entry.engineId!!) }.getOrDefault("") }
-                val skeleton = live.copy(
-                    metadata = metadata,
-                    metadataReady = true,
-                    files = torrent.files.map {
-                        SavedFile(
-                            it.index, it.name, it.path, it.length,
-                            progress = it.progress,
-                            verifiedBytes = it.verifiedBytes.coerceIn(0L, it.length.coerceAtLeast(0L)),
-                        )
-                    },
-                    selected = selected,
-                )
-                val free = withContext(io) { storage.freeBytes }
-                val needed = selected.sumOf { index -> skeleton.files.first { it.index == index }.length }
-                check(needed <= free) {
-                    "Not enough storage. This download needs ${formatBytes(needed)}; ${formatBytes(free)} is available."
-                }
-                val createdResult = withContext(io) { storage.createFiles(skeleton, storage.folder) }
-                created = createdResult.files
-                createdGroupUri = createdResult.groupUri
-                val pfds = withContext(io) { storage.openFiles(created!!, selected) }
-                var accepted = false
-                try {
-                    val descriptors = descriptorsFor(created!!, pfds, selected)
-                    mutex.withLock {
-                        val beforeConfigure = _ui.value.library.find { it.key == entry.key }
-                        if (beforeConfigure != null && restoreStillApplies(
-                                beforeConfigure.generation,
-                                entry.generation,
-                                beforeConfigure.isDeleting,
-                                shutdownInProgress(),
-                            )) {
-                            // Pause/delete commands take this same mutex. The
-                            // generation check and native configure are thus a
-                            // single serialized state transition.
-                            withContext(io) { client.configure(entry.engineId!!, descriptors, selected) }
-                            val latest = _ui.value.library.find { it.key == entry.key }
-                            if (latest != null && restoreStillApplies(
-                                    latest.generation,
-                                    entry.generation,
-                                    latest.isDeleting,
-                                    shutdownInProgress(),
-                                )) {
-                                if (latest.paused) withContext(io) { client.pause(entry.engineId!!) }
-                                else withContext(io) { client.resume(entry.engineId!!) }
-                                patch(entry.key) {
-                                    if (it.generation != entry.generation || it.isDeleting) it
-                                    else it.copy(
-                                        metadata = metadata,
-                                        metadataReady = true,
-                                        files = created!!,
-                                        downloadGroupUri = createdGroupUri,
-                                        selected = selected,
-                                        error = null,
-                                        lifecycleState = if (it.paused) EntryLifecycleState.PAUSED else EntryLifecycleState.DOWNLOADING,
-                                    )
-                                }
-                                accepted = true
-                            }
-                        }
-                    }
-                } finally {
-                    pfds.forEach { runCatching { it?.close() } }
-                }
-                if (!accepted) {
-                    withContext(io + NonCancellable) { runCatching { client.remove(entry.engineId!!, false) } }
-                    withContext(io) { storage.deleteFiles(created!!) }
-                    created = null
-                    val latest = _ui.value.library.find { it.key == entry.key }
-                    if (latest?.let { it.engineId == entry.engineId && it.paused } == true) {
-                        patch(entry.key) {
-                            if (it.engineId == entry.engineId && it.paused) {
-                                it.copy(engineId = null, status = null, lifecycleState = EntryLifecycleState.PAUSED)
-                            } else it
-                        }
-                    }
-                    return@launch
-                }
-                created = null
-                persist()
-                refreshStorageStats()
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                created?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
-                patch(entry.key) {
-                    if (it.engineId != entry.engineId || it.isDeleting) it else it.copy(error = readableError(t))
-                }
+                catalog.materializePending(entry, torrent, client, restoreSink)
             } finally {
                 pendingMaterializations.remove(entry.key)
             }
@@ -2483,157 +2422,7 @@ class LibrarySession(
     }
 
     private suspend fun restoreEntry(entry: DownloadEntry, startPaused: Boolean, commandGeneration: Long? = null) {
-        val current = _ui.value.library.find { it.key == entry.key } ?: return
-        if (current.isDeleting) return
-        val expectedGen = commandGeneration ?: current.generation
-        if (commandGeneration != null && current.generation != commandGeneration) return
-        if (shutdownInProgress()) {
-            failRestore(current.key, expectedGen, "Transfers were stopped. Try Resume again.")
-            return
-        }
-        val validationError = restoreValidationError(current)
-        if (validationError != null) {
-            failRestore(current.key, expectedGen, validationError)
-            return
-        }
-        val hasAnyUri = current.files.any { it.uri != null }
-        if (!current.directPlay && !hasAnyUri && (current.metadataReady || current.files.isNotEmpty())) {
-            if (Build.VERSION.SDK_INT < 29) {
-                failRestore(current.key, expectedGen, "Torrent Player needs Android 10 or newer to save into Downloads.")
-                return
-            }
-            val needed = current.files.filter { it.index in current.selected }.sumOf { it.length }
-            val free = withContext(io) { storage.freeBytes }
-            if (needed > free) {
-                failRestore(
-                    current.key,
-                    expectedGen,
-                    "Not enough storage. This download needs ${formatBytes(needed)}; ${formatBytes(free)} is available.",
-                )
-                return
-            }
-        }
-        if (!_ui.value.engineReady) waitForEngine()
-        if (!_ui.value.engineReady) {
-            failRestore(current.key, expectedGen, "The download engine is not running. Close Torrent Player and open it again.")
-            return
-        }
-        var addedId: String? = null
-        var createdFiles: List<SavedFile>? = null
-        var createdGroupUri: String? = null
-        try {
-            val added = withContext(io + NonCancellable) {
-                client.addSavedDownload(current).also { addedId = it.id }
-            }
-            recentlyInvalidatedIds.remove(added.id)
-
-            if (!current.metadataReady && current.files.isEmpty()) {
-                // Metadata may require a peer and can take an arbitrary amount
-                // of time. Keep the native magnet alive and let the event loop
-                // materialize files when the metadata-ready bit changes.
-                val latest = _ui.value.library.find { it.key == current.key }
-                if (latest == null || !restoreStillApplies(latest.generation, expectedGen, latest.isDeleting, shutdownInProgress())) {
-                    withContext(io + NonCancellable) { runCatching { client.remove(added.id, false) } }
-                    return
-                }
-                // /add may return an existing paused record during Retry.
-                withContext(io) {
-                    if (startPaused) client.pause(added.id) else client.resume(added.id)
-                }
-                val status = runCatching { withContext(io) { client.torrent(added.id) } }.getOrNull()
-                patch(current.key) {
-                    if (it.generation != expectedGen || it.isDeleting) it
-                    else restoredPendingDiscovery(it, added.id, status, startPaused)
-                }
-                val restored = _ui.value.library.find { it.key == current.key }
-                if (!startPaused && restored?.engineId == added.id && status?.ready == true && status.files.isNotEmpty()) {
-                    schedulePendingMaterialization(restored, status)
-                }
-                persist()
-                syncService(force = true)
-                return
-            }
-            waitReady(added.id, timeoutMs = 30_000, forPrepare = false)
-
-            val fetchedMetadata = if (current.metadata.isNotBlank()) current.metadata else {
-                runCatching { withContext(io) { client.metadata(added.id) } }.getOrDefault("")
-            }
-
-            val effectiveFiles = if (!current.directPlay && !hasAnyUri) {
-                val skeleton = current.copy(metadata = fetchedMetadata)
-                val createdResult = withContext(io) { storage.createFiles(skeleton, storage.folder) }
-                createdFiles = createdResult.files
-                createdGroupUri = createdResult.groupUri
-                createdResult.files
-            } else {
-                current.files
-            }
-
-            // Opening once both validates access and supplies configuration.
-            val pfds = if (current.directPlay) emptyList() else withContext(io) { storage.openFiles(effectiveFiles, current.selected) }
-            try {
-                val descriptors = if (current.directPlay) List<Int?>(effectiveFiles.size) { null } else descriptorsFor(effectiveFiles, pfds, current.selected)
-                refreshAutoRamCache()
-                withContext(io) { client.configure(added.id, descriptors, current.selected, if (current.directPlay) "stream" else "download", directPlayMemoryBytes()) }
-            } catch (e: EngineException) {
-                if (e.message?.contains("already configured", ignoreCase = true) != true) throw e
-            } finally {
-                pfds.forEach { runCatching { it?.close() } }
-            }
-            if (startPaused) {
-                withContext(io) { client.pause(added.id) }
-            } else {
-                withContext(io) { client.resume(added.id) }
-            }
-            val latest = _ui.value.library.find { it.key == current.key }
-            if (latest == null) {
-                createdFiles?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
-                withContext(io + NonCancellable) { client.remove(added.id, false) }
-                return
-            }
-            if (!restoreStillApplies(latest.generation, expectedGen, latest.isDeleting, shutdownInProgress())) {
-                createdFiles?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
-                withContext(io + NonCancellable) { client.remove(added.id, false) }
-                if (latest.isDeleting || latest.generation != expectedGen) return
-                failRestore(current.key, expectedGen, "Transfers were stopped. Try Resume again.")
-                return
-            }
-            val status = runCatching { withContext(io) { client.torrent(added.id) } }.getOrNull()
-            patch(current.key) {
-                if (it.generation != expectedGen || it.isDeleting) it
-                else it.copy(
-                    engineId = added.id,
-                    files = effectiveFiles,
-                    downloadGroupUri = createdGroupUri ?: it.downloadGroupUri,
-                    status = status ?: it.status,
-                    metadata = if (it.metadata.isNotBlank()) it.metadata else fetchedMetadata,
-                    paused = startPaused,
-                    error = null,
-                    lifecycleState = when {
-                        current.selected.isEmpty() -> EntryLifecycleState.STOPPED
-                        startPaused -> EntryLifecycleState.PAUSED
-                        else -> EntryLifecycleState.DOWNLOADING
-                    },
-                )
-            }
-        } catch (t: Throwable) {
-            createdFiles?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
-            addedId?.let { id -> withContext(io + NonCancellable) { runCatching { client.remove(id, false) } } }
-            if (t is CancellationException) {
-                failRestore(current.key, expectedGen, "Could not resume this download.")
-                throw t
-            }
-            failRestore(current.key, expectedGen, readableError(t), retryable = isTransientRestoreFailure(t))
-        }
-    }
-
-    private fun isTransientRestoreFailure(error: Throwable): Boolean {
-        if (error is CancellationException) return false
-        val message = error.message.orEmpty().lowercase()
-        return listOf(
-            "not enough storage", "folder access", "file is unavailable",
-            "no torrent metadata", "select at least one", "android 10",
-        ).none { permanent -> permanent in message }
+        catalog.restoreEntry(entry, startPaused, commandGeneration, client, restoreSink)
     }
 
     private fun cancelRetry(key: String) {
@@ -2781,41 +2570,9 @@ class LibrarySession(
     private fun applyStatus(t: TorrentStatus, key: String, generation: Long) {
         var completed: DownloadEntry? = null
         _ui.update { state ->
-            val idx = state.library.indexOfFirst { it.key == key }
-            if (idx < 0) return@update state
-            val entry = state.library[idx]
-            if (entry.generation != generation || entry.isDeleting) return@update state
-            val files = entry.files.map { f ->
-                val tf = t.files.find { it.index == f.index }
-                // Keep the saved progress visible while rechecking. Only the
-                // final verified result may correct it (e.g. after corruption).
-                if (tf != null && !t.checking) {
-                    f.copy(
-                        progress = tf.progress,
-                        verifiedBytes = tf.verifiedBytes.coerceIn(0L, f.length.coerceAtLeast(0L)),
-                    )
-                } else {
-                    f
-                }
-            }
-            val lifecycleState = when {
-                t.error != null -> EntryLifecycleState.ERROR
-                !entry.metadataReady -> if (t.paused) EntryLifecycleState.PAUSED else EntryLifecycleState.DOWNLOADING
-                entry.selected.isEmpty() -> EntryLifecycleState.STOPPED
-                !entry.directPlay && !t.checking && files.filter { it.index in entry.selected }.all { it.isVerifiedComplete } -> EntryLifecycleState.COMPLETED
-                t.paused -> EntryLifecycleState.PAUSED
-                else -> EntryLifecycleState.DOWNLOADING
-            }
-            val next = entry.copy(
-                files = files,
-                status = t,
-                paused = entry.paused,
-                lifecycleState = lifecycleState,
-                error = t.error?.let { readableError(it) },
-                title = t.name?.takeIf { it.isNotBlank() } ?: entry.title,
-            )
-            if (shouldNotifyCompletion(entry, next)) completed = next.copy(completionAck = next.generation)
-            state.copy(library = state.library.toMutableList().also { it[idx] = next })
+            val result = catalog.withStatusApplied(state.library, key, generation, t)
+            completed = result.completed
+            if (result.library === state.library) state else state.copy(library = result.library)
         }
         completed?.let { done ->
             patch(key) { if (it.generation == done.generation) done else it }
@@ -2842,36 +2599,13 @@ class LibrarySession(
     private fun reconcileTransferState() {
         _ui.update { current ->
             current.copy(
-                library = current.library.map { entry ->
-                    val decision = decideTransfer(entry.asTransferInput(current))
-                    entry.copy(
-                        transferStage = decision.stage,
-                        transferReason = decision.visibleReason,
-                    )
-                },
+                library = catalog.withTransfersReconciled(
+                    current.library,
+                    current.engineReady,
+                    current.networkAllowed,
+                ),
             )
         }
-    }
-
-    private fun DownloadEntry.asTransferInput(state: UiState) = TransferDecisionInput(
-        intent = when {
-            isDeleting -> TransferIntent.DELETED
-            paused -> TransferIntent.PAUSED
-            else -> TransferIntent.RUN
-        },
-        engineReady = state.engineReady,
-        metadataReady = metadataReady,
-        hasSelection = selected.isNotEmpty(),
-        storage = storageReadiness(this),
-        networkAllowed = state.networkAllowed,
-        verificationActive = checking,
-    )
-
-    private fun storageReadiness(entry: DownloadEntry): StorageReadiness = when {
-        entry.error?.contains("folder access", ignoreCase = true) == true ||
-            entry.error?.contains("file is unavailable", ignoreCase = true) == true -> StorageReadiness.ACCESS_REQUIRED
-        entry.error?.contains("not enough storage", ignoreCase = true) == true -> StorageReadiness.FATAL_ERROR
-        else -> StorageReadiness.READY
     }
 
     private fun markMissingEngine(id: String, error: EngineException) {
