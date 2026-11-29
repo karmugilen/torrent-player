@@ -43,6 +43,11 @@ class LibrarySession(
 ) {
     private val storage = DownloadStorage(app)
     private val catalog = LibraryCatalog(storage, Dispatchers.IO)
+    private val settingsCatalog = SettingsCatalog(
+        app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE),
+    )
+    /** Operational + legacy keys share the settings prefs file owned by [settingsCatalog]. */
+    private val settings get() = settingsCatalog.preferences
     private val restoreSink = object : LibraryCatalog.RestoreSink {
         override fun find(key: String): DownloadEntry? = catalog.find(_ui.value.library, key)
         override fun patch(key: String, transform: (DownloadEntry) -> DownloadEntry) {
@@ -85,7 +90,7 @@ class LibrarySession(
             this@LibrarySession.refreshStorageStats()
         }
     }
-    private val settings = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO
     private val mutex = Mutex()
@@ -124,7 +129,7 @@ class LibrarySession(
     private var playNextLatchedUri: String? = null
     private var activeFileOnlyPlayback: Pair<String, String>? = null
 
-    private val _ui = MutableStateFlow(UiState(networkPolicy = savedNetworkPolicy(), networkAllowed = false))
+    private val _ui = MutableStateFlow(UiState(networkPolicy = settingsCatalog.savedNetworkPolicy(), networkAllowed = false))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     private val _events = Channel<UiEvent>(Channel.BUFFERED)
@@ -189,10 +194,7 @@ class LibrarySession(
         registerBatteryMonitor()
         scope.launch { applyNetworkUpdates() }
         serviceSuppressed = settings.getBoolean("serviceSuppressed", false)
-        // Reset previous custom connection tuning once; subsequent user changes persist.
-        if (!settings.getBoolean("peerDefaultsV2", false)) {
-            settings.edit().putInt("maxPeers", Policy.settings.maxPeers.default).putBoolean("peerDefaultsV2", true).apply()
-        }
+        settingsCatalog.migratePeerDefaultsIfNeeded()
         refreshStorageStats()
         scope.launch {
             try {
@@ -211,57 +213,42 @@ class LibrarySession(
                 }
                 // Unsaved settings follow UiState defaults, so a new install has one source of truth.
                 val defaults = UiState()
-                val pauseOnLowBattery = settings.getBoolean("pauseOnLowBattery", defaults.pauseOnLowBattery)
+                val loadedSettings = settingsCatalog.load(defaults, batteryPercent, batteryCharging)
                 _ui.update {
                     it.copy(
                         library = loaded,
                         loadWarning = loadedRaw.warning,
-                        maxPeers = settings.getInt("maxPeers", defaults.maxPeers).coerceIn(Policy.settings.maxPeers.min, Policy.settings.maxPeers.max),
-                        ramCacheMiB = settings.getInt("ramCacheMiB", defaults.ramCacheMiB).coerceIn(RAM_CACHE_STEPS_MIB.first(), RAM_CACHE_STEPS_MIB.last()),
-                        ramCacheAuto = settings.getBoolean("ramCacheAuto", !settings.contains("ramCacheMiB")),
-                        seedingEnabled = settings.getBoolean("seedingEnabled", defaults.seedingEnabled),
-                        seedRatioMilli = coerceSeedRatioMilli(
-                            settings.getInt("seedRatioMilli", defaults.seedRatioMilli),
-                            defaults.seedRatioMilli,
-                        ),
-                        seedTimeMinutes = coerceSeedTimeMinutes(
-                            settings.getInt("seedTimeMinutes", defaults.seedTimeMinutes),
-                            defaults.seedTimeMinutes,
-                        ),
-                        seedUploadKiB = settings.getInt("seedUploadKiB", defaults.seedUploadKiB).coerceIn(Policy.settings.seedUploadKiB.min, Policy.settings.seedUploadKiB.max),
-                        seedWiFiOnly = settings.getBoolean("seedWiFiOnly", defaults.seedWiFiOnly),
-                        seedChargingOnly = settings.getBoolean("seedChargingOnly", defaults.seedChargingOnly),
+                        maxPeers = loadedSettings.maxPeers,
+                        ramCacheMiB = loadedSettings.ramCacheMiB,
+                        ramCacheAuto = loadedSettings.ramCacheAuto,
+                        seedingEnabled = loadedSettings.seedingEnabled,
+                        seedRatioMilli = loadedSettings.seedRatioMilli,
+                        seedTimeMinutes = loadedSettings.seedTimeMinutes,
+                        seedUploadKiB = loadedSettings.seedUploadKiB,
+                        seedWiFiOnly = loadedSettings.seedWiFiOnly,
+                        seedChargingOnly = loadedSettings.seedChargingOnly,
                         restoring = loaded.isNotEmpty(),
                         statusLine = if (loaded.isEmpty()) it.statusLine else "Restoring downloads…",
-                        darkTheme = settings.getBoolean("darkTheme", defaults.darkTheme),
-                        appTheme = parseSavedTheme(settings.getString("appTheme", defaults.appTheme.name)),
-                        homeLayout = parseSavedHomeLayout(settings.getString("homeLayout", defaults.homeLayout.name)),
-                        dynamicColors = settings.getBoolean("dynamicColors", defaults.dynamicColors),
-                        reducedEffects = settings.getBoolean("reducedEffects", defaults.reducedEffects),
-                        directPlayDefault = settings.getBoolean("directPlayDefault", defaults.directPlayDefault),
-                        playbackMethod = PlaybackMethod.entries.firstOrNull {
-                            it.name == settings.getString("playbackMethod", defaults.playbackMethod.name)
-                        } ?: defaults.playbackMethod,
-                        antiDpiEnabled = settings.getBoolean("antiDpiEnabled", defaults.antiDpiEnabled),
-                        networkPolicy = savedNetworkPolicy(),
-                        idleDropMinutes = settings.getInt("idleDropMinutes", defaults.idleDropMinutes).coerceIn(Policy.settings.idleDropMinutes.min, Policy.settings.idleDropMinutes.max),
-                        pauseOnLowBattery = pauseOnLowBattery,
-                        batteryPaused = pauseOnLowBattery && batteryPercent in 0..Policy.settings.pauseOnLowBattery.batteryPercent && !batteryCharging,
-                        downloadRateKiB = savedDownloadRateKiB(),
+                        darkTheme = loadedSettings.darkTheme,
+                        appTheme = loadedSettings.appTheme,
+                        homeLayout = loadedSettings.homeLayout,
+                        dynamicColors = loadedSettings.dynamicColors,
+                        reducedEffects = loadedSettings.reducedEffects,
+                        directPlayDefault = loadedSettings.directPlayDefault,
+                        playbackMethod = loadedSettings.playbackMethod,
+                        antiDpiEnabled = loadedSettings.antiDpiEnabled,
+                        networkPolicy = loadedSettings.networkPolicy,
+                        idleDropMinutes = loadedSettings.idleDropMinutes,
+                        pauseOnLowBattery = loadedSettings.pauseOnLowBattery,
+                        batteryPaused = loadedSettings.batteryPaused,
+                        downloadRateKiB = loadedSettings.downloadRateKiB,
                     )
                 }
                 if (_ui.value.batteryPaused) networkUpdates.trySend(Unit)
                 // Publish the local library before slow metadata and descriptor
                 // recovery so unrelated commands remain responsive.
                 initialized.complete(Unit)
-                settings.edit().also { editor ->
-                    editor.remove("playerPackage").remove("playerActivity")
-                    editor.remove("downloadRateBytesSec").remove("uploadRateBytesSec")
-                    editor.remove("nativeEngine")
-                    // Playback has one built-in mode; forget the old experiment switches.
-                    RETIRED_EXPERIMENT_PREF_KEYS.forEach(editor::remove)
-                    LEGACY_DOWNLOAD_QUEUE_PREF_KEYS.forEach(editor::remove)
-                }.apply()
+                settingsCatalog.scrubLegacyPrefs()
                 refreshStorageStats()
                 waitForEngine()
                 if (_ui.value.engineReady) {
@@ -337,32 +324,32 @@ class LibrarySession(
     }
 
     fun setDarkTheme(dark: Boolean) {
-        settings.edit().putBoolean("darkTheme", dark).apply()
+        settingsCatalog.persistDarkTheme(dark)
         _ui.update { it.copy(darkTheme = dark) }
     }
 
     fun setDynamicColors(enabled: Boolean) {
-        settings.edit().putBoolean("dynamicColors", enabled).apply()
+        settingsCatalog.persistDynamicColors(enabled)
         _ui.update { it.copy(dynamicColors = enabled) }
     }
 
     fun setAppTheme(theme: AppTheme) {
-        settings.edit().putString("appTheme", theme.name).apply()
+        settingsCatalog.persistAppTheme(theme)
         _ui.update { it.copy(appTheme = theme) }
     }
 
     fun setHomeLayout(layout: HomeLayout) {
-        settings.edit().putString("homeLayout", layout.name).apply()
+        settingsCatalog.persistHomeLayout(layout)
         _ui.update { it.copy(homeLayout = layout) }
     }
 
     fun setReducedEffects(enabled: Boolean) {
-        settings.edit().putBoolean("reducedEffects", enabled).apply()
+        settingsCatalog.persistReducedEffects(enabled)
         _ui.update { it.copy(reducedEffects = enabled) }
     }
 
     fun setAntiDpi(enabled: Boolean) {
-        settings.edit().putBoolean("antiDpiEnabled", enabled).apply()
+        settingsCatalog.persistAntiDpi(enabled)
         _ui.update { it.copy(antiDpiEnabled = enabled) }
         pendingAntiDpiTarget = enabled
         if (_ui.value.engineReady) {
@@ -404,16 +391,16 @@ class LibrarySession(
         }
     }
     fun setNetworkPolicy(policy: TransferNetworkPolicy) {
-        settings.edit().putString("networkPolicy", policy.name).apply()
+        settingsCatalog.persistNetworkPolicy(policy)
         updateNetworkState(networkSnapshot, policy)
     }
 
     fun setIdleDropMinutes(minutes: Int) {
-        val value = minutes.coerceIn(0, 240)
         scope.launchCommand {
             try {
+                val value = minutes.coerceIn(0, 240)
                 if (_ui.value.engineReady) withContext(io) { client.setIdleDropMinutes(value) }
-                settings.edit().putInt("idleDropMinutes", value).apply()
+                settingsCatalog.persistIdleDropMinutes(minutes)
                 _ui.update { it.copy(idleDropMinutes = value) }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -458,15 +445,14 @@ class LibrarySession(
     }
 
     fun setPauseOnLowBattery(enabled: Boolean) {
-        settings.edit().putBoolean("pauseOnLowBattery", enabled).apply()
+        settingsCatalog.persistPauseOnLowBattery(enabled)
         _ui.update { it.copy(pauseOnLowBattery = enabled) }
         publishBatteryPaused()
         networkUpdates.trySend(Unit)
     }
 
     fun setDownloadRateKiB(value: Int) {
-        if (value !in Policy.settings.downloadRateKiB.options) return
-        settings.edit().putInt("downloadRateKiB", value).apply()
+        if (!settingsCatalog.persistDownloadRateKiB(value)) return
         _ui.update { it.copy(downloadRateKiB = value) }
         if (_ui.value.engineReady) {
             val bytes = value.toLong() * 1024L
@@ -637,8 +623,7 @@ class LibrarySession(
 
     fun closeSettings() = _ui.update { it.copy(screen = Screen.Library, clearAllConfirm = false) }
     fun setMaxPeers(value: Int) {
-        val n = value.coerceIn(8, 500)
-        settings.edit().putInt("maxPeers", n).apply()
+        val n = settingsCatalog.persistMaxPeers(value)
         _ui.update { it.copy(maxPeers = n) }
     }
 
@@ -656,7 +641,7 @@ class LibrarySession(
                 val applied = if (_ui.value.engineReady) {
                     withContext(io) { client.setRamCacheMiB(size) }
                 } else size
-                settings.edit().putInt("ramCacheMiB", applied).putBoolean("ramCacheAuto", false).apply()
+                settingsCatalog.persistRamCacheMiB(applied)
                 _ui.update { it.copy(ramCacheMiB = applied, ramCacheAuto = false) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -670,7 +655,7 @@ class LibrarySession(
         scope.launchCommand {
             try {
                 val applied = applyAutoRamCache()
-                settings.edit().putBoolean("ramCacheAuto", true).apply()
+                settingsCatalog.persistAutoRamCache()
                 _ui.update { it.copy(ramCacheMiB = applied, ramCacheAuto = true) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -722,7 +707,7 @@ class LibrarySession(
     }
 
     fun setSeedingEnabled(value: Boolean) {
-        settings.edit().putBoolean("seedingEnabled", value).apply()
+        settingsCatalog.persistSeedingEnabled(value)
         _ui.update { it.copy(seedingEnabled = value) }
         scope.launchCommand {
             applySeedingSettings()
@@ -733,20 +718,30 @@ class LibrarySession(
         }
     }
     fun setSeedRatio(value: Int) {
-        val ratio = coerceSeedRatioMilli(value, _ui.value.seedRatioMilli)
-        settings.edit().putInt("seedRatioMilli", ratio).apply()
+        val ratio = settingsCatalog.persistSeedRatioMilli(value, _ui.value.seedRatioMilli)
         _ui.update { it.copy(seedRatioMilli = ratio) }
         scope.launch { applySeedingSettings() }
     }
     fun setSeedTime(value: Int) {
-        val minutes = coerceSeedTimeMinutes(value, _ui.value.seedTimeMinutes)
-        settings.edit().putInt("seedTimeMinutes", minutes).apply()
+        val minutes = settingsCatalog.persistSeedTimeMinutes(value, _ui.value.seedTimeMinutes)
         _ui.update { it.copy(seedTimeMinutes = minutes) }
         scope.launch { applySeedingSettings() }
     }
-    fun setSeedUpload(value: Int) { settings.edit().putInt("seedUploadKiB", value).apply(); _ui.update { it.copy(seedUploadKiB = value) }; scope.launch { applySeedingSettings() } }
-    fun setSeedWiFi(value: Boolean) { settings.edit().putBoolean("seedWiFiOnly", value).apply(); _ui.update { it.copy(seedWiFiOnly = value) }; scope.launch { applySeedingSettings() } }
-    fun setSeedCharging(value: Boolean) { settings.edit().putBoolean("seedChargingOnly", value).apply(); _ui.update { it.copy(seedChargingOnly = value) }; scope.launch { applySeedingSettings() } }
+    fun setSeedUpload(value: Int) {
+        settingsCatalog.persistSeedUploadKiB(value)
+        _ui.update { it.copy(seedUploadKiB = value) }
+        scope.launch { applySeedingSettings() }
+    }
+    fun setSeedWiFi(value: Boolean) {
+        settingsCatalog.persistSeedWiFiOnly(value)
+        _ui.update { it.copy(seedWiFiOnly = value) }
+        scope.launch { applySeedingSettings() }
+    }
+    fun setSeedCharging(value: Boolean) {
+        settingsCatalog.persistSeedChargingOnly(value)
+        _ui.update { it.copy(seedChargingOnly = value) }
+        scope.launch { applySeedingSettings() }
+    }
     fun focusEntryFile(key: String, index: Int?) {
         scope.launchCommand {
             val e = _ui.value.library.find { it.key == key } ?: return@launchCommand
@@ -966,12 +961,12 @@ class LibrarySession(
     }
 
     fun setDirectPlayDefault(enabled: Boolean) {
-        settings.edit().putBoolean("directPlayDefault", enabled).apply()
+        settingsCatalog.persistDirectPlayDefault(enabled)
         _ui.update { it.copy(directPlayDefault = enabled) }
     }
 
     fun setPlaybackMethod(method: PlaybackMethod) {
-        settings.edit().putString("playbackMethod", method.name).apply()
+        settingsCatalog.persistPlaybackMethod(method)
         _ui.update { it.copy(playbackMethod = method) }
     }
 
@@ -2579,16 +2574,6 @@ class LibrarySession(
             scope.launch { persist(); PlayService.notifyCompleted(app, done) }
         }
         scope.launch { mutex.withLock { reconcileTransferState() } }
-    }
-
-    private fun savedNetworkPolicy(): TransferNetworkPolicy = settings
-        .getString("networkPolicy", Policy.settings.networkPolicy.default)
-        ?.let { name -> TransferNetworkPolicy.entries.find { it.name == name } }
-        ?: TransferNetworkPolicy.valueOf(Policy.settings.networkPolicy.default)
-
-    private fun savedDownloadRateKiB(): Int {
-        val value = settings.getInt("downloadRateKiB", Policy.settings.downloadRateKiB.default)
-        return if (value in Policy.settings.downloadRateKiB.options) value else Policy.settings.downloadRateKiB.default
     }
 
     /**
