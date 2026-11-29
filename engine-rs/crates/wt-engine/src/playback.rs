@@ -10,7 +10,7 @@ use wt_policy::{
     raise_span, AdaptiveBuffer, FileLayout, IdleDirectPlay, NextPreload, PieceSpan,
     PlaybackOpenDeny, PlaybackOpenInput, PlaybackOpenPlan, PlaybackWindow, PlaybackWindowInput,
     PlaybackWindowPlan, ResumeRange, SeekLatencyStats, ADAPTIVE_BUFFER_MIN_BYTES,
-    PLAYBACK_BOOST_HEAD_BYTES, VIDEO_STARTUP_HEAD_BYTES, VIDEO_STARTUP_TAIL_BYTES, WINDOW_SECONDS,
+    VIDEO_STARTUP_HEAD_BYTES, VIDEO_STARTUP_TAIL_BYTES, WINDOW_SECONDS,
 };
 use wt_types::PiecePriority;
 
@@ -1574,6 +1574,7 @@ pub use crate::stream_http::StreamServer;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_policy::PLAYBACK_BOOST_HEAD_BYTES;
 
     fn sample_file(len: i64, piece_len: i64) -> PlaybackFileInfo {
         let pieces = ((len + piece_len - 1) / piece_len) as u32;
