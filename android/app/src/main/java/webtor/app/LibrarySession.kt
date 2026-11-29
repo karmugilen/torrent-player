@@ -42,11 +42,11 @@ class LibrarySession(
     private val engineHost: EngineHost,
 ) {
     private val storage = DownloadStorage(app)
+    private val catalog = LibraryCatalog(storage, Dispatchers.IO)
     private val settings = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO
     private val mutex = Mutex()
-    private val persistenceMutex = Mutex()
     private val started = AtomicBoolean(false)
     private val initialized = CompletableDeferred<Unit>()
     private val isShuttingDown = AtomicBoolean(false)
@@ -154,7 +154,8 @@ class LibrarySession(
         refreshStorageStats()
         scope.launch {
             try {
-                val loaded = withContext(io) { storage.load() }.map {
+                val loadedRaw = catalog.load()
+                val loaded = loadedRaw.entries.map {
                     val staysPaused = it.paused || serviceSuppressed || it.directPlay
                     it.copy(
                         engineId = null,
@@ -172,7 +173,7 @@ class LibrarySession(
                 _ui.update {
                     it.copy(
                         library = loaded,
-                        loadWarning = storage.loadWarning,
+                        loadWarning = loadedRaw.warning,
                         maxPeers = settings.getInt("maxPeers", defaults.maxPeers).coerceIn(Policy.settings.maxPeers.min, Policy.settings.maxPeers.max),
                         ramCacheMiB = settings.getInt("ramCacheMiB", defaults.ramCacheMiB).coerceIn(RAM_CACHE_STEPS_MIB.first(), RAM_CACHE_STEPS_MIB.last()),
                         ramCacheAuto = settings.getBoolean("ramCacheAuto", !settings.contains("ramCacheMiB")),
@@ -2911,7 +2912,7 @@ class LibrarySession(
 
     private fun patch(key: String, transform: (DownloadEntry) -> DownloadEntry) {
         _ui.update { state ->
-            state.copy(library = state.library.map { if (it.key == key) transform(it) else it })
+            state.copy(library = catalog.patched(state.library, key, transform))
         }
     }
 
@@ -2920,14 +2921,8 @@ class LibrarySession(
     }
 
     private suspend fun persist() {
-        persistenceMutex.withLock {
-            val snapshot = _ui.value.library
-            try {
-                withContext(io) { storage.save(snapshot) }
-            } catch (t: Exception) {
-                if (t is CancellationException) throw t
-                _ui.update { it.copy(loadWarning = "Could not save download changes. Free some storage before closing the app.") }
-            }
+        catalog.persist(_ui.value.library)?.let { warning ->
+            _ui.update { it.copy(loadWarning = warning) }
         }
     }
 
