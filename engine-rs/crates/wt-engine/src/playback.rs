@@ -7,11 +7,10 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use wt_policy::{
-    raise_span, span_from_file, AdaptiveBuffer, FileLayout, IdleDirectPlay, NextPreload, PieceSpan,
-    PlaybackWindow, PlaybackWindowInput, PlaybackWindowPlan, ResumeRange, SeekLatencyStats,
-    ADAPTIVE_BUFFER_MIN_BYTES, DIRECT_STARTUP_HEAD, DIRECT_STARTUP_TAIL, PLAYBACK_BOOST_HEAD_BYTES,
-    PLAYBACK_BOOST_READAHEAD_BYTES, PLAYBACK_BOOST_TAIL_BYTES, VIDEO_STARTUP_HEAD_BYTES,
-    VIDEO_STARTUP_TAIL_BYTES, WINDOW_SECONDS,
+    raise_span, AdaptiveBuffer, FileLayout, IdleDirectPlay, NextPreload, PieceSpan,
+    PlaybackOpenDeny, PlaybackOpenInput, PlaybackOpenPlan, PlaybackWindow, PlaybackWindowInput,
+    PlaybackWindowPlan, ResumeRange, SeekLatencyStats, ADAPTIVE_BUFFER_MIN_BYTES,
+    PLAYBACK_BOOST_HEAD_BYTES, VIDEO_STARTUP_HEAD_BYTES, VIDEO_STARTUP_TAIL_BYTES, WINDOW_SECONDS,
 };
 use wt_types::PiecePriority;
 
@@ -19,15 +18,9 @@ use crate::stream_http::{self, StreamReader, StreamSource};
 
 // Re-export policy constants under the historical names used by server/tests.
 pub use wt_policy::{
-    PLAYBACK_READAHEAD_BYTES, PLAYBACK_SCRUB_DEBOUNCE, PLAYBACK_SCRUB_JUMP_BYTES,
-    PLAYBACK_URGENT_BYTES,
+    DIRECT_PLAY_MAX_READERS, PLAYBACK_READAHEAD_BYTES, PLAYBACK_SCRUB_DEBOUNCE,
+    PLAYBACK_SCRUB_JUMP_BYTES, PLAYBACK_URGENT_BYTES, PLAYBACK_WINDOW_BYTES,
 };
-
-/// Settled forward span = urgent tip + readahead (Go `playbackWindowBytes`).
-pub const PLAYBACK_WINDOW_BYTES: i64 = PLAYBACK_URGENT_BYTES + PLAYBACK_READAHEAD_BYTES;
-
-/// Direct Play caps simultaneous readers (Go: 4).
-pub const DIRECT_PLAY_MAX_READERS: usize = 4;
 
 /// Callback for `set_readahead_fn` (file pos, contiguous start → bytes).
 pub type ReadaheadCallback = Arc<dyn Fn(i64, i64) -> i64 + Send + Sync>;
@@ -865,65 +858,34 @@ impl PlaybackSession {
         let snap = host
             .torrent_for_playback(id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "torrent not found"))?;
-        if !snap.configured {
-            return Err(io::Error::other("file is not configured for playback"));
-        }
-        if file_index >= snap.files.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid file index",
-            ));
-        }
-        let file = &snap.files[file_index];
-        if !host.playback_allowed(id, file_index) && !file.verified {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "payload transfers are paused"));
-        }
-        let selected = snap.selected.contains(&file_index);
-        if !selected && (snap.direct_play || !file.verified) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "file is not configured for playback",
-            ));
-        }
-        if snap.direct_play && snap.open_reader_count >= DIRECT_PLAY_MAX_READERS {
-            return Err(io::Error::other("too many simultaneous playback readers"));
-        }
-
-        let resumed_at = coordinator.preview_position(file_index);
+        let file = snap.files.get(file_index);
         let boost = coordinator.play_boost(file_index);
-        let (adaptive_on, burst_on) = coordinator.adaptive_for(file_index);
-        let mut forward = PLAYBACK_WINDOW_BYTES;
-        let (mut head_bytes, mut tail_bytes) = (VIDEO_STARTUP_HEAD_BYTES, VIDEO_STARTUP_TAIL_BYTES);
-        if boost {
-            forward = PLAYBACK_URGENT_BYTES + PLAYBACK_BOOST_READAHEAD_BYTES;
-            head_bytes = PLAYBACK_BOOST_HEAD_BYTES;
-            tail_bytes = PLAYBACK_BOOST_TAIL_BYTES;
-        }
-        // Stream-mode / completion refresh uses the Direct Play durable windows.
-        if snap.direct_play && !boost {
-            // Keep default forward; durable startup spans use DIRECT_* below when
-            // storage marks refresh — host can set boost flags later.
-            forward = 4 << 20;
-            head_bytes = DIRECT_STARTUP_HEAD;
-            tail_bytes = DIRECT_STARTUP_TAIL;
-        }
+        let decision = PlaybackOpenPlan::evaluate(PlaybackOpenInput {
+            enforce_gates: true,
+            configured: snap.configured,
+            file_index,
+            file_count: snap.files.len(),
+            file_verified: file.map(|f| f.verified).unwrap_or(false),
+            file_selected: snap.selected.contains(&file_index),
+            file_length: file.map(|f| f.length).unwrap_or(0),
+            piece_length: snap.piece_length,
+            torrent_offset: file.map(|f| f.torrent_offset).unwrap_or(0),
+            begin_piece: file.map(|f| f.begin_piece).unwrap_or(0),
+            end_piece: file.map(|f| f.end_piece).unwrap_or(0),
+            playback_allowed: host.playback_allowed(id, file_index),
+            direct_play: snap.direct_play,
+            open_reader_count: snap.open_reader_count,
+            boost,
+            start,
+            preview_position: coordinator.preview_position(file_index),
+        })
+        .map_err(Self::open_deny_error)?;
+        let file = file.expect("gates accepted file_index");
 
+        let (adaptive_on, burst_on) = coordinator.adaptive_for(file_index);
         let mut backend = host.open_file_reader(id, file_index)?;
         backend.set_readahead(PLAYBACK_URGENT_BYTES);
         backend.set_readahead_fn(None);
-
-        let layout = file.layout();
-        let head_span = span_from_file(&layout, snap.piece_length, 0, head_bytes.min(file.length));
-        let tail_span = if file.length > tail_bytes {
-            span_from_file(
-                &layout,
-                snap.piece_length,
-                file.length - tail_bytes,
-                file.length,
-            )
-        } else {
-            PieceSpan::default()
-        };
 
         host.set_playback_interest(id, file.begin_piece, file.end_piece);
 
@@ -935,6 +897,7 @@ impl PlaybackSession {
         }
 
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
+        let forward = decision.forward_bytes;
         let mut sess = Self {
             session_id,
             torrent_id: id.to_string(),
@@ -948,17 +911,17 @@ impl PlaybackSession {
             boost,
             direct_play: snap.direct_play,
             open_phase: true,
-            scrubbing: false,
-            head_boost_active: !head_span.empty(),
-            tail_boost_active: !tail_span.empty(),
+            scrubbing: decision.scrubbing,
+            head_boost_active: !decision.head_span.empty(),
+            tail_boost_active: !decision.tail_span.empty(),
             have_offset: false,
             last_offset: 0,
             last_scrub: None,
             forward_bytes: forward,
-            startup_head_bytes: head_bytes,
-            startup_tail_bytes: tail_bytes,
-            head_span,
-            tail_span,
+            startup_head_bytes: decision.startup_head_bytes,
+            startup_tail_bytes: decision.startup_tail_bytes,
+            head_span: decision.head_span,
+            tail_span: decision.tail_span,
             window: PlaybackWindow::default(),
             adaptive: if adaptive_on || burst_on {
                 let mut a = AdaptiveBuffer::new(burst_on);
@@ -992,24 +955,26 @@ impl PlaybackSession {
             last_applied: None,
         };
 
-        let resume_offset = if start >= 0 && start < sess.length {
-            start
-        } else {
-            0
-        };
-        // A seek arrives as a new request, so this open is where it is detected:
-        // there is no earlier offset for update_window to compare with.
-        if !(0..PLAYBACK_SCRUB_JUMP_BYTES).contains(&(resume_offset - resumed_at))
-            && resume_offset >= head_bytes
-            && resume_offset < sess.length.saturating_sub(tail_bytes)
-        {
+        if decision.mark_seek_started {
             let now = Instant::now();
             sess.seek_started = Some(now);
-            sess.scrubbing = true;
             sess.last_scrub = Some(now);
         }
-        sess.update_window(resume_offset);
+        sess.update_window(decision.resume_offset);
         Ok(sess)
+    }
+
+    fn open_deny_error(deny: PlaybackOpenDeny) -> io::Error {
+        let kind = match deny {
+            PlaybackOpenDeny::InvalidFileIndex => io::ErrorKind::InvalidInput,
+            PlaybackOpenDeny::PayloadPaused | PlaybackOpenDeny::NotSelectedForPlayback => {
+                io::ErrorKind::PermissionDenied
+            }
+            PlaybackOpenDeny::NotConfigured | PlaybackOpenDeny::TooManyReaders => {
+                io::ErrorKind::Other
+            }
+        };
+        io::Error::new(kind, deny.message())
     }
 
     /// Build a session over an injected backend (unit tests).
@@ -1022,23 +987,34 @@ impl PlaybackSession {
         start: i64,
         boost: bool,
     ) -> Self {
-        let layout = file.layout();
-        let head_bytes = if boost {
-            PLAYBACK_BOOST_HEAD_BYTES
+        // Freeze: test path skips gates; preview == resume so open-scrub stays off
+        // (legacy open_with_backend never marked scrubbing at open).
+        let resume_guess = if start >= 0 && start < file.length {
+            start
         } else {
-            VIDEO_STARTUP_HEAD_BYTES
+            0
         };
-        let tail_bytes = if boost {
-            PLAYBACK_BOOST_TAIL_BYTES
-        } else {
-            VIDEO_STARTUP_TAIL_BYTES
-        };
-        let head_span = span_from_file(&layout, piece_length, 0, head_bytes.min(file.length));
-        let tail_span = if file.length > tail_bytes {
-            span_from_file(&layout, piece_length, file.length - tail_bytes, file.length)
-        } else {
-            PieceSpan::default()
-        };
+        let decision = PlaybackOpenPlan::evaluate(PlaybackOpenInput {
+            enforce_gates: false,
+            configured: true,
+            file_index: file.index,
+            file_count: file.index + 1,
+            file_verified: file.verified,
+            file_selected: true,
+            file_length: file.length,
+            piece_length,
+            torrent_offset: file.torrent_offset,
+            begin_piece: file.begin_piece,
+            end_piece: file.end_piece,
+            playback_allowed: true,
+            direct_play: false,
+            open_reader_count: 0,
+            boost,
+            start,
+            preview_position: resume_guess,
+        })
+        .expect("open_with_backend skips gates");
+
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
         let mut sess = Self {
             session_id,
@@ -1053,21 +1029,17 @@ impl PlaybackSession {
             boost,
             direct_play: false,
             open_phase: true,
-            scrubbing: false,
-            head_boost_active: !head_span.empty(),
-            tail_boost_active: !tail_span.empty(),
+            scrubbing: decision.scrubbing,
+            head_boost_active: !decision.head_span.empty(),
+            tail_boost_active: !decision.tail_span.empty(),
             have_offset: false,
             last_offset: 0,
             last_scrub: None,
-            forward_bytes: if boost {
-                PLAYBACK_URGENT_BYTES + PLAYBACK_BOOST_READAHEAD_BYTES
-            } else {
-                PLAYBACK_WINDOW_BYTES
-            },
-            startup_head_bytes: head_bytes,
-            startup_tail_bytes: tail_bytes,
-            head_span,
-            tail_span,
+            forward_bytes: decision.forward_bytes,
+            startup_head_bytes: decision.startup_head_bytes,
+            startup_tail_bytes: decision.startup_tail_bytes,
+            head_span: decision.head_span,
+            tail_span: decision.tail_span,
             window: PlaybackWindow::default(),
             adaptive: None,
             resume: ResumeRange::default(),
@@ -1094,12 +1066,12 @@ impl PlaybackSession {
             _fast_core: wt_wire::fast_core::PlaybackHold::new(),
             last_applied: None,
         };
-        let off = if start >= 0 && start < sess.length {
-            start
-        } else {
-            0
-        };
-        sess.update_window(off);
+        if decision.mark_seek_started {
+            let now = Instant::now();
+            sess.seek_started = Some(now);
+            sess.last_scrub = Some(now);
+        }
+        sess.update_window(decision.resume_offset);
         sess
     }
 
