@@ -41,6 +41,11 @@ class PlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         applyExtras(intent)
         return when (intent?.action) {
@@ -151,7 +156,6 @@ class PlayService : Service() {
     }
 
     private fun notification(commandInProgress: Boolean): Notification {
-        createChannel()
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(
             this,
@@ -202,24 +206,29 @@ class PlayService : Service() {
         return PendingIntent.getForegroundService(this, requestCode, intent, flags)
     }
 
+    // Idempotent: called once from onCreate and skipped when channels exist.
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < 26) return
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Torrent download progress and controls"
-                setShowBadge(false)
-            },
-        )
+        if (manager.getNotificationChannel(CHANNEL) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Torrent download progress and controls"
+                    setShowBadge(false)
+                },
+            )
+        }
         // Direct Play: minimum importance, so it sits collapsed in the silent
         // section with no status bar icon. A new id because importance is fixed
         // once a channel exists.
-        manager.createNotificationChannel(
-            NotificationChannel(PLAYBACK_CHANNEL, "Direct Play", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Shown quietly while a video streams"
-                setShowBadge(false)
-            },
-        )
+        if (manager.getNotificationChannel(PLAYBACK_CHANNEL) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(PLAYBACK_CHANNEL, "Direct Play", NotificationManager.IMPORTANCE_MIN).apply {
+                    description = "Shown quietly while a video streams"
+                    setShowBadge(false)
+                },
+            )
+        }
     }
 
     companion object {
@@ -231,9 +240,31 @@ class PlayService : Service() {
                 manager.createNotificationChannel(channel)
                 val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 val open = PendingIntent.getActivity(ctx, entry.key.hashCode(), Intent(ctx, MainActivity::class.java).putExtra("open_key", entry.key), flags)
-                manager.notify(entry.key.hashCode(), NotificationCompat.Builder(ctx, "webtor-complete").setSilent(true).setOnlyAlertOnce(true).setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Download complete").setContentText("A download is ready").setContentIntent(open).setAutoCancel(true).build())
+                // The title stays off the lock screen; the public version is redacted.
+                val redacted = NotificationCompat.Builder(ctx, "webtor-complete")
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("Download complete")
+                    .setContentText(COMPLETED_PUBLIC_TEXT)
+                    .build()
+                manager.notify(
+                    entry.key.hashCode(),
+                    NotificationCompat.Builder(ctx, "webtor-complete")
+                        .setSilent(true)
+                        .setOnlyAlertOnce(true)
+                        .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                        .setContentTitle("Download complete")
+                        .setContentText(completedText(entry))
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        .setPublicVersion(redacted)
+                        .setContentIntent(open)
+                        .setAutoCancel(true)
+                        .build(),
+                )
             }
         }
+        internal const val COMPLETED_PUBLIC_TEXT = "A download is ready"
+        internal fun completedText(entry: DownloadEntry): String =
+            entry.title.trim().ifEmpty { COMPLETED_PUBLIC_TEXT }
         private fun notifyTimedOut(ctx: Context) {
             runCatching {
                 val manager = ctx.getSystemService(NotificationManager::class.java)

@@ -210,10 +210,6 @@ android {
         buildConfig = true
     }
 
-    androidResources {
-        noCompress += "mmdb"
-    }
-
     lint {
         // The release lint pass took 32 s of every build; run ./gradlew lint when wanted.
         checkReleaseBuilds = false

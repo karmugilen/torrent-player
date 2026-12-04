@@ -3,6 +3,7 @@ package webtor.app
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
@@ -41,17 +42,7 @@ class EngineHost(private val context: Context) : EngineTransport {
                 // A memory-mapped country database keeps peer lookup offline.
                 // Geo data is optional; a damaged asset must not stop downloads.
                 runCatching {
-                    val asset = "geoip-country-2026-10.mmdb"
-                    val destination = File(downloadDir(), asset)
-                    context.assets.openFd(asset).use { descriptor ->
-                        if (destination.length() != descriptor.length) {
-                            val temporary = File(downloadDir(), "$asset.tmp")
-                            context.assets.open(asset).use { input ->
-                                temporary.outputStream().use { input.copyTo(it) }
-                            }
-                            check(temporary.renameTo(destination))
-                        }
-                    }
+                    installAsset(File(downloadDir(), GEOIP_ASSET)) { context.assets.open(GEOIP_ASSET) }
                 }.onFailure { Log.w(TAG, "Offline peer countries unavailable", it) }
                 // One process-owned observer waits in native code. Its StateFlow
                 // callbacks are cancellable and never hold a coroutine IO worker.
@@ -107,4 +98,22 @@ class EngineHost(private val context: Context) : EngineTransport {
             System.loadLibrary("engine")
         }
     }
+}
+
+// The asset is zip-compressed in the APK, so openFd cannot size it.
+// The filename carries the database version; a new release ships a new name.
+internal const val GEOIP_ASSET = "geoip-country-2026-10.mmdb"
+
+/** Copies an asset once, via a temporary file and an atomic rename. */
+internal fun installAsset(destination: File, open: () -> InputStream): Boolean {
+    if (destination.isFile && destination.length() > 0L) return false
+    val temporary = File(destination.parentFile, "${destination.name}.tmp")
+    try {
+        open().use { input -> temporary.outputStream().use { input.copyTo(it) } }
+        check(temporary.length() > 0L) { "Asset ${destination.name} is empty" }
+        check(temporary.renameTo(destination)) { "Could not install ${destination.name}" }
+    } finally {
+        temporary.delete()
+    }
+    return true
 }

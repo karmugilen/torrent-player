@@ -156,10 +156,10 @@ class DownloadStorage(private val context: Context) {
     private val resolver by lazy { context.contentResolver }
     var folder: String?
         get() = prefs.getString("folder", null)
-        set(value) { prefs.edit().putString("folder", value).commit() }
+        set(value) { prefs.edit().putString("folder", value).apply() }
     var folderName: String
         get() = prefs.getString("folderName", "Chosen folder") ?: "Chosen folder"
-        set(value) { prefs.edit().putString("folderName", value).commit() }
+        set(value) { prefs.edit().putString("folderName", value).apply() }
     var loadWarning: String? = null
         private set
     /** Free space where downloads are saved: the chosen folder's volume (an SD card), else internal storage. */
@@ -208,7 +208,7 @@ class DownloadStorage(private val context: Context) {
     }
 
     fun clearFolder() {
-        prefs.edit().remove("folder").putString("folderName", "Chosen folder").commit()
+        prefs.edit().remove("folder").putString("folderName", "Chosen folder").apply()
     }
 
     fun managedBytes(entries: List<DownloadEntry>): Long = entries.sumOf { entry ->
