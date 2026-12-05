@@ -27,7 +27,7 @@ pub use cache_store::{
     resume_checksum, resume_window_dir, save_resume_window, CacheCategoryView, CacheStatusResponse,
     DhtContact, DhtContactFile, DhtContactStore, PeerHint, PeerHintFile, PeerHintStore,
     ResumeWindowMeta, DHT_CONTACT_MAX_LOAD_BYTES, DHT_CONTACT_MAX_PER_FAMILY, DHT_CONTACT_TTL,
-    PEER_HINT_MAX_LOAD_BYTES, PEER_HINT_MAX_PER_TORRENT, PEER_HINT_MAX_TORRENTS, PEER_HINT_TTL,
+    PEER_HINT_FLUSH_DELAY, PEER_HINT_MAX_LOAD_BYTES, PEER_HINT_MAX_PER_TORRENT, PEER_HINT_MAX_TORRENTS, PEER_HINT_TTL,
     RESUME_WINDOW_MAX_BYTES, RESUME_WINDOW_TOTAL_MAX, RESUME_WINDOW_TTL, RESUME_WINDOW_VERSION,
 };
 pub use checkpoint::{

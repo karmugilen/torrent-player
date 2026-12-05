@@ -463,10 +463,8 @@ impl crate::server::EngineServer {
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) || rec.torrent.closed() {
             return;
         }
-        let Some(info) = rec.torrent.info() else {
-            return;
-        };
-        if info.private == Some(true) {
+        let private = rec.torrent.info().map(|info| info.private == Some(true));
+        if !supplement_allowed(private, rec.trackerless) {
             return;
         }
         let mut seen = HashSet::new();
@@ -501,6 +499,23 @@ impl crate::server::EngineServer {
             self.supplement_trackers(&rec);
         }
     }
+}
+
+/// Whether public trackers may be added to a torrent. `private` is `None`
+/// until metadata arrives. With metadata, only non-private torrents qualify.
+/// Before it, only a magnet or info hash that came with no tracker at all:
+/// a BEP 27 private torrent always names its tracker, so one supplied
+/// tracker (even one we could not use) means waiting for the private flag.
+pub(crate) fn supplement_allowed(private: Option<bool>, trackerless: bool) -> bool {
+    match private {
+        Some(private) => !private,
+        None => trackerless,
+    }
+}
+
+/// True when no tier names any tracker, before cleaning.
+pub(crate) fn supplied_no_trackers(tiers: &[Vec<String>]) -> bool {
+    tiers.iter().flatten().all(|t| t.trim().is_empty())
 }
 
 pub fn public_tracker_url(raw: &str) -> Option<String> {
@@ -704,6 +719,21 @@ pub fn clean_supplied_trackers(tiers: &[Vec<String>]) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplement_waits_for_metadata_unless_trackerless() {
+        // Trackerless magnet: supplement at once.
+        assert!(supplied_no_trackers(&[]));
+        assert!(supplied_no_trackers(&[vec![" ".into()]]));
+        assert!(supplement_allowed(None, true));
+        // Any supplied tracker, even an unusable one, waits for metadata.
+        assert!(!supplied_no_trackers(&[vec!["udp://user:pw@t.example:1/announce".into()]]));
+        assert!(!supplement_allowed(None, false));
+        // With metadata the private flag decides, never the tracker count.
+        assert!(supplement_allowed(Some(false), false));
+        assert!(!supplement_allowed(Some(true), false));
+        assert!(!supplement_allowed(Some(true), true));
+    }
 
     #[test]
     fn test_public_tracker_url() {

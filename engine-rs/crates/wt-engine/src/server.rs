@@ -73,6 +73,9 @@ pub struct TorrentRecord {
     pub(crate) verification: Option<Arc<wt_storage::VerificationProgress>>,
     pub files: Vec<FileView>,
     pub original_trackers: Vec<Vec<String>>,
+    /// Added with no tracker at all, so public trackers need not wait for
+    /// metadata (see `trackers::supplement_allowed`).
+    pub trackerless: bool,
     pub supplemental_trackers: usize,
     pub seeding: bool,
     pub seed_base: SeedAccount,
@@ -426,6 +429,7 @@ impl EngineServer {
                 if let Some(server) = weak.upgrade() { server.refresh_torrent_trackers(); }
             }));
         Self::start_policy_sampler(&server);
+        Self::start_dht_snapshots(&server);
         // Match Go: defaults (hedge/slowPeerYield/learnedArrival) must reach
         // wt-core SeekTuning before the first torrent, not only after POST /settings.
         server.apply_seek_tuning();
@@ -539,6 +543,47 @@ impl EngineServer {
         if !peers.is_empty() {
             rec.torrent.add_peers(peers);
         }
+    }
+
+    /// Save the live DHT routing table in one write. Blocking.
+    pub(crate) fn snapshot_dht_contacts(&self) -> usize {
+        let nodes = self.client.dht_contacts();
+        if nodes.is_empty() {
+            return 0;
+        }
+        let mut contacts = wt_storage::DhtContactStore::new();
+        contacts.load(&self.download_dir);
+        contacts.remember_dht_contacts_batch(
+            &self.download_dir,
+            nodes.iter().map(|addr| addr.to_string()),
+        )
+    }
+
+    /// Warm DHT contacts must survive Android killing the process, which
+    /// skips close(): save them 30 s after start (once the table has nodes),
+    /// then every 5 minutes.
+    fn start_dht_snapshots(server: &Arc<Self>) {
+        let weak = Arc::downgrade(server);
+        let handle = server.client.inner.tokio_handle.clone();
+        server.client.inner.tokio_handle.spawn(async move {
+            let mut delay = Duration::from_secs(30);
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(server) = weak.upgrade() else { break };
+                if server.shutting_down.load(Ordering::SeqCst) {
+                    break;
+                }
+                let saved = handle
+                    .spawn_blocking(move || server.snapshot_dht_contacts())
+                    .await
+                    .unwrap_or(0);
+                delay = if saved > 0 {
+                    Duration::from_secs(5 * 60)
+                } else {
+                    Duration::from_secs(30)
+                };
+            }
+        });
     }
 
     pub fn close_preview_for(&self, id: &str) {
@@ -764,11 +809,7 @@ impl EngineServer {
         for record in self.records.read().values() {
             if let Some(progress) = &record.read().verification { progress.cancel(); }
         }
-        let mut contacts = wt_storage::DhtContactStore::new();
-        contacts.load(&self.download_dir);
-        for addr in self.client.dht_contacts() {
-            contacts.remember_dht_contact(&self.download_dir, &addr.to_string(), None);
-        }
+        self.snapshot_dht_contacts();
         self.trackers.close();
         self.seed_tick();
         self.seeding.save();
@@ -1118,6 +1159,8 @@ impl EngineServer {
                 );
             }
         }
+        let trackerless = torrent_bytes.is_none()
+            && crate::trackers::supplied_no_trackers(&spec.trackers);
         spec.trackers = crate::trackers::clean_supplied_trackers(&spec.trackers);
         let original_trackers = spec.trackers.clone();
         let (torrent, _) = match self.client.add_torrent_spec(spec) {
@@ -1199,6 +1242,7 @@ impl EngineServer {
             verification: None,
             files,
             original_trackers,
+            trackerless,
             supplemental_trackers: 0,
             seeding: false,
             seed_base: self.seeding.get_account(&info_hash),

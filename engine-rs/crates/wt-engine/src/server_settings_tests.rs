@@ -173,7 +173,7 @@ fn dial_and_seeding_limits_follow_go_bounds() {
     let reply = settings(
         &server,
         json!({"dialRatePerSec":-10,"idleDropMinutes":-1,
-        "seedRatioMilli":-1,"seedTimeMinutes":0}),
+        "seedRatioMilli":-1,"seedTimeMinutes":-1}),
     );
     assert_eq!(reply["dialRatePerSec"], 10);
     assert_eq!(reply["idleDropMinutes"], 0);
@@ -404,4 +404,65 @@ fn re_added_torrent_announces_again_after_every_kind_of_remove() {
         assert_eq!(server.request("GET", &format!("/torrent/{id}"), "").0, 200);
         wait_for_event(&events, "started", round);
     }
+}
+
+fn add_magnet(server: &EngineServer, magnet: &str) -> Arc<RwLock<TorrentRecord>> {
+    let (status, body) = server.request("POST", "/add", &json!({ "torrentId": magnet }).to_string());
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.record_by_id(&id).unwrap()
+}
+
+#[test]
+fn trackerless_magnet_gets_public_trackers_before_metadata() {
+    let (_dir, server) = test_server();
+    server.trackers.set_trackers(vec![
+        "udp://public-one.example.com:1337/announce".into(),
+        "udp://public-two.example.com:6969/announce".into(),
+    ]);
+    assert!(!server.trackers.snapshot().is_empty());
+
+    let rec = add_magnet(&server, &format!("magnet:?xt=urn:btih:{}", "1".repeat(40)));
+    let rec = rec.read();
+    assert!(rec.torrent.info().is_none(), "still waiting for metadata");
+    assert!(rec.trackerless);
+    assert!(rec.supplemental_trackers > 0);
+    let trackers: Vec<String> = rec.torrent.inner.trackers.read().iter().flatten().cloned().collect();
+    assert_eq!(trackers.len(), rec.supplemental_trackers, "{trackers:?}");
+}
+
+#[test]
+fn magnet_with_a_tracker_waits_for_metadata_before_supplementing() {
+    let (_dir, server) = test_server();
+    server.trackers.set_trackers(vec!["udp://public-one.example.com:1337/announce".into()]);
+    // Could be a BEP 27 private torrent: its private flag is in the metadata.
+    let magnet = format!(
+        "magnet:?xt=urn:btih:{}&tr={}",
+        "2".repeat(40),
+        "udp%3A%2F%2Fprivate.example.com%3A80%2Fannounce"
+    );
+    let rec = add_magnet(&server, &magnet);
+    // A periodic refresh before metadata must not supplement either.
+    server.refresh_torrent_trackers();
+    let rec = rec.read();
+    assert!(rec.torrent.info().is_none());
+    assert!(!rec.trackerless);
+    assert_eq!(rec.supplemental_trackers, 0);
+    let trackers: Vec<String> = rec.torrent.inner.trackers.read().iter().flatten().cloned().collect();
+    assert_eq!(trackers, vec!["udp://private.example.com:80/announce".to_string()]);
+
+    // Even an unusable supplied tracker (dropped by cleaning) means waiting.
+    let magnet = format!(
+        "magnet:?xt=urn:btih:{}&tr={}",
+        "3".repeat(40),
+        "udp%3A%2F%2Fuser%3Apass%40private.example.com%3A80%2Fannounce"
+    );
+    let rec = add_magnet(&server, &magnet);
+    let rec = rec.read();
+    assert!(rec.original_trackers.is_empty());
+    assert!(!rec.trackerless);
+    assert_eq!(rec.supplemental_trackers, 0);
 }

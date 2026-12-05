@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wt_types::{PeerInfo, StorageError, StorageResult};
 
 pub const PEER_HINT_TTL: Duration = Duration::from_secs(45 * 60);
@@ -20,6 +20,8 @@ pub const RESUME_WINDOW_TOTAL_MAX: i64 = 16 << 20;
 pub const RESUME_WINDOW_VERSION: i32 = 2;
 pub const PEER_HINT_MAX_LOAD_BYTES: i64 = 1 << 20;
 pub const DHT_CONTACT_MAX_LOAD_BYTES: i64 = 512 << 10;
+/// Handshake hints are coalesced in memory and written at most this often.
+pub const PEER_HINT_FLUSH_DELAY: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CacheCategoryView {
@@ -155,6 +157,15 @@ pub fn is_valid_peer_addr(addr_str: &str) -> Option<SocketAddr> {
     Some(addr)
 }
 
+/// Write `data` to `path` through a temporary file and rename.
+fn write_atomic(path: &Path, data: &[u8]) -> bool {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, data).is_ok() && fs::rename(tmp, path).is_ok()
+}
+
 pub fn is_hex_info_hash(s: &str) -> bool {
     s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -165,6 +176,8 @@ pub fn is_hex_info_hash(s: &str) -> bool {
 pub struct PeerHintStore {
     hints: HashMap<String, Vec<PeerHint>>,
     gen: u64,
+    /// When the oldest unsaved change was made; `None` when the file is current.
+    dirty_since: Option<Instant>,
 }
 
 impl PeerHintStore {
@@ -172,6 +185,7 @@ impl PeerHintStore {
         Self::default()
     }
 
+    /// Remember a hint and write the file at once.
     pub fn remember_peer_hint(
         &mut self,
         base_dir: &Path,
@@ -179,12 +193,26 @@ impl PeerHintStore {
         peer: &PeerInfo,
         private: bool,
     ) {
+        if self.remember_peer_hint_deferred(info_hash, peer, private) {
+            self.persist(base_dir);
+        }
+    }
+
+    /// Remember a hint in memory only; [`Self::flush_due`] or
+    /// [`Self::flush_if_dirty`] writes it later. Private torrents are never
+    /// remembered. Returns whether the store changed.
+    pub fn remember_peer_hint_deferred(
+        &mut self,
+        info_hash: &str,
+        peer: &PeerInfo,
+        private: bool,
+    ) -> bool {
         if private {
-            return;
+            return false;
         }
         let ip = peer.addr.ip();
         if peer.addr.port() == 0 || ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
-            return;
+            return false;
         }
         let transport = "tcp".to_string(); // Default to tcp
         let now = SystemTime::now();
@@ -233,7 +261,33 @@ impl PeerHintStore {
             }
         }
 
+        self.dirty_since.get_or_insert_with(Instant::now);
+        true
+    }
+
+    /// Whether some remembered hint is not on disk yet.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty_since.is_some()
+    }
+
+    /// Write the file if an unsaved change is at least `delay` old.
+    pub fn flush_due(&mut self, base_dir: &Path, now: Instant, delay: Duration) -> bool {
+        match self.dirty_since {
+            Some(since) if now.saturating_duration_since(since) >= delay => {
+                self.persist(base_dir);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Write the file now if anything is unsaved (shutdown path).
+    pub fn flush_if_dirty(&mut self, base_dir: &Path) -> bool {
+        if self.dirty_since.is_none() {
+            return false;
+        }
         self.persist(base_dir);
+        true
     }
 
     pub fn forget_peer_hints(&mut self, base_dir: &Path, info_hash: &str) {
@@ -252,8 +306,7 @@ impl PeerHintStore {
 
     pub fn persist(&mut self, base_dir: &Path) {
         self.gen += 1;
-        let path = peer_hints_path(base_dir);
-        let _ = fs::create_dir_all(path.parent().unwrap());
+        self.dirty_since = None;
         let file_payload = PeerHintFile {
             torrents: self.hints.clone(),
         };
@@ -261,10 +314,12 @@ impl PeerHintStore {
             Ok(d) => d,
             Err(_) => return,
         };
-        let tmp = path.with_extension("tmp");
-        if fs::write(&tmp, data).is_ok() {
-            let _ = fs::rename(tmp, path);
-        }
+        write_atomic(&peer_hints_path(base_dir), &data);
+    }
+
+    /// How many times the file was written (diagnostics and tests).
+    pub fn write_count(&self) -> u64 {
+        self.gen
     }
 
     pub fn load(&mut self, base_dir: &Path) {
@@ -327,10 +382,44 @@ impl DhtContactStore {
         addr_str: &str,
         family_opt: Option<&str>,
     ) {
-        let addr = match is_valid_peer_addr(addr_str) {
-            Some(a) => a,
-            None => return,
-        };
+        if self.upsert_contact(addr_str, family_opt).is_some() {
+            self.trim();
+            self.persist(base_dir);
+        }
+    }
+
+    /// Remember a snapshot of live routing-table nodes and write the file
+    /// once. Like [`Self::remember_dht_contact`] this never invents
+    /// `lastGood`; live nodes are moved ahead of older contacts instead, so
+    /// they survive trimming when a family is full. Returns how many
+    /// addresses were accepted.
+    pub fn remember_dht_contacts_batch<I, S>(&mut self, base_dir: &Path, addrs: I) -> usize
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut live = Vec::new();
+        for addr in addrs {
+            let Some(addr) = self.upsert_contact(addr.as_ref(), None) else {
+                continue;
+            };
+            if let Some(pos) = self.contacts.iter().position(|c| c.addr == addr) {
+                live.push(self.contacts.remove(pos));
+            }
+        }
+        let accepted = live.len();
+        if accepted > 0 {
+            live.append(&mut self.contacts);
+            self.contacts = live;
+            self.trim();
+            self.persist(base_dir);
+        }
+        accepted
+    }
+
+    /// Add or refresh one contact; returns its normalized address.
+    fn upsert_contact(&mut self, addr_str: &str, family_opt: Option<&str>) -> Option<String> {
+        let addr = is_valid_peer_addr(addr_str)?;
         let family = match family_opt {
             Some(f) if !f.is_empty() => f.to_string(),
             _ => match addr.ip() {
@@ -338,51 +427,33 @@ impl DhtContactStore {
                 IpAddr::V6(_) => "ipv6".to_string(),
             },
         };
-        let now = SystemTime::now();
-        let contact = DhtContact {
-            addr: addr.to_string(),
-            family,
-            last_good: String::new(),
-            expires: format_time(now + DHT_CONTACT_TTL),
-        };
-
-        if let Some(existing) = self.contacts.iter_mut().find(|c| c.addr == contact.addr) {
-            if contact.last_good.is_empty() && !existing.last_good.is_empty() {
-                // keep existing last_good
-            } else {
-                existing.last_good = contact.last_good.clone();
-            }
-            existing.expires = contact.expires.clone();
+        let addr = addr.to_string();
+        let expires = format_time(SystemTime::now() + DHT_CONTACT_TTL);
+        if let Some(existing) = self.contacts.iter_mut().find(|c| c.addr == addr) {
+            // A routing-table sighting refreshes expiry but keeps lastGood.
+            existing.expires = expires;
         } else {
-            self.contacts.push(contact);
+            self.contacts.push(DhtContact {
+                addr: addr.clone(),
+                family,
+                last_good: String::new(),
+                expires,
+            });
         }
+        Some(addr)
+    }
 
-        let mut v4: Vec<DhtContact> = self
-            .contacts
-            .iter()
-            .filter(|c| c.family != "ipv6")
-            .cloned()
-            .collect();
-        let mut v6: Vec<DhtContact> = self
-            .contacts
-            .iter()
-            .filter(|c| c.family == "ipv6")
-            .cloned()
-            .collect();
-
+    /// Newest good contacts first, at most [`DHT_CONTACT_MAX_PER_FAMILY`] each.
+    fn trim(&mut self) {
+        let (mut v4, mut v6): (Vec<DhtContact>, Vec<DhtContact>) = std::mem::take(&mut self.contacts)
+            .into_iter()
+            .partition(|c| c.family != "ipv6");
         v4.sort_by(|a, b| b.last_good.cmp(&a.last_good));
         v6.sort_by(|a, b| b.last_good.cmp(&a.last_good));
-
-        if v4.len() > DHT_CONTACT_MAX_PER_FAMILY {
-            v4.truncate(DHT_CONTACT_MAX_PER_FAMILY);
-        }
-        if v6.len() > DHT_CONTACT_MAX_PER_FAMILY {
-            v6.truncate(DHT_CONTACT_MAX_PER_FAMILY);
-        }
-
+        v4.truncate(DHT_CONTACT_MAX_PER_FAMILY);
+        v6.truncate(DHT_CONTACT_MAX_PER_FAMILY);
         v4.extend(v6);
         self.contacts = v4;
-        self.persist(base_dir);
     }
 
     pub fn contacts(&self) -> &[DhtContact] {
@@ -395,8 +466,6 @@ impl DhtContactStore {
 
     pub fn persist(&mut self, base_dir: &Path) {
         self.gen += 1;
-        let path = dht_contacts_path(base_dir);
-        let _ = fs::create_dir_all(path.parent().unwrap());
         let file_payload = DhtContactFile {
             contacts: self.contacts.clone(),
         };
@@ -404,10 +473,12 @@ impl DhtContactStore {
             Ok(d) => d,
             Err(_) => return,
         };
-        let tmp = path.with_extension("tmp");
-        if fs::write(&tmp, data).is_ok() {
-            let _ = fs::rename(tmp, path);
-        }
+        write_atomic(&dht_contacts_path(base_dir), &data);
+    }
+
+    /// How many times the file was written (diagnostics and tests).
+    pub fn write_count(&self) -> u64 {
+        self.gen
     }
 
     pub fn load(&mut self, base_dir: &Path) {

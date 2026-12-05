@@ -104,8 +104,12 @@ impl AnnounceHandle {
     }
 }
 
-/// How long a bootstrap hostname may take to resolve.
-const BOOTSTRAP_DNS_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the bootstrap hostnames (resolved concurrently) may take when
+/// there is no known contact to start from.
+const BOOTSTRAP_DNS_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long they may take when persisted contacts or IP literals can already
+/// bootstrap the node: a dead resolver then costs at most this much.
+const BOOTSTRAP_DNS_GRACE_WITH_CONTACTS: Duration = Duration::from_secs(1);
 /// How long a lookup waits for a node that is still starting.
 const READY_WAIT: Duration = Duration::from_secs(15);
 
@@ -124,6 +128,9 @@ pub struct DhtNode {
     shared_io: Option<Arc<dyn DatagramIo>>,
     /// Contacts imported while starting; they join the bootstrap list.
     pending: Arc<Mutex<Option<Vec<String>>>>,
+    /// Persisted and imported contacts, exported when the routing table has
+    /// none yet so a save during startup or offline does not wipe them.
+    known: Arc<Mutex<Vec<Contact>>>,
     /// Becomes true once starting has finished (successfully or not).
     ready: tokio::sync::watch::Receiver<bool>,
     closed: Arc<AtomicBool>,
@@ -144,6 +151,7 @@ impl DhtNode {
         let pending = Arc::new(Mutex::new(Some(
             cfg.initial_contacts.iter().map(Contact::to_bootstrap_string).collect::<Vec<_>>(),
         )));
+        let known = Arc::new(Mutex::new(dedup_contacts(cfg.initial_contacts.clone())));
         let closed = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready) = tokio::sync::watch::channel(false);
 
@@ -152,25 +160,34 @@ impl DhtNode {
             Arc::clone(&pending), Arc::clone(&closed),
         );
         tokio::spawn(async move {
-            let mut addrs = Vec::new();
+            let mut literals = Vec::new();
             let mut hosts = Vec::new();
             for entry in cfg.bootstrap {
                 if entry.parse::<SocketAddr>().is_ok() {
-                    addrs.push(entry);
+                    literals.push(entry);
                 } else {
                     hosts.push(entry);
                 }
             }
+            // All hosts resolve at once. With contacts in hand, a slow
+            // resolver must not hold the start: take what answered in time.
+            let has_contacts = !literals.is_empty()
+                || pending_t.lock().as_ref().is_some_and(|p| !p.is_empty());
+            let dns_wait = if has_contacts {
+                BOOTSTRAP_DNS_GRACE_WITH_CONTACTS
+            } else {
+                BOOTSTRAP_DNS_TIMEOUT
+            };
             let lookups = hosts.into_iter().map(|host| async move {
-                match tokio::time::timeout(BOOTSTRAP_DNS_TIMEOUT, tokio::net::lookup_host(host)).await {
-                    Ok(Ok(found)) => found.filter(SocketAddr::is_ipv4).map(|a| a.to_string()).collect(),
-                    _ => Vec::new(),
+                match tokio::net::lookup_host(host).await {
+                    Ok(found) => found.filter(SocketAddr::is_ipv4).map(|a| a.to_string()).collect(),
+                    Err(_) => Vec::new(),
                 }
             });
-            for found in futures::future::join_all(lookups).await {
-                addrs.extend(found);
-            }
-            addrs.extend(pending_t.lock().take().unwrap_or_default());
+            let resolved: Vec<String> =
+                collect_until(lookups, dns_wait).await.into_iter().flatten().collect();
+            let contacts = pending_t.lock().take().unwrap_or_default();
+            let addrs = bootstrap_list(contacts, literals, resolved);
             if closed_t.load(Ordering::SeqCst) {
                 let _ = ready_tx.send(true);
                 return;
@@ -221,6 +238,7 @@ impl DhtNode {
             periodic: Mutex::new(Vec::new()),
             shared_io: None,
             pending,
+            known,
             ready,
             closed,
         })
@@ -275,20 +293,32 @@ impl DhtNode {
     }
 
     /// Export good routing-table contacts for persistence.
+    ///
+    /// While the node is starting, or when its routing table is empty
+    /// (offline), this returns the persisted and imported contacts instead,
+    /// so saving then keeps the last good list rather than writing none.
     pub async fn export_contacts(&self) -> Vec<Contact> {
-        let Some(dht) = self.inner.lock().clone() else {
-            return Vec::new();
+        let dht = self.inner.lock().clone();
+        let from_table = match dht {
+            Some(dht) => dedup_contacts(
+                dht.to_bootstrap()
+                    .await
+                    .into_iter()
+                    .filter_map(|s| {
+                        Some(Contact {
+                            id: [0u8; 20], // mainline bootstrap strings are addr-only
+                            addr: s.parse().ok()?,
+                        })
+                    })
+                    .collect(),
+            ),
+            None => Vec::new(),
         };
-        let boot = dht.to_bootstrap().await;
-        boot.into_iter()
-            .filter_map(|s| {
-                let addr: SocketAddr = s.parse().ok()?;
-                Some(Contact {
-                    id: [0u8; 20], // mainline bootstrap strings are addr-only
-                    addr,
-                })
-            })
-            .collect()
+        if from_table.is_empty() {
+            self.known.lock().clone()
+        } else {
+            from_table
+        }
     }
 
     /// Import contacts (adds them as bootstrap / routing hints).
@@ -296,6 +326,11 @@ impl DhtNode {
         // mainline doesn't expose add_node on AsyncDht directly; re-bootstrap
         // strings are best-effort via find_node against ourselves after adding
         // via a fresh builder is heavy. Ping each by find_node.
+        {
+            let mut known = self.known.lock();
+            known.extend(contacts.iter().cloned());
+            *known = dedup_contacts(std::mem::take(&mut *known));
+        }
         let Some(dht) = self.inner.lock().clone() else {
             // Still starting: these join the bootstrap list.
             if let Some(pending) = self.pending.lock().as_mut() {
@@ -379,6 +414,57 @@ impl DhtNode {
     }
 }
 
+/// Await every future until `wait` runs out; results that are not ready by
+/// then are dropped.
+async fn collect_until<F: std::future::Future>(
+    futs: impl IntoIterator<Item = F>,
+    wait: Duration,
+) -> Vec<F::Output> {
+    use futures::StreamExt;
+    let mut pending: futures::stream::FuturesUnordered<F> = futs.into_iter().collect();
+    let mut out = Vec::new();
+    let deadline = tokio::time::sleep(wait);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            next = pending.next() => match next {
+                Some(v) => out.push(v),
+                None => break,
+            },
+            _ = &mut deadline => break,
+        }
+    }
+    out
+}
+
+/// Bootstrap addresses for `mainline`: persisted contacts first (they are
+/// near our id and already known good), then configured IP literals, then
+/// resolved hostnames; duplicates and unusable addresses removed.
+fn bootstrap_list(contacts: Vec<String>, literals: Vec<String>, resolved: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    contacts
+        .into_iter()
+        .chain(literals)
+        .chain(resolved)
+        .filter(|s| s.parse::<SocketAddr>().is_ok_and(usable_contact_addr))
+        .filter(|s| seen.insert(s.clone()))
+        .collect()
+}
+
+/// The DHT runs on IPv4 only; port 0 and unspecified addresses cannot answer.
+fn usable_contact_addr(addr: SocketAddr) -> bool {
+    addr.is_ipv4() && addr.port() != 0 && !addr.ip().is_unspecified()
+}
+
+/// Usable contacts, first occurrence of each address kept.
+fn dedup_contacts(contacts: Vec<Contact>) -> Vec<Contact> {
+    let mut seen = std::collections::HashSet::new();
+    contacts
+        .into_iter()
+        .filter(|c| usable_contact_addr(c.addr) && seen.insert(c.addr))
+        .collect()
+}
+
 /// Returns true when a UDP payload looks like a BEP 5 KRPC message.
 pub fn looks_like_krpc(packet: &[u8]) -> bool {
     packet.first() == Some(&b'd')
@@ -392,6 +478,60 @@ mod tests {
     fn krpc_magic() {
         assert!(looks_like_krpc(b"d1:ad2:id20:"));
         assert!(!looks_like_krpc(&[0x01, 0x00]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_lookups_are_cut_off_at_the_wait() {
+        let futs = [100u64, 500, 5_000].map(|ms| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            ms
+        });
+        let started = tokio::time::Instant::now();
+        let mut got = collect_until(futs, Duration::from_secs(1)).await;
+        got.sort();
+        assert_eq!(got, [100, 500]);
+        assert_eq!(started.elapsed(), Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fast_lookups_do_not_wait_for_the_deadline() {
+        let futs = [10u64, 20].map(|ms| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            ms
+        });
+        let started = tokio::time::Instant::now();
+        assert_eq!(collect_until(futs, BOOTSTRAP_DNS_TIMEOUT).await.len(), 2);
+        assert_eq!(started.elapsed(), Duration::from_millis(20));
+    }
+
+    #[test]
+    fn bootstrap_list_puts_contacts_first_and_dedups() {
+        let list = bootstrap_list(
+            vec!["10.0.0.1:6881".into(), "0.0.0.0:6881".into(), "10.0.0.2:0".into()],
+            vec!["10.0.0.3:6881".into(), "10.0.0.1:6881".into()],
+            vec!["10.0.0.4:6881".into(), "[2001:db8::1]:6881".into()],
+        );
+        assert_eq!(list, ["10.0.0.1:6881", "10.0.0.3:6881", "10.0.0.4:6881"]);
+    }
+
+    #[tokio::test]
+    async fn export_keeps_persisted_contacts_until_the_table_has_some() {
+        let contact = Contact {
+            id: [7; 20],
+            addr: "127.0.0.1:1".parse().unwrap(),
+        };
+        let cfg = DhtConfig {
+            bootstrap: Vec::new(),
+            initial_contacts: vec![contact.clone(), contact.clone()],
+            ..Default::default()
+        };
+        let node = DhtNode::new(cfg).await.expect("dht");
+        // Starting (or started with an empty table): the saved list survives.
+        assert_eq!(node.export_contacts().await, vec![contact.clone()]);
+        let mut ready = node.ready.clone();
+        let _ = tokio::time::timeout(READY_WAIT, ready.wait_for(|r| *r)).await;
+        assert_eq!(node.export_contacts().await, vec![contact]);
+        node.close();
     }
 
     #[tokio::test]

@@ -3,13 +3,15 @@
 //! IO goes through [`DatagramIo`]: standalone `UdpSocket` by default, or a
 //! shared socket supplied by core (wt-wire non-uTP demux).
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use rand::Rng;
 use tokio::net::UdpSocket;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::{
@@ -30,14 +32,146 @@ const ACTION_ERROR: i32 = 3;
 
 const OPTION_TYPE_URL_DATA: u8 = 2;
 
-/// Go `udp.timeout`: 15s * 2^n, capped at n=8 → 3840s.
+/// First per-packet wait before a UDP request is re-sent.
+pub const UDP_INITIAL_RETRY: Duration = Duration::from_millis(1500);
+/// Longest per-packet wait (`UDP_INITIAL_RETRY * 2^4`).
+const UDP_MAX_BACKOFF_STEPS: usize = 4;
+
+/// Per-packet wait after `contiguous_timeouts` unanswered sends:
+/// 1.5s, 3s, 6s, 12s, then 24s for every later attempt.
+///
+/// Go waits 15s * 2^n, so one dropped datagram used up the whole 15s
+/// announce budget with no retry. Starting at 1.5s re-sends three times
+/// (at 1.5s, 4.5s and 10.5s) inside [`DEFAULT_TRACKER_ANNOUNCE_TIMEOUT`].
 pub fn udp_timeout(contiguous_timeouts: usize) -> Duration {
-    let n = contiguous_timeouts.min(8);
-    let mut d = Duration::from_secs(15);
-    for _ in 0..n {
-        d *= 2;
+    UDP_INITIAL_RETRY * (1u32 << contiguous_timeouts.min(UDP_MAX_BACKOFF_STEPS))
+}
+
+/// Replies waiting for a transaction id: the tracker address and where to
+/// deliver the whole datagram.
+type PendingMap = HashMap<i32, (SocketAddr, oneshot::Sender<Vec<u8>>)>;
+
+/// Routes tracker replies to the request that is waiting for them.
+///
+/// Every UDP tracker client on a shared [`DatagramIo`] (the uTP socket's
+/// non-uTP queue) used to call `recv_from` itself, so whichever client held
+/// the queue took the next datagram and dropped it when the transaction id
+/// was not its own: the real owner then timed out. One reader per IO now
+/// hands each reply to its transaction.
+struct UdpMux {
+    io: Arc<dyn DatagramIo>,
+    pending: Arc<Mutex<PendingMap>>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for UdpMux {
+    fn drop(&mut self) {
+        self.reader.abort();
     }
-    d
+}
+
+/// One mux per live datagram IO, keyed by the IO's address.
+static MUXES: Mutex<Vec<(usize, Weak<UdpMux>)>> = parking_lot::const_mutex(Vec::new());
+
+fn io_key(io: &Arc<dyn DatagramIo>) -> usize {
+    Arc::as_ptr(io) as *const () as usize
+}
+
+impl UdpMux {
+    fn for_io(io: Arc<dyn DatagramIo>) -> Arc<Self> {
+        let key = io_key(&io);
+        let mut muxes = MUXES.lock();
+        muxes.retain(|(_, w)| w.strong_count() > 0);
+        if let Some(mux) = muxes
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, w)| w.upgrade())
+        {
+            return mux;
+        }
+        let pending: Arc<Mutex<PendingMap>> = Arc::default();
+        let reader = tokio::spawn(read_loop(Arc::clone(&io), Arc::clone(&pending)));
+        let mux = Arc::new(Self {
+            io,
+            pending,
+            reader,
+        });
+        muxes.push((key, Arc::downgrade(&mux)));
+        mux
+    }
+
+    /// Reserve a transaction id no other request on this IO is using.
+    fn register(self: &Arc<Self>, addr: SocketAddr) -> (Waiter, oneshot::Receiver<Vec<u8>>) {
+        let (tx, rx) = oneshot::channel();
+        let mut pending = self.pending.lock();
+        let mut rng = rand::thread_rng();
+        let tid = loop {
+            let tid = rng.gen::<i32>();
+            if let std::collections::hash_map::Entry::Vacant(e) = pending.entry(tid) {
+                e.insert((addr, tx));
+                break tid;
+            }
+        };
+        (
+            Waiter {
+                mux: Arc::clone(self),
+                tid,
+            },
+            rx,
+        )
+    }
+}
+
+/// Drops a transaction's registration when its request ends (or is cancelled).
+struct Waiter {
+    mux: Arc<UdpMux>,
+    tid: i32,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.mux.pending.lock().remove(&self.tid);
+    }
+}
+
+fn same_endpoint(a: SocketAddr, b: SocketAddr) -> bool {
+    a.port() == b.port() && a.ip().to_canonical() == b.ip().to_canonical()
+}
+
+async fn read_loop(io: Arc<dyn DatagramIo>, pending: Arc<Mutex<PendingMap>>) {
+    let mut buf = vec![0u8; 2048];
+    loop {
+        let (n, from) = match io.recv_from(&mut buf).await {
+            Ok(got) => got,
+            Err(e) => {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::NotConnected
+                ) {
+                    // Socket closed: dropping the senders fails every waiter.
+                    pending.lock().clear();
+                    return;
+                }
+                // ICMP-induced errors and the like are per-datagram.
+                tracing::debug!("udp tracker recv: {e}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+        };
+        if n < 8 {
+            continue;
+        }
+        let tid = i32::from_be_bytes(buf[4..8].try_into().unwrap());
+        let mut map = pending.lock();
+        let ours = map
+            .get(&tid)
+            .is_some_and(|(addr, _)| same_endpoint(*addr, from));
+        if ours {
+            if let Some((_, tx)) = map.remove(&tid) {
+                let _ = tx.send(buf[..n].to_vec());
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -60,7 +194,7 @@ pub struct UdpClient {
     host: String,
     /// Request URI path+query for BEP 41 (e.g. `/announce?pass=x`).
     request_uri: String,
-    io: Arc<dyn DatagramIo>,
+    mux: Arc<UdpMux>,
     remote: Mutex<Option<SocketAddr>>,
     state: Mutex<ConnState>,
     overall_timeout: Duration,
@@ -92,7 +226,7 @@ impl UdpClient {
         Ok(Self {
             host: host.to_string(),
             request_uri: request_uri.to_string(),
-            io,
+            mux: UdpMux::for_io(io),
             remote: Mutex::new(None),
             state: Mutex::new(ConnState {
                 conn_id: 0,
@@ -117,7 +251,7 @@ impl UdpClient {
         }
         // Shared datagram IO is typically IPv4-only (the first dual-stack uTP
         // socket). Sending to an IPv6 AAAA result yields EAFNOSUPPORT (97).
-        let local = self.io.local_addr().map_err(TrackerError::Io)?;
+        let local = self.mux.io.local_addr().map_err(TrackerError::Io)?;
         let addr = select_remote_for_local(local, &candidates).ok_or_else(|| {
             TrackerError::Other(format!(
                 "no {} addresses for {host} (local {local})",
@@ -136,17 +270,25 @@ impl UdpClient {
         }
     }
 
+    /// Forget the connection id so the next request connects again
+    /// (a tracker that stopped answering may have dropped it).
+    fn invalidate_connection(&self) {
+        self.state.lock().issued = None;
+    }
+
     async fn ensure_connected(&self) -> Result<u64> {
         if !self.should_reconnect() {
             return Ok(self.state.lock().conn_id);
         }
-        let tid = rand::thread_rng().gen::<i32>();
-        let mut req = Vec::with_capacity(16);
-        req.extend_from_slice(&CONNECT_REQUEST_CONNECTION_ID.to_be_bytes());
-        req.extend_from_slice(&ACTION_CONNECT.to_be_bytes());
-        req.extend_from_slice(&tid.to_be_bytes());
-
-        let body = self.round_trip(tid, &req, 0).await?;
+        let body = self
+            .round_trip(|tid| {
+                let mut req = Vec::with_capacity(16);
+                req.extend_from_slice(&CONNECT_REQUEST_CONNECTION_ID.to_be_bytes());
+                req.extend_from_slice(&ACTION_CONNECT.to_be_bytes());
+                req.extend_from_slice(&tid.to_be_bytes());
+                req
+            })
+            .await?;
         if body.len() < 8 {
             return Err(TrackerError::UdpProtocol("short connect response".into()));
         }
@@ -157,55 +299,45 @@ impl UdpClient {
         Ok(conn_id)
     }
 
-    async fn round_trip(
-        &self,
-        expect_tid: i32,
-        packet: &[u8],
-        contiguous_timeouts: usize,
-    ) -> Result<Vec<u8>> {
+    /// Send one request and wait for its reply, re-sending the same datagram
+    /// after each [`udp_timeout`] until `overall_timeout` runs out. The
+    /// attempt count starts at 0 for every request. `build` receives the
+    /// transaction id and returns the datagram.
+    async fn round_trip(&self, build: impl FnOnce(i32) -> Vec<u8>) -> Result<Vec<u8>> {
         let addr = self.resolve().await?;
-        let deadline = Instant::now() + self.overall_timeout;
-        let mut attempt = contiguous_timeouts;
+        let deadline = tokio::time::Instant::now() + self.overall_timeout;
+        let (waiter, mut reply) = self.mux.register(addr);
+        let packet = build(waiter.tid);
+        let mut attempt = 0;
 
         loop {
-            if Instant::now() >= deadline {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
                 return Err(TrackerError::Timeout);
             }
-            self.io
-                .send_to(packet, addr)
+            self.mux
+                .io
+                .send_to(&packet, addr)
                 .await
                 .map_err(TrackerError::Io)?;
 
-            let wait = udp_timeout(attempt).min(deadline.saturating_duration_since(Instant::now()));
-            let mut buf = [0u8; 2048];
-            match timeout(wait, self.io.recv_from(&mut buf)).await {
-                Ok(Ok((n, from))) => {
-                    if from != addr {
-                        continue;
-                    }
-                    if n < 8 {
-                        return Err(TrackerError::UdpProtocol("short response".into()));
-                    }
-                    let action = i32::from_be_bytes(buf[0..4].try_into().unwrap());
-                    let tid = i32::from_be_bytes(buf[4..8].try_into().unwrap());
-                    if tid != expect_tid {
-                        continue;
-                    }
+            match timeout(udp_timeout(attempt).min(left), &mut reply).await {
+                Ok(Ok(resp)) => {
+                    let action = i32::from_be_bytes(resp[0..4].try_into().unwrap());
                     if action == ACTION_ERROR {
-                        let msg = String::from_utf8_lossy(&buf[8..n]).into_owned();
+                        let msg = String::from_utf8_lossy(&resp[8..]).into_owned();
                         return Err(TrackerError::UdpProtocol(msg));
                     }
-                    return Ok(buf[8..n].to_vec());
+                    return Ok(resp[8..].to_vec());
                 }
-                Ok(Err(e)) => return Err(TrackerError::Io(e)),
-                Err(_) => {
-                    attempt += 1;
-                    if Instant::now() >= deadline {
-                        return Err(TrackerError::Timeout);
-                    }
-                    // Retry with doubled timeout like Go.
-                    continue;
+                Ok(Err(_)) => {
+                    return Err(TrackerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "udp tracker socket closed",
+                    )))
                 }
+                // No reply yet: send the same datagram again, waiting longer.
+                Err(_) => attempt += 1,
             }
         }
     }
@@ -221,15 +353,18 @@ impl UdpClient {
             }
         }
         let conn_id = self.ensure_connected().await?;
-        let tid = rand::thread_rng().gen::<i32>();
-        let mut packet = Vec::with_capacity(16 + 82 + 64);
-        packet.extend_from_slice(&conn_id.to_be_bytes());
-        packet.extend_from_slice(&ACTION_ANNOUNCE.to_be_bytes());
-        packet.extend_from_slice(&tid.to_be_bytes());
-        packet.extend_from_slice(&marshal_announce_request(&req));
-        packet.extend_from_slice(&encode_bep41_options(&self.request_uri));
-
-        let body = self.round_trip(tid, &packet, 0).await?;
+        let body = self
+            .round_trip(|tid| {
+                let mut packet = Vec::with_capacity(16 + 82 + 64);
+                packet.extend_from_slice(&conn_id.to_be_bytes());
+                packet.extend_from_slice(&ACTION_ANNOUNCE.to_be_bytes());
+                packet.extend_from_slice(&tid.to_be_bytes());
+                packet.extend_from_slice(&marshal_announce_request(&req));
+                packet.extend_from_slice(&encode_bep41_options(&self.request_uri));
+                packet
+            })
+            .await
+            .inspect_err(|_| self.invalidate_connection())?;
         if body.len() < 12 {
             return Err(TrackerError::UdpProtocol("short announce response".into()));
         }
@@ -258,15 +393,19 @@ impl UdpClient {
 
     pub async fn scrape(&self, info_hashes: &[[u8; 20]]) -> Result<ScrapeResponse> {
         let conn_id = self.ensure_connected().await?;
-        let tid = rand::thread_rng().gen::<i32>();
-        let mut packet = Vec::with_capacity(16 + 20 * info_hashes.len());
-        packet.extend_from_slice(&conn_id.to_be_bytes());
-        packet.extend_from_slice(&ACTION_SCRAPE.to_be_bytes());
-        packet.extend_from_slice(&tid.to_be_bytes());
-        for ih in info_hashes {
-            packet.extend_from_slice(ih);
-        }
-        let body = self.round_trip(tid, &packet, 0).await?;
+        let body = self
+            .round_trip(|tid| {
+                let mut packet = Vec::with_capacity(16 + 20 * info_hashes.len());
+                packet.extend_from_slice(&conn_id.to_be_bytes());
+                packet.extend_from_slice(&ACTION_SCRAPE.to_be_bytes());
+                packet.extend_from_slice(&tid.to_be_bytes());
+                for ih in info_hashes {
+                    packet.extend_from_slice(ih);
+                }
+                packet
+            })
+            .await
+            .inspect_err(|_| self.invalidate_connection())?;
         if body.len() % 12 != 0 {
             return Err(TrackerError::UdpProtocol("bad scrape body length".into()));
         }
@@ -364,12 +503,111 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timeout_backoff_matches_go() {
-        assert_eq!(udp_timeout(0), Duration::from_secs(15));
-        assert_eq!(udp_timeout(1), Duration::from_secs(30));
-        assert_eq!(udp_timeout(2), Duration::from_secs(60));
-        assert_eq!(udp_timeout(8), Duration::from_secs(3840));
-        assert_eq!(udp_timeout(9), Duration::from_secs(3840));
+    fn timeout_backoff_retries_fast_then_caps() {
+        assert_eq!(udp_timeout(0), Duration::from_millis(1500));
+        assert_eq!(udp_timeout(1), Duration::from_secs(3));
+        assert_eq!(udp_timeout(2), Duration::from_secs(6));
+        assert_eq!(udp_timeout(3), Duration::from_secs(12));
+        assert_eq!(udp_timeout(4), Duration::from_secs(24));
+        assert_eq!(udp_timeout(9), Duration::from_secs(24));
+        // Three re-sends fit inside one announce budget.
+        let three_retries: Duration = (0..3).map(udp_timeout).sum();
+        assert!(three_retries < DEFAULT_TRACKER_ANNOUNCE_TIMEOUT);
+    }
+
+    /// Fake BEP 15 tracker on 127.0.0.1. Ignores the first `drop_first`
+    /// datagrams, then answers connect and announce (one peer: 1.2.3.4:6881).
+    /// Returns its address and a counter of datagrams received.
+    async fn spawn_udp_tracker(
+        drop_first: usize,
+    ) -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_t = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                    return;
+                };
+                if seen_t.fetch_add(1, Ordering::SeqCst) < drop_first || n < 16 {
+                    continue;
+                }
+                let action = i32::from_be_bytes(buf[8..12].try_into().unwrap());
+                let tid = &buf[12..16];
+                let mut out = Vec::new();
+                out.extend_from_slice(&action.to_be_bytes());
+                out.extend_from_slice(tid);
+                match action {
+                    ACTION_CONNECT => out.extend_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes()),
+                    ACTION_ANNOUNCE => {
+                        out.extend_from_slice(&1800i32.to_be_bytes());
+                        out.extend_from_slice(&0i32.to_be_bytes());
+                        out.extend_from_slice(&1i32.to_be_bytes());
+                        out.extend_from_slice(&[1, 2, 3, 4, 0x1a, 0xe1]);
+                    }
+                    _ => continue,
+                }
+                let _ = sock.send_to(&out, from).await;
+            }
+        });
+        (addr, seen)
+    }
+
+    #[tokio::test]
+    async fn dropped_first_packet_is_resent_after_1500ms() {
+        let (tracker, seen) = spawn_udp_tracker(1).await;
+        let client = UdpClient::new(&tracker.to_string(), "/announce", UdpClientOpts::default())
+            .await
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        let resp = client
+            .announce(AnnounceRequest::default(), AnnounceOpt::default())
+            .await
+            .expect("announce must succeed after one re-send");
+        let took = started.elapsed();
+        assert_eq!(resp.peers.len(), 1);
+        assert_eq!(resp.interval, 1800);
+        // Dropped connect + re-sent connect + announce.
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert!(
+            took >= Duration::from_millis(1400) && took < Duration::from_secs(4),
+            "one dropped datagram should cost ~1.5s, not the 15s budget; took {took:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn clients_sharing_one_socket_each_get_their_own_replies() {
+        let shared: Arc<dyn DatagramIo> = Arc::new(StandaloneDatagram::new(Arc::new(
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        )));
+        let mut clients = Vec::new();
+        for _ in 0..4 {
+            let (tracker, _) = spawn_udp_tracker(0).await;
+            let opts = UdpClientOpts {
+                datagram: Some(Arc::clone(&shared)),
+                ..Default::default()
+            };
+            clients.push(UdpClient::new(&tracker.to_string(), "/announce", opts).await.unwrap());
+        }
+        let started = tokio::time::Instant::now();
+        let results = futures::future::join_all(
+            clients
+                .iter()
+                .map(|c| c.announce(AnnounceRequest::default(), AnnounceOpt::default())),
+        )
+        .await;
+        for r in results {
+            assert_eq!(r.expect("announce").peers.len(), 1);
+        }
+        // A stolen reply would cost at least one 1.5s re-send.
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "replies were lost between clients: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

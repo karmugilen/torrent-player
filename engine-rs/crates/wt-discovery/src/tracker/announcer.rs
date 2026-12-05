@@ -25,10 +25,26 @@ pub const MAX_CONCURRENT_ANNOUNCES_PER_TRACKER: usize = 2;
 
 /// Default re-announce when the tracker returns interval 0 / missing.
 pub const DEFAULT_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
-/// Backoff after a failed announce (before retry). 15s matches the default
-/// announce timeout so dead trackers do not sit idle for a full minute while
-/// the dialer is starved for candidates.
+/// Soonest a want_peers nudge (or a want_peers success) schedules the next
+/// announce, and the middle step of [`announce_error_backoff`].
 pub const ANNOUNCE_ERROR_BACKOFF: Duration = Duration::from_secs(15);
+/// Waits after 1, 2, 3, 4 and 5+ consecutive failures. A DNS or UDP hiccup at
+/// startup or after a network switch retries in 3s; a dead tracker settles at
+/// one try a minute.
+const ANNOUNCE_ERROR_BACKOFF_STEPS: [Duration; 5] = [
+    Duration::from_secs(3),
+    Duration::from_secs(7),
+    ANNOUNCE_ERROR_BACKOFF,
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+
+/// Wait before retrying a tracker that has failed `consecutive_failures`
+/// times in a row (counted from 1; reset by a success).
+pub fn announce_error_backoff(consecutive_failures: u32) -> Duration {
+    let i = (consecutive_failures.max(1) - 1) as usize;
+    ANNOUNCE_ERROR_BACKOFF_STEPS[i.min(ANNOUNCE_ERROR_BACKOFF_STEPS.len() - 1)]
+}
 /// Slots can be due yet unable to send (tracker at its concurrency limit), so
 /// the loop rests this long; every state change still wakes it at once.
 const MIN_DISPATCH_SLEEP: Duration = Duration::from_millis(100);
@@ -75,6 +91,8 @@ struct SlotState {
     next_at: Instant,
     event: AnnounceEvent,
     last_failed: bool,
+    /// Failures since the last success; picks the error backoff step.
+    consecutive_failures: u32,
     sent_completed: bool,
     interval: Duration,
     /// Tells an announce finishing for a removed torrent from a re-added one.
@@ -88,6 +106,7 @@ impl Default for SlotState {
             next_at: Instant::now(),
             event: AnnounceEvent::Started,
             last_failed: false,
+            consecutive_failures: 0,
             sent_completed: false,
             interval: DEFAULT_ANNOUNCE_INTERVAL,
             epoch: 0,
@@ -152,13 +171,17 @@ impl AnnounceDispatcher {
         // Go `deferUpdateRegularTrackerAnnouncing` when under peer low-water:
         // WantPeers prioritizes overdue announces. Tracker `interval` is often
         // 60–1800s; PopMax drains the dial pool in <60s, so pull any idle slot
-        // that is still more than the error-backoff floor away down to that
-        // floor (same 15s as ANNOUNCE_ERROR_BACKOFF) so numwant=200 fires again.
+        // that is still more than ANNOUNCE_ERROR_BACKOFF away down to it so
+        // numwant=200 fires again. A failing tracker keeps its own error
+        // backoff when that is longer: nudges must not hammer a dead tracker.
         if want_peers {
             let now = Instant::now();
-            let floor = now + ANNOUNCE_ERROR_BACKOFF;
             for (key, slot) in g.slots.iter_mut() {
-                if key.info_hash == ih && !slot.active && slot.next_at > floor {
+                if key.info_hash != ih || slot.active {
+                    continue;
+                }
+                let floor = now + nudge_floor(slot.consecutive_failures);
+                if slot.next_at > floor {
                     slot.next_at = floor;
                 }
             }
@@ -203,6 +226,7 @@ impl AnnounceDispatcher {
             if key.info_hash == info_hash && slot.event != AnnounceEvent::Stopped {
                 slot.next_at = now;
                 slot.last_failed = false;
+                slot.consecutive_failures = 0;
             }
         }
         drop(g);
@@ -365,14 +389,14 @@ impl AnnounceDispatcher {
                     c
                 }
                 Err(e) => {
-                    self.finish_announce(&key, event, epoch, Err(e));
+                    self.finish_announce(&key, event, epoch, None, Err(e));
                     return;
                 }
             }
         };
 
         let result = client.announce(req, opt).await;
-        self.finish_announce(&key, event, epoch, result);
+        self.finish_announce(&key, event, epoch, Some(&client), result);
     }
 
     fn finish_announce(
@@ -380,6 +404,7 @@ impl AnnounceDispatcher {
         key: &TorrentAnnounceKey,
         event: AnnounceEvent,
         epoch: u64,
+        client: Option<&Arc<Client>>,
         result: std::result::Result<AnnounceResponse, TrackerError>,
     ) {
         let mut g = self.inner.lock();
@@ -406,6 +431,7 @@ impl AnnounceDispatcher {
                 if let Some(slot) = g.slots.get_mut(key) {
                     slot.active = false;
                     slot.last_failed = false;
+                    slot.consecutive_failures = 0;
                     // Go `lastAnnounceOk.Interval` uses tracker `interval` only
                     // (min interval is not applied to the schedule).
                     let interval = if resp.interval > 0 {
@@ -453,10 +479,18 @@ impl AnnounceDispatcher {
             }
             Err(err) => {
                 let msg = err.to_string();
+                // The next try builds a fresh client: a UDP tracker that timed
+                // out re-resolves its host and asks for a new connection id.
+                if let Some(client) = client {
+                    if g.clients.get(&key.url).is_some_and(|c| Arc::ptr_eq(c, client)) {
+                        g.clients.remove(&key.url);
+                    }
+                }
                 if let Some(slot) = g.slots.get_mut(key) {
                     slot.active = false;
                     slot.last_failed = true;
-                    slot.next_at = now + ANNOUNCE_ERROR_BACKOFF;
+                    slot.consecutive_failures = slot.consecutive_failures.saturating_add(1);
+                    slot.next_at = now + announce_error_backoff(slot.consecutive_failures);
                     // Keep Started so we retry as Started until first success.
                     if event != AnnounceEvent::Started && event != AnnounceEvent::Completed {
                         slot.event = AnnounceEvent::None;
@@ -479,6 +513,16 @@ impl AnnounceDispatcher {
                 return;
             }
         }
+    }
+}
+
+/// Soonest a want_peers nudge may move a slot: [`ANNOUNCE_ERROR_BACKOFF`],
+/// or the slot's own error backoff if it is failing and that is longer.
+fn nudge_floor(consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        ANNOUNCE_ERROR_BACKOFF
+    } else {
+        announce_error_backoff(consecutive_failures).max(ANNOUNCE_ERROR_BACKOFF)
     }
 }
 
@@ -648,6 +692,81 @@ mod tests {
         dispatcher.add_trackers(ih, [url]);
         let event = dispatcher.inner.lock().slots.values().next().map(|s| s.event);
         assert_eq!(event, Some(AnnounceEvent::Started));
+        dispatcher.close();
+    }
+
+    #[test]
+    fn error_backoff_starts_fast_and_caps_at_a_minute() {
+        let secs: Vec<u64> = (1..=7).map(|n| announce_error_backoff(n).as_secs()).collect();
+        assert_eq!(secs, [3, 7, 15, 30, 60, 60, 60]);
+        assert_eq!(announce_error_backoff(0), Duration::from_secs(3));
+        assert_eq!(announce_error_backoff(u32::MAX), Duration::from_secs(60));
+        // Nudges keep the 15s floor, but never pull a dead tracker below its backoff.
+        assert_eq!(nudge_floor(0), ANNOUNCE_ERROR_BACKOFF);
+        assert_eq!(nudge_floor(1), ANNOUNCE_ERROR_BACKOFF);
+        assert_eq!(nudge_floor(5), Duration::from_secs(60));
+    }
+
+    /// HTTP tracker that refuses (500) the first `fail_first` announces.
+    async fn spawn_flaky_http_tracker(fail_first: usize, announces: Arc<AtomicUsize>) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let n = announces.fetch_add(1, Ordering::SeqCst);
+                let reply: Vec<u8> = if n < fail_first {
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                } else {
+                    let body = b"d8:intervali1800e5:peers6:\x01\x02\x03\x04\x1a\xe1e";
+                    let mut r = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    r.extend_from_slice(body);
+                    r
+                };
+                let _ = sock.write_all(&reply).await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn transient_failure_retries_in_3s_and_success_resets_backoff() {
+        let announces = Arc::new(AtomicUsize::new(0));
+        let addr = spawn_flaky_http_tracker(1, Arc::clone(&announces)).await;
+        let (peers_tx, mut peers_rx) = mpsc::unbounded_channel();
+        let dispatcher = AnnounceDispatcher::new(AnnounceDispatcherConfig {
+            peers_tx: Some(peers_tx),
+            ..Default::default()
+        });
+        let ih = InfoHash([0x44; 20]);
+        dispatcher.update_torrent(snap(ih, false));
+        let started = tokio::time::Instant::now();
+        dispatcher.add_trackers(ih, [format!("http://{addr}/announce")]);
+
+        let got = tokio::time::timeout(Duration::from_secs(8), peers_rx.recv())
+            .await
+            .expect("retry after one failure must come within the 3s step, not 15s")
+            .expect("peers");
+        let took = started.elapsed();
+        assert_eq!(got.0, ih);
+        assert_eq!(announces.load(Ordering::SeqCst), 2);
+        assert!(
+            took >= Duration::from_millis(2500) && took < Duration::from_secs(6),
+            "retry should come after ~3s; took {took:?}"
+        );
+        // Let finish_announce run its bookkeeping before inspecting the slot.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let slot = *dispatcher.inner.lock().slots.values().next().unwrap();
+        assert_eq!(slot.consecutive_failures, 0);
+        assert!(!slot.last_failed);
         dispatcher.close();
     }
 
