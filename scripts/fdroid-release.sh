@@ -108,6 +108,11 @@ if [ -n "${UNSIGNED_APK:-}" ]; then
     [ -f "$UNSIGNED" ] || { echo "No $UNSIGNED" >&2; exit 1; }
     echo "Using unsigned APK $UNSIGNED (built elsewhere)"
 else
+    # On CI runners the host user is not the image's vagrant user (uid 1000),
+    # so the mounted cache must be writable by it. CACHE_WORLD_WRITABLE=1 opens
+    # the cache (CI only; the chown after the build hands it back).
+    [ -z "${CACHE_WORLD_WRITABLE:-}" ] || chmod -R a+rwX "$CACHE"
+
     # The cached build dir keeps srclib clones, but fdroid reuses an app clone it
     # finds there without fetching, so a new commit is missing ("unable to read
     # tree"). Clone the app fresh every run; it is small.

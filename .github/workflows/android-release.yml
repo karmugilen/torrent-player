@@ -43,6 +43,7 @@ jobs:
       - name: Build like F-Droid (unsigned)
         env:
           SKIP_SIGN: "1"
+          CACHE_WORLD_WRITABLE: "1"
           DOCKER: docker
           CACHE: ${{ runner.temp }}/webtor-release
           # Only used to locate apksigner; never used for signing here.
