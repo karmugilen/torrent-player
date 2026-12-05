@@ -12,7 +12,9 @@ pub mod next_preload;
 pub mod peer_exploration;
 pub mod piece_span;
 pub mod playback_grid;
+pub mod playback_open_plan;
 pub mod playback_resume;
+pub mod playback_window_plan;
 pub mod seek_latency;
 pub mod seek_log;
 pub mod transfer_rates;
@@ -42,7 +44,15 @@ pub use playback_grid::{
     playback_detail, playback_focus_window, playback_tiers, range_start, split_urgent,
     PlaybackDetail, PlaybackPieceRange,
 };
+pub use playback_open_plan::{
+    PlaybackOpenDecision, PlaybackOpenDeny, PlaybackOpenInput, PlaybackOpenPlan,
+    DIRECT_PLAY_MAX_READERS, DIRECT_PLAY_OPEN_FORWARD_BYTES, PLAYBACK_WINDOW_BYTES,
+};
 pub use playback_resume::{ResumeHold, ResumePrepareArgs, ResumeRange};
+pub use playback_window_plan::{
+    PlaybackWindowDecision, PlaybackWindowInput, PlaybackWindowPlan, URGENT_SECONDS,
+    WINDOW_SECONDS,
+};
 pub use seek_latency::{
     choke_timeout, claude_seek_read_attempts, drop_chokers, urgent_steal_after, ChokedPeer,
     ClaudeSeekTuning, SeekLatencyStats, SeekStats,

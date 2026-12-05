@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use wt_policy::{
-    raise_span, span_from_file, AdaptiveBuffer, FileLayout, IdleDirectPlay, NextPreload, PieceSpan,
-    PlaybackWindow, ResumeRange, SeekLatencyStats, ADAPTIVE_BUFFER_MIN_BYTES, DIRECT_STARTUP_HEAD,
-    DIRECT_STARTUP_TAIL, PLAYBACK_BOOST_HEAD_BYTES, PLAYBACK_BOOST_READAHEAD_BYTES,
-    PLAYBACK_BOOST_TAIL_BYTES, VIDEO_STARTUP_HEAD_BYTES, VIDEO_STARTUP_TAIL_BYTES,
+    raise_span, AdaptiveBuffer, FileLayout, IdleDirectPlay, NextPreload, PieceSpan,
+    PlaybackOpenDeny, PlaybackOpenInput, PlaybackOpenPlan, PlaybackWindow, PlaybackWindowInput,
+    PlaybackWindowPlan, ResumeRange, SeekLatencyStats, ADAPTIVE_BUFFER_MIN_BYTES,
+    VIDEO_STARTUP_HEAD_BYTES, VIDEO_STARTUP_TAIL_BYTES, WINDOW_SECONDS,
 };
 use wt_types::PiecePriority;
 
@@ -18,15 +18,9 @@ use crate::stream_http::{self, StreamReader, StreamSource};
 
 // Re-export policy constants under the historical names used by server/tests.
 pub use wt_policy::{
-    PLAYBACK_READAHEAD_BYTES, PLAYBACK_SCRUB_DEBOUNCE, PLAYBACK_SCRUB_JUMP_BYTES,
-    PLAYBACK_URGENT_BYTES,
+    DIRECT_PLAY_MAX_READERS, PLAYBACK_READAHEAD_BYTES, PLAYBACK_SCRUB_DEBOUNCE,
+    PLAYBACK_SCRUB_JUMP_BYTES, PLAYBACK_URGENT_BYTES, PLAYBACK_WINDOW_BYTES,
 };
-
-/// Settled forward span = urgent tip + readahead (Go `playbackWindowBytes`).
-pub const PLAYBACK_WINDOW_BYTES: i64 = PLAYBACK_URGENT_BYTES + PLAYBACK_READAHEAD_BYTES;
-
-/// Direct Play caps simultaneous readers (Go: 4).
-pub const DIRECT_PLAY_MAX_READERS: usize = 4;
 
 /// Callback for `set_readahead_fn` (file pos, contiguous start → bytes).
 pub type ReadaheadCallback = Arc<dyn Fn(i64, i64) -> i64 + Send + Sync>;
@@ -215,9 +209,6 @@ struct SeekPlan {
 
 type SeekPieces = Arc<std::sync::OnceLock<SeekPlan>>;
 
-/// Video the settled window holds, so it means the same at any bitrate.
-const WINDOW_SECONDS: f64 = 30.0;
-const URGENT_SECONDS: f64 = 2.0;
 /// Played video kept in RAM for jumping back.
 const BEHIND_SECONDS: f64 = 20.0;
 /// Bytes after a seek that stand for "playing again": about what a player
@@ -867,65 +858,34 @@ impl PlaybackSession {
         let snap = host
             .torrent_for_playback(id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "torrent not found"))?;
-        if !snap.configured {
-            return Err(io::Error::other("file is not configured for playback"));
-        }
-        if file_index >= snap.files.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid file index",
-            ));
-        }
-        let file = &snap.files[file_index];
-        if !host.playback_allowed(id, file_index) && !file.verified {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "payload transfers are paused"));
-        }
-        let selected = snap.selected.contains(&file_index);
-        if !selected && (snap.direct_play || !file.verified) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "file is not configured for playback",
-            ));
-        }
-        if snap.direct_play && snap.open_reader_count >= DIRECT_PLAY_MAX_READERS {
-            return Err(io::Error::other("too many simultaneous playback readers"));
-        }
-
-        let resumed_at = coordinator.preview_position(file_index);
+        let file = snap.files.get(file_index);
         let boost = coordinator.play_boost(file_index);
-        let (adaptive_on, burst_on) = coordinator.adaptive_for(file_index);
-        let mut forward = PLAYBACK_WINDOW_BYTES;
-        let (mut head_bytes, mut tail_bytes) = (VIDEO_STARTUP_HEAD_BYTES, VIDEO_STARTUP_TAIL_BYTES);
-        if boost {
-            forward = PLAYBACK_URGENT_BYTES + PLAYBACK_BOOST_READAHEAD_BYTES;
-            head_bytes = PLAYBACK_BOOST_HEAD_BYTES;
-            tail_bytes = PLAYBACK_BOOST_TAIL_BYTES;
-        }
-        // Stream-mode / completion refresh uses the Direct Play durable windows.
-        if snap.direct_play && !boost {
-            // Keep default forward; durable startup spans use DIRECT_* below when
-            // storage marks refresh — host can set boost flags later.
-            forward = 4 << 20;
-            head_bytes = DIRECT_STARTUP_HEAD;
-            tail_bytes = DIRECT_STARTUP_TAIL;
-        }
+        let decision = PlaybackOpenPlan::evaluate(PlaybackOpenInput {
+            enforce_gates: true,
+            configured: snap.configured,
+            file_index,
+            file_count: snap.files.len(),
+            file_verified: file.map(|f| f.verified).unwrap_or(false),
+            file_selected: snap.selected.contains(&file_index),
+            file_length: file.map(|f| f.length).unwrap_or(0),
+            piece_length: snap.piece_length,
+            torrent_offset: file.map(|f| f.torrent_offset).unwrap_or(0),
+            begin_piece: file.map(|f| f.begin_piece).unwrap_or(0),
+            end_piece: file.map(|f| f.end_piece).unwrap_or(0),
+            playback_allowed: host.playback_allowed(id, file_index),
+            direct_play: snap.direct_play,
+            open_reader_count: snap.open_reader_count,
+            boost,
+            start,
+            preview_position: coordinator.preview_position(file_index),
+        })
+        .map_err(Self::open_deny_error)?;
+        let file = file.expect("gates accepted file_index");
 
+        let (adaptive_on, burst_on) = coordinator.adaptive_for(file_index);
         let mut backend = host.open_file_reader(id, file_index)?;
         backend.set_readahead(PLAYBACK_URGENT_BYTES);
         backend.set_readahead_fn(None);
-
-        let layout = file.layout();
-        let head_span = span_from_file(&layout, snap.piece_length, 0, head_bytes.min(file.length));
-        let tail_span = if file.length > tail_bytes {
-            span_from_file(
-                &layout,
-                snap.piece_length,
-                file.length - tail_bytes,
-                file.length,
-            )
-        } else {
-            PieceSpan::default()
-        };
 
         host.set_playback_interest(id, file.begin_piece, file.end_piece);
 
@@ -937,6 +897,7 @@ impl PlaybackSession {
         }
 
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
+        let forward = decision.forward_bytes;
         let mut sess = Self {
             session_id,
             torrent_id: id.to_string(),
@@ -950,17 +911,17 @@ impl PlaybackSession {
             boost,
             direct_play: snap.direct_play,
             open_phase: true,
-            scrubbing: false,
-            head_boost_active: !head_span.empty(),
-            tail_boost_active: !tail_span.empty(),
+            scrubbing: decision.scrubbing,
+            head_boost_active: !decision.head_span.empty(),
+            tail_boost_active: !decision.tail_span.empty(),
             have_offset: false,
             last_offset: 0,
             last_scrub: None,
             forward_bytes: forward,
-            startup_head_bytes: head_bytes,
-            startup_tail_bytes: tail_bytes,
-            head_span,
-            tail_span,
+            startup_head_bytes: decision.startup_head_bytes,
+            startup_tail_bytes: decision.startup_tail_bytes,
+            head_span: decision.head_span,
+            tail_span: decision.tail_span,
             window: PlaybackWindow::default(),
             adaptive: if adaptive_on || burst_on {
                 let mut a = AdaptiveBuffer::new(burst_on);
@@ -994,24 +955,26 @@ impl PlaybackSession {
             last_applied: None,
         };
 
-        let resume_offset = if start >= 0 && start < sess.length {
-            start
-        } else {
-            0
-        };
-        // A seek arrives as a new request, so this open is where it is detected:
-        // there is no earlier offset for update_window to compare with.
-        if !(0..PLAYBACK_SCRUB_JUMP_BYTES).contains(&(resume_offset - resumed_at))
-            && resume_offset >= head_bytes
-            && resume_offset < sess.length.saturating_sub(tail_bytes)
-        {
+        if decision.mark_seek_started {
             let now = Instant::now();
             sess.seek_started = Some(now);
-            sess.scrubbing = true;
             sess.last_scrub = Some(now);
         }
-        sess.update_window(resume_offset);
+        sess.update_window(decision.resume_offset);
         Ok(sess)
+    }
+
+    fn open_deny_error(deny: PlaybackOpenDeny) -> io::Error {
+        let kind = match deny {
+            PlaybackOpenDeny::InvalidFileIndex => io::ErrorKind::InvalidInput,
+            PlaybackOpenDeny::PayloadPaused | PlaybackOpenDeny::NotSelectedForPlayback => {
+                io::ErrorKind::PermissionDenied
+            }
+            PlaybackOpenDeny::NotConfigured | PlaybackOpenDeny::TooManyReaders => {
+                io::ErrorKind::Other
+            }
+        };
+        io::Error::new(kind, deny.message())
     }
 
     /// Build a session over an injected backend (unit tests).
@@ -1024,23 +987,34 @@ impl PlaybackSession {
         start: i64,
         boost: bool,
     ) -> Self {
-        let layout = file.layout();
-        let head_bytes = if boost {
-            PLAYBACK_BOOST_HEAD_BYTES
+        // Freeze: test path skips gates; preview == resume so open-scrub stays off
+        // (legacy open_with_backend never marked scrubbing at open).
+        let resume_guess = if start >= 0 && start < file.length {
+            start
         } else {
-            VIDEO_STARTUP_HEAD_BYTES
+            0
         };
-        let tail_bytes = if boost {
-            PLAYBACK_BOOST_TAIL_BYTES
-        } else {
-            VIDEO_STARTUP_TAIL_BYTES
-        };
-        let head_span = span_from_file(&layout, piece_length, 0, head_bytes.min(file.length));
-        let tail_span = if file.length > tail_bytes {
-            span_from_file(&layout, piece_length, file.length - tail_bytes, file.length)
-        } else {
-            PieceSpan::default()
-        };
+        let decision = PlaybackOpenPlan::evaluate(PlaybackOpenInput {
+            enforce_gates: false,
+            configured: true,
+            file_index: file.index,
+            file_count: file.index + 1,
+            file_verified: file.verified,
+            file_selected: true,
+            file_length: file.length,
+            piece_length,
+            torrent_offset: file.torrent_offset,
+            begin_piece: file.begin_piece,
+            end_piece: file.end_piece,
+            playback_allowed: true,
+            direct_play: false,
+            open_reader_count: 0,
+            boost,
+            start,
+            preview_position: resume_guess,
+        })
+        .expect("open_with_backend skips gates");
+
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
         let mut sess = Self {
             session_id,
@@ -1055,21 +1029,17 @@ impl PlaybackSession {
             boost,
             direct_play: false,
             open_phase: true,
-            scrubbing: false,
-            head_boost_active: !head_span.empty(),
-            tail_boost_active: !tail_span.empty(),
+            scrubbing: decision.scrubbing,
+            head_boost_active: !decision.head_span.empty(),
+            tail_boost_active: !decision.tail_span.empty(),
             have_offset: false,
             last_offset: 0,
             last_scrub: None,
-            forward_bytes: if boost {
-                PLAYBACK_URGENT_BYTES + PLAYBACK_BOOST_READAHEAD_BYTES
-            } else {
-                PLAYBACK_WINDOW_BYTES
-            },
-            startup_head_bytes: head_bytes,
-            startup_tail_bytes: tail_bytes,
-            head_span,
-            tail_span,
+            forward_bytes: decision.forward_bytes,
+            startup_head_bytes: decision.startup_head_bytes,
+            startup_tail_bytes: decision.startup_tail_bytes,
+            head_span: decision.head_span,
+            tail_span: decision.tail_span,
             window: PlaybackWindow::default(),
             adaptive: None,
             resume: ResumeRange::default(),
@@ -1096,12 +1066,12 @@ impl PlaybackSession {
             _fast_core: wt_wire::fast_core::PlaybackHold::new(),
             last_applied: None,
         };
-        let off = if start >= 0 && start < sess.length {
-            start
-        } else {
-            0
-        };
-        sess.update_window(off);
+        if decision.mark_seek_started {
+            let now = Instant::now();
+            sess.seek_started = Some(now);
+            sess.last_scrub = Some(now);
+        }
+        sess.update_window(decision.resume_offset);
         sess
     }
 
@@ -1216,85 +1186,99 @@ impl PlaybackSession {
         }
     }
 
-    pub fn update_window(&mut self, mut offset: i64) {
-        if self.length <= 0 || self.piece_length <= 0 {
+    fn window_plan_input(
+        &self,
+        offset: i64,
+        now: Instant,
+        bytes_per_sec: Option<f64>,
+        on_keyframe: bool,
+        size_window: bool,
+        adaptive_forward: Option<i64>,
+        budget_after_keyframes: Option<i64>,
+        readers: i64,
+    ) -> PlaybackWindowInput {
+        PlaybackWindowInput {
+            offset,
+            length: self.length,
+            piece_length: self.piece_length,
+            torrent_offset: self.torrent_offset,
+            begin_piece: self.begin_piece,
+            end_piece: self.end_piece,
+            now,
+            open_phase: self.open_phase,
+            scrubbing: self.scrubbing,
+            focus_pending: self.focus_pending,
+            have_offset: self.have_offset,
+            last_offset: self.last_offset,
+            last_scrub: self.last_scrub,
+            head_read: self.head_read,
+            tail_read: self.tail_read,
+            preload_asked: self.preload_asked,
+            startup_head_bytes: self.startup_head_bytes,
+            startup_tail_bytes: self.startup_tail_bytes,
+            boost: self.boost,
+            direct_play: self.direct_play,
+            head_boost_active: self.head_boost_active,
+            tail_boost_active: self.tail_boost_active,
+            forward_bytes: self.forward_bytes,
+            adaptive_enabled: self.adaptive.is_some(),
+            adaptive_forward,
+            bytes_per_sec,
+            on_keyframe,
+            ghost_pro: self.host.as_ref().is_some_and(|h| h.ghost_pro()),
+            budget_after_keyframes,
+            readers,
+            size_window,
+        }
+    }
+
+    pub fn update_window(&mut self, offset: i64) {
+        let now = Instant::now();
+        let was_positioned = self.have_offset;
+        let bytes_per_sec = self
+            .seek_pieces
+            .as_ref()
+            .and_then(|p| p.get())
+            .and_then(|plan| plan.bytes_per_sec);
+
+        let on_keyframe = self.focus_pending
+            && self.have_offset
+            && (offset - self.last_offset) > 0
+            && self
+                .seek_pieces
+                .as_ref()
+                .and_then(|p| p.get())
+                .is_some_and(|plan| plan.offsets.binary_search(&offset.max(0)).is_ok());
+
+        // Phase / scrub / seek / preload always (including when parked).
+        let phase = PlaybackWindowPlan::evaluate(self.window_plan_input(
+            offset,
+            now,
+            bytes_per_sec,
+            on_keyframe,
+            false,
+            None,
+            None,
+            1,
+        ));
+        if phase.skip {
             return;
         }
-        if offset < 0 {
-            offset = 0;
+        self.open_phase = phase.open_phase;
+        self.scrubbing = phase.scrubbing;
+        self.focus_pending = phase.focus_pending;
+        self.have_offset = phase.have_offset;
+        self.last_offset = phase.last_offset;
+        self.last_scrub = phase.last_scrub;
+        self.head_read = phase.head_read;
+        self.tail_read = phase.tail_read;
+        self.preload_asked = phase.preload_asked;
+        if phase.mark_seek_started {
+            self.seek_started = Some(now);
         }
-        if offset >= self.length {
-            offset = self.length - 1;
-        }
-        let mut refocus = self.focus_pending && (!self.have_offset || offset != self.last_offset);
-
-        let now = Instant::now();
-        let head_limit = self.startup_head_bytes.min(self.length);
-        let has_tail = self.length > self.startup_tail_bytes;
-        let tail_limit = if has_tail {
-            self.length - self.startup_tail_bytes
-        } else {
-            0
-        };
-        let in_head = offset < head_limit;
-        let in_tail = has_tail && offset >= tail_limit;
-        let in_body = !in_head && !in_tail;
-
-        if self.open_phase {
-            if in_body
-                || (self.adaptive.is_some()
-                    && self.have_offset
-                    && offset >= 256 << 10
-                    && offset > self.last_offset
-                    && offset - self.last_offset < PLAYBACK_SCRUB_JUMP_BYTES)
-            {
-                self.open_phase = false;
-            } else if in_head {
-                if self.head_read && self.tail_read {
-                    self.open_phase = false;
-                } else {
-                    self.head_read = true;
-                }
-            } else if in_tail {
-                self.tail_read = true;
-            }
-        }
-
-        if self.scrubbing {
-            if let Some(t) = self.last_scrub {
-                if now.duration_since(t) >= PLAYBACK_SCRUB_DEBOUNCE {
-                    self.scrubbing = false;
-                }
-            }
-        }
-
-        let was_positioned = self.have_offset;
-        if self.have_offset {
-            let delta = offset - self.last_offset;
-            // A read that starts on a keyframe, not where the last one ended,
-            // is a seek however short the jump.
-            let on_keyframe = self.focus_pending
-                && delta > 0
-                && self.seek_pieces.as_ref().and_then(|p| p.get())
-                    .is_some_and(|plan| plan.offsets.binary_search(&offset).is_ok());
-            if !self.open_phase && (!(0..PLAYBACK_SCRUB_JUMP_BYTES).contains(&delta) || on_keyframe) {
-                self.focus_pending = true;
-                self.seek_started = Some(now);
-                self.scrubbing = true;
-                self.last_scrub = Some(now);
-                refocus = true;
-            } else if self.scrubbing {
-                self.last_scrub = Some(now);
-            }
-        }
-        self.last_offset = offset;
-        self.have_offset = true;
-        // Go maybeStartNextPreloadLocked: opening probes and scrubs never
-        // count as reaching the end.
-        if !self.preload_asked && !self.open_phase && !self.scrubbing && self.length > 0
-            && offset as f64 >= self.length as f64 * wt_policy::NEXT_PRELOAD_AT
-        {
-            self.preload_asked = true;
+        let offset = phase.offset;
+        let refocus = phase.refocus;
+        if phase.ask_preload {
             if let Some(host) = &self.host {
                 host.playback_near_end(&self.torrent_id, self.file_index);
             }
@@ -1306,7 +1290,7 @@ impl PlaybackSession {
         let _ = (was_positioned, became);
 
         if !self.coordinator.may_fetch(self.session_id, self.file_index) {
-            // Parked: clear our demand.
+            // Parked: clear our demand. Adaptive observe and seek-index stay off.
             let demand = self.coordinator.remove(self.session_id);
             if let Some(host) = &self.host {
                 host.set_request_focus(&self.torrent_id, self.torrent_offset + offset);
@@ -1315,7 +1299,7 @@ impl PlaybackSession {
             return;
         }
 
-        let bytes_per_sec = self.seek_pieces.as_ref().and_then(|p| p.get()).and_then(|plan| plan.bytes_per_sec);
+        // Adaptive observe stays outside the plan (grill Q7), after park check.
         let settled = match bytes_per_sec {
             // Seconds only ever widen the window: narrowing it for low-bitrate
             // video left less ready when a seek landed.
@@ -1324,131 +1308,73 @@ impl PlaybackSession {
             }
             _ => self.forward_bytes,
         };
-        let mut forward = if let Some(ref mut adaptive) = self.adaptive {
-            adaptive
-                .observe(self.demand_rate, settled)
-                .max(PLAYBACK_URGENT_BYTES)
-        } else {
-            settled
-        };
-        let ghost = self.host.as_ref().is_some_and(|h| h.ghost_pro());
-        let mut urgent_bytes = bytes_per_sec
-            .map_or(PLAYBACK_URGENT_BYTES, |rate| ((rate * URGENT_SECONDS) as i64).clamp(PLAYBACK_URGENT_BYTES, 16 << 20));
-        let mut lookahead_bytes = 0;
-        if ghost {
-            forward = forward.max(64 << 20).max(6 * self.piece_length);
-            if self.boost {
-                forward = forward.max(96 << 20);
-            }
-            lookahead_bytes = (32 << 20).max(4 * self.piece_length);
-            if !self.open_phase && !self.focus_pending {
-                urgent_bytes = urgent_bytes.max(16 << 20).max(2 * self.piece_length);
-            }
-        }
-        forward = forward.max(urgent_bytes);
+        let adaptive_forward = self
+            .adaptive
+            .as_mut()
+            .map(|adaptive| adaptive.observe(self.demand_rate, settled));
+
         let budget = self
             .host
             .as_ref()
             .and_then(|h| h.playback_cache_budget(&self.torrent_id));
         self.start_seek_index(budget);
         let plan = self.seek_pieces.clone();
-        let keyframes: &[u32] = plan.as_ref().and_then(|p| p.get()).map_or(&[], |plan| &plan.pieces);
+        let keyframes: &[u32] = plan
+            .as_ref()
+            .and_then(|p| p.get())
+            .map_or(&[], |plan| &plan.pieces);
         // Keyframe pieces stay in the RAM cache; the window gets the rest.
         let cache_budget = budget;
-        let budget = budget.map(|b| b - keyframes.len() as i64 * self.piece_length);
+        let budget_after_keyframes =
+            budget.map(|b| b - keyframes.len() as i64 * self.piece_length);
         let readers = {
             let inner = self.coordinator.inner.lock();
             (inner.owners.len() + usize::from(!inner.owners.contains_key(&self.session_id))).max(1)
                 as i64
         };
-        let layout = FileLayout {
-            torrent_offset: self.torrent_offset,
-            length: self.length,
-            begin_piece: self.begin_piece,
-            end_piece: self.end_piece,
-        };
-        let mut urgent = span_from_file(
-            &layout,
-            self.piece_length,
+
+        // Size pass only: phase already applied; do not re-fire seek on keyframe.
+        let decision = PlaybackWindowPlan::evaluate(self.window_plan_input(
             offset,
-            (offset + urgent_bytes).min(self.length),
-        );
-        let mut readahead = span_from_file(
-            &layout,
-            self.piece_length,
-            (offset + urgent_bytes).min(self.length),
-            (offset + forward).min(self.length),
-        );
-        let mut lookahead = span_from_file(
-            &layout,
-            self.piece_length,
-            (offset + forward).min(self.length),
-            (offset + forward + lookahead_bytes).min(self.length),
-        );
-        let mut reader_ra = forward;
-        if let Some(budget) = budget.filter(|&n| n >= self.piece_length) {
-            let reserve = (budget / 20).max(self.piece_length);
-            let reserve = if reserve >= budget { 0 } else { reserve };
-            let allowance = ((budget - reserve) / readers / self.piece_length).max(1) as u32;
-            let allowance = allowance.min((budget / self.piece_length / readers).max(1) as u32);
-            let (ahead, forward_pieces, urgent_pieces) = if ghost && allowance >= 3 {
-                let ahead = (allowance / 4).max(1);
-                let forward = allowance - ahead;
-                (allowance, forward, (forward / 4).max(1).min(forward - 1))
-            } else {
-                let forward = ((forward.max(self.piece_length) + self.piece_length - 1)
-                    / self.piece_length) as u32;
-                let forward = forward.min(allowance).max(1);
-                let tip = ((urgent_bytes + self.piece_length - 1) / self.piece_length) as u32;
-                (forward, forward, tip.min(forward).max(1))
-            };
-            let play = ((self.torrent_offset + offset) / self.piece_length) as u32;
-            let end = (play + ahead).min(self.end_piece);
-            urgent = PieceSpan {
-                begin: play,
-                end: (play + urgent_pieces).min(end),
-            };
-            readahead = PieceSpan {
-                begin: urgent.end,
-                end: (play + forward_pieces).min(end),
-            };
-            lookahead = PieceSpan {
-                begin: readahead.end,
-                end,
-            };
-            reader_ra = forward_pieces as i64 * self.piece_length;
+            now,
+            bytes_per_sec,
+            false,
+            true,
+            adaptive_forward,
+            budget_after_keyframes,
+            readers,
+        ));
+        if decision.skip {
+            return;
         }
-        if self.open_phase {
-            urgent = span_from_file(
-                &layout,
-                self.piece_length,
-                offset,
-                (offset + PLAYBACK_URGENT_BYTES).min(self.length),
-            );
-            readahead = PieceSpan::default();
-            lookahead = PieceSpan::default();
-            reader_ra = PLAYBACK_URGENT_BYTES;
-        }
-        let window = PlaybackWindow {
-            urgent,
-            readahead,
-            lookahead,
-            open_phase: self.open_phase,
-            head_boost: self.head_boost_active && self.open_phase,
-            tail_boost: self.tail_boost_active && self.open_phase,
-        };
+        let window = decision.window;
+        let reader_ra = decision.reader_ra;
+        let urgent_bytes = decision.urgent_bytes;
+
+        let urgent = window.urgent;
+        let readahead = window.readahead;
+        let lookahead = window.lookahead;
         let mut demand = HashMap::new();
         raise_span(&mut demand, urgent, PiecePriority::Next);
         raise_span(&mut demand, readahead, PiecePriority::Next);
         raise_span(&mut demand, lookahead, PiecePriority::Next);
-        let tip_bytes = if self.open_phase { PLAYBACK_URGENT_BYTES } else { urgent_bytes.min(4 << 20) };
+        let tip_bytes = if window.open_phase {
+            PLAYBACK_URGENT_BYTES
+        } else {
+            urgent_bytes.min(4 << 20)
+        };
         let tip_pieces = ((tip_bytes + self.piece_length - 1) / self.piece_length) as u32;
         raise_span(
             &mut demand,
             PieceSpan {
                 begin: urgent.begin,
-                end: urgent.end.min(urgent.begin + tip_pieces +
-                    wt_policy::constants::URGENT_NOW_EXTRA_PIECES.load(Ordering::Relaxed).max(0) as u32),
+                end: urgent.end.min(
+                    urgent.begin
+                        + tip_pieces
+                        + wt_policy::constants::URGENT_NOW_EXTRA_PIECES
+                            .load(Ordering::Relaxed)
+                            .max(0) as u32,
+                ),
             },
             PiecePriority::Now,
         );
@@ -1486,7 +1412,11 @@ impl PlaybackSession {
         if !unchanged {
             let mut pending = 0;
             for &piece in keyframes {
-                if !self.host.as_ref().is_some_and(|h| h.piece_complete(&self.torrent_id, piece)) {
+                if !self
+                    .host
+                    .as_ref()
+                    .is_some_and(|h| h.piece_complete(&self.torrent_id, piece))
+                {
                     pending += 1;
                     if pending > KEYFRAME_BATCH {
                         break;
@@ -1499,7 +1429,9 @@ impl PlaybackSession {
             if let Some(host) = &self.host {
                 // Just-played pieces are protected from eviction, not fetched.
                 let mut protected = effective.clone();
-                let behind = bytes_per_sec.map_or(8 << 20, |rate| ((rate * BEHIND_SECONDS) as i64).clamp(4 << 20, 32 << 20));
+                let behind = bytes_per_sec.map_or(8 << 20, |rate| {
+                    ((rate * BEHIND_SECONDS) as i64).clamp(4 << 20, 32 << 20)
+                });
                 let behind = cache_budget.map_or(behind, |b| behind.min(b / 8));
                 let play = ((self.torrent_offset + offset) / self.piece_length) as u32;
                 let count = (behind / self.piece_length) as u32;
@@ -1642,6 +1574,7 @@ pub use crate::stream_http::StreamServer;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wt_policy::PLAYBACK_BOOST_HEAD_BYTES;
 
     fn sample_file(len: i64, piece_len: i64) -> PlaybackFileInfo {
         let pieces = ((len + piece_len - 1) / piece_len) as u32;
