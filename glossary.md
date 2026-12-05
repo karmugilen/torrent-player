@@ -127,14 +127,6 @@
 - `freshinstall` (commit `1e6afa2`): user asked for an uninstall with no data kept, so `webtor.app` was uninstalled and this build installed; library wiped, `webtor.app.gotest` untouched. Not run yet. Removed code that only served old installs: old library rows (`storageMode` STREAM, `watchOnly`, progress-based `verifiedBytes`), old tracker timestamps, the stub `PlaybackReader::new`, and the `arrival`/`learnedArrival` settings fields in engine and Kotlin. Library files saved by older builds will not load correctly now. `settings.xml` can still return from Android backup. `go_json_golden.jsonl` and `types_json.rs` were edited; the test was compiled, not run.
 - User asked for under 10,000 lines with no function lost. Not done: engine `src` is 37,822 lines of code (35,606 without `wt-parity`), plus 2,890 comment, 3,781 blank and 5,320 inline test lines. Dropping lines by formatting or moving protocol code to `librqbit` would not meet "no function lost" (no WebTorrent, no tuned seek). User then dropped the target: no limit on lines, the app must work well. No more cuts for size.
 
-## Progressive architecture (deep modules)
-- **EngineSettingsPlan**: pure Android Settings → engine POST planner (`uploadRateBytesSec = 0` while seeding).
-- **SeedPolicy**: pure torrent-level seed allow/deny (`SeedPolicy::evaluate`); peer choke stays in `wt-core`.
-- **LibraryCatalog**: Android entry list, poll merge, transfer reconcile, restore preflight; `LibrarySession` is the thin coordinator.
-- **SettingsCatalog**: Android user settings load/clamp/persist + retired-key scrub; Session posts `EngineSettingsPlan` after engine-affecting applies (semantics freeze).
-- **PlaybackWindowPlan**: pure playhead window planner in `wt-policy` (`PlaybackWindowPlan::evaluate`). Owns open-phase / scrub / seek / preload transitions and urgent/readahead/lookahead spans. `PlaybackSession::update_window` observes adaptive demand, parks via the coordinator, raises piece demand, and talks to `PlaybackHost`.
-- **PlaybackOpenPlan**: pure open planner in `wt-policy` (`PlaybackOpenPlan::evaluate`). Owns allow/deny gates, initial forward/head/tail sizing, startup spans, and open-time scrub detection. `PlaybackSession::open` / `open_with_backend` are adapters (host I/O, focus, session construction).
-
 ## Mistakes
 ### Engine (fixed)
 - Every incoming connection used RC4 encryption, the main seeding bottleneck.

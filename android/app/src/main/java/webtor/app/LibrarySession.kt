@@ -42,58 +42,11 @@ class LibrarySession(
     private val engineHost: EngineHost,
 ) {
     private val storage = DownloadStorage(app)
-    private val catalog = LibraryCatalog(storage, Dispatchers.IO)
-    private val settingsCatalog = SettingsCatalog(
-        app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE),
-    )
-    /** Operational + legacy keys share the settings prefs file owned by [settingsCatalog]. */
-    private val settings get() = settingsCatalog.preferences
-    private val restoreSink = object : LibraryCatalog.RestoreSink {
-        override fun find(key: String): DownloadEntry? = catalog.find(_ui.value.library, key)
-        override fun patch(key: String, transform: (DownloadEntry) -> DownloadEntry) {
-            this@LibrarySession.patch(key, transform)
-        }
-        override suspend fun persist() {
-            this@LibrarySession.persist()
-        }
-        override fun shutdownInProgress(): Boolean = this@LibrarySession.shutdownInProgress()
-        override fun isEngineReady(): Boolean = _ui.value.engineReady
-        override suspend fun waitForEngine() {
-            this@LibrarySession.waitForEngine()
-        }
-        override fun clearRecentlyInvalidated(id: String) {
-            recentlyInvalidatedIds.remove(id)
-        }
-        override fun schedulePendingMaterialization(entry: DownloadEntry, torrent: TorrentStatus) {
-            this@LibrarySession.schedulePendingMaterialization(entry, torrent)
-        }
-        override fun syncService(force: Boolean) {
-            this@LibrarySession.syncService(force)
-        }
-        override suspend fun waitReadyForRestore(id: String) {
-            waitReady(id, timeoutMs = 30_000, forPrepare = false)
-        }
-        override suspend fun refreshAutoRamCache() {
-            this@LibrarySession.refreshAutoRamCache()
-        }
-        override fun directPlayMemoryBytes(): Long = this@LibrarySession.directPlayMemoryBytes()
-        override fun onTransientRestoreFailure(key: String, generation: Long) {
-            scheduleTransientRestoreRetry(key, generation)
-        }
-        override fun descriptorsFor(
-            files: List<SavedFile>,
-            pfds: List<ParcelFileDescriptor?>,
-            selected: Set<Int>,
-        ): List<Int?> = this@LibrarySession.descriptorsFor(files, pfds, selected)
-        override suspend fun <R> withCommandLock(block: suspend () -> R): R = mutex.withLock { block() }
-        override fun refreshStorageStats() {
-            this@LibrarySession.refreshStorageStats()
-        }
-    }
-
+    private val settings = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO
     private val mutex = Mutex()
+    private val persistenceMutex = Mutex()
     private val started = AtomicBoolean(false)
     private val initialized = CompletableDeferred<Unit>()
     private val isShuttingDown = AtomicBoolean(false)
@@ -129,7 +82,7 @@ class LibrarySession(
     private var playNextLatchedUri: String? = null
     private var activeFileOnlyPlayback: Pair<String, String>? = null
 
-    private val _ui = MutableStateFlow(UiState(networkPolicy = settingsCatalog.savedNetworkPolicy(), networkAllowed = false))
+    private val _ui = MutableStateFlow(UiState(networkPolicy = savedNetworkPolicy(), networkAllowed = false))
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     private val _events = Channel<UiEvent>(Channel.BUFFERED)
@@ -194,12 +147,14 @@ class LibrarySession(
         registerBatteryMonitor()
         scope.launch { applyNetworkUpdates() }
         serviceSuppressed = settings.getBoolean("serviceSuppressed", false)
-        settingsCatalog.migratePeerDefaultsIfNeeded()
+        // Reset previous custom connection tuning once; subsequent user changes persist.
+        if (!settings.getBoolean("peerDefaultsV2", false)) {
+            settings.edit().putInt("maxPeers", Policy.settings.maxPeers.default).putBoolean("peerDefaultsV2", true).apply()
+        }
         refreshStorageStats()
         scope.launch {
             try {
-                val loadedRaw = catalog.load()
-                val loaded = loadedRaw.entries.map {
+                val loaded = withContext(io) { storage.load() }.map {
                     val staysPaused = it.paused || serviceSuppressed || it.directPlay
                     it.copy(
                         engineId = null,
@@ -213,60 +168,88 @@ class LibrarySession(
                 }
                 // Unsaved settings follow UiState defaults, so a new install has one source of truth.
                 val defaults = UiState()
-                val loadedSettings = settingsCatalog.load(defaults, batteryPercent, batteryCharging)
+                val pauseOnLowBattery = settings.getBoolean("pauseOnLowBattery", defaults.pauseOnLowBattery)
                 _ui.update {
                     it.copy(
                         library = loaded,
-                        loadWarning = loadedRaw.warning,
-                        maxPeers = loadedSettings.maxPeers,
-                        ramCacheMiB = loadedSettings.ramCacheMiB,
-                        ramCacheAuto = loadedSettings.ramCacheAuto,
-                        seedingEnabled = loadedSettings.seedingEnabled,
-                        seedRatioMilli = loadedSettings.seedRatioMilli,
-                        seedTimeMinutes = loadedSettings.seedTimeMinutes,
-                        seedUploadKiB = loadedSettings.seedUploadKiB,
-                        seedWiFiOnly = loadedSettings.seedWiFiOnly,
-                        seedChargingOnly = loadedSettings.seedChargingOnly,
+                        loadWarning = storage.loadWarning,
+                        maxPeers = settings.getInt("maxPeers", defaults.maxPeers).coerceIn(Policy.settings.maxPeers.min, Policy.settings.maxPeers.max),
+                        ramCacheMiB = settings.getInt("ramCacheMiB", defaults.ramCacheMiB).coerceIn(RAM_CACHE_STEPS_MIB.first(), RAM_CACHE_STEPS_MIB.last()),
+                        ramCacheAuto = settings.getBoolean("ramCacheAuto", !settings.contains("ramCacheMiB")),
+                        seedingEnabled = settings.getBoolean("seedingEnabled", defaults.seedingEnabled),
+                        seedRatioMilli = coerceSeedRatioMilli(
+                            settings.getInt("seedRatioMilli", defaults.seedRatioMilli),
+                            defaults.seedRatioMilli,
+                        ),
+                        seedTimeMinutes = coerceSeedTimeMinutes(
+                            settings.getInt("seedTimeMinutes", defaults.seedTimeMinutes),
+                            defaults.seedTimeMinutes,
+                        ),
+                        seedUploadKiB = settings.getInt("seedUploadKiB", defaults.seedUploadKiB).coerceIn(Policy.settings.seedUploadKiB.min, Policy.settings.seedUploadKiB.max),
+                        seedWiFiOnly = settings.getBoolean("seedWiFiOnly", defaults.seedWiFiOnly),
+                        seedChargingOnly = settings.getBoolean("seedChargingOnly", defaults.seedChargingOnly),
                         restoring = loaded.isNotEmpty(),
                         statusLine = if (loaded.isEmpty()) it.statusLine else "Restoring downloads…",
-                        darkTheme = loadedSettings.darkTheme,
-                        appTheme = loadedSettings.appTheme,
-                        homeLayout = loadedSettings.homeLayout,
-                        dynamicColors = loadedSettings.dynamicColors,
-                        reducedEffects = loadedSettings.reducedEffects,
-                        directPlayDefault = loadedSettings.directPlayDefault,
-                        playbackMethod = loadedSettings.playbackMethod,
-                        antiDpiEnabled = loadedSettings.antiDpiEnabled,
-                        networkPolicy = loadedSettings.networkPolicy,
-                        idleDropMinutes = loadedSettings.idleDropMinutes,
-                        pauseOnLowBattery = loadedSettings.pauseOnLowBattery,
-                        batteryPaused = loadedSettings.batteryPaused,
-                        downloadRateKiB = loadedSettings.downloadRateKiB,
+                        darkTheme = settings.getBoolean("darkTheme", defaults.darkTheme),
+                        appTheme = parseSavedTheme(settings.getString("appTheme", defaults.appTheme.name)),
+                        homeLayout = parseSavedHomeLayout(settings.getString("homeLayout", defaults.homeLayout.name)),
+                        dynamicColors = settings.getBoolean("dynamicColors", defaults.dynamicColors),
+                        reducedEffects = settings.getBoolean("reducedEffects", defaults.reducedEffects),
+                        directPlayDefault = settings.getBoolean("directPlayDefault", defaults.directPlayDefault),
+                        playbackMethod = PlaybackMethod.entries.firstOrNull {
+                            it.name == settings.getString("playbackMethod", defaults.playbackMethod.name)
+                        } ?: defaults.playbackMethod,
+                        antiDpiEnabled = settings.getBoolean("antiDpiEnabled", defaults.antiDpiEnabled),
+                        networkPolicy = savedNetworkPolicy(),
+                        idleDropMinutes = settings.getInt("idleDropMinutes", defaults.idleDropMinutes).coerceIn(Policy.settings.idleDropMinutes.min, Policy.settings.idleDropMinutes.max),
+                        pauseOnLowBattery = pauseOnLowBattery,
+                        batteryPaused = pauseOnLowBattery && batteryPercent in 0..Policy.settings.pauseOnLowBattery.batteryPercent && !batteryCharging,
+                        downloadRateKiB = savedDownloadRateKiB(),
                     )
                 }
                 if (_ui.value.batteryPaused) networkUpdates.trySend(Unit)
                 // Publish the local library before slow metadata and descriptor
                 // recovery so unrelated commands remain responsive.
                 initialized.complete(Unit)
-                settingsCatalog.scrubLegacyPrefs()
+                settings.edit().also { editor ->
+                    editor.remove("playerPackage").remove("playerActivity")
+                    editor.remove("downloadRateBytesSec").remove("uploadRateBytesSec")
+                    editor.remove("nativeEngine")
+                    // Playback has one built-in mode; forget the old experiment switches.
+                    RETIRED_EXPERIMENT_PREF_KEYS.forEach(editor::remove)
+                    LEGACY_DOWNLOAD_QUEUE_PREF_KEYS.forEach(editor::remove)
+                }.apply()
                 refreshStorageStats()
                 waitForEngine()
                 if (_ui.value.engineReady) {
+                    runCatching { withContext(io) { client.setMaxPeers(_ui.value.maxPeers) } }
+                    runCatching { withContext(io) { client.setDownloadRateBytesSec(_ui.value.downloadRateKiB.toLong() * 1024L) } }
+                    runCatching {
+                        mutex.withLock {
+                            withContext(io) { client.setDialRatePerSec(if (_ui.value.fastPeerSearch) Policy.engine.fastPeerSearchDialRatePerSec else Policy.engine.dialRatePerSec) }
+                            withContext(io) { client.setPeerExploration(_ui.value.peerExploration) }
+                            withContext(io) { client.setGhostMode(_ui.value.ghostMode) }
+                            withContext(io) { client.setGhostProMode(_ui.value.ghostProMode) }
+                            withContext(io) { client.setClaudeSeekMode(_ui.value.claudeSeekMode) }
+                            withContext(io) { client.setHedgeRequests(_ui.value.hedgeRequests) }
+                            withContext(io) { client.setSlowPeerYield(_ui.value.slowPeerYield) }
+                            withContext(io) { client.setDropChokers(_ui.value.dropChokers) }
+                            // Always the released seek method; the A/B toggle was removed.
+                            withContext(io) { client.setDeadlineSeek(Policy.engine.deadlineSeek) }
+                            withContext(io) { client.setIdleDropMinutes(_ui.value.idleDropMinutes) }
+                        }
+                    }
                     runCatching {
                         if (_ui.value.ramCacheAuto) refreshAutoRamCache()
-                        val resolvedRam = _ui.value.ramCacheMiB
-                        val plan = EngineSettingsPlan.startRequests(
-                            _ui.value.toEngineSettingsSnapshot(resolvedRam),
-                            currentDeviceConditions(),
-                        )
-                        mutex.withLock {
-                            withContext(io) { client.applyEngineRequests(plan) }
-                        }
-                        lastSeedSignature = seedSignature(_ui.value, currentDeviceConditions())
-                    }.onFailure { failure ->
-                        if (failure is CancellationException) throw failure
-                        _ui.update { it.copy(error = readableError(failure)) }
+                        else withContext(io) { client.setRamCacheMiB(_ui.value.ramCacheMiB) }
                     }
+                        .onFailure { failure ->
+                            if (failure is CancellationException) throw failure
+                            _ui.update { it.copy(error = readableError(failure)) }
+                        }
+                    applySeedingSettings(force = true)
+                    runCatching { withContext(io) { client.setPayloadTransfersAllowed(payloadAllowed()) } }
+                    setAntiDpi(_ui.value.antiDpiEnabled)
                     val nativeCache = runCatching { withContext(io) { client.getCache() } }.getOrNull()
                     if (nativeCache != null) {
                         _ui.update { it.copy(nativeCacheSummary = nativeCache) }
@@ -324,32 +307,32 @@ class LibrarySession(
     }
 
     fun setDarkTheme(dark: Boolean) {
-        settingsCatalog.persistDarkTheme(dark)
+        settings.edit().putBoolean("darkTheme", dark).apply()
         _ui.update { it.copy(darkTheme = dark) }
     }
 
     fun setDynamicColors(enabled: Boolean) {
-        settingsCatalog.persistDynamicColors(enabled)
+        settings.edit().putBoolean("dynamicColors", enabled).apply()
         _ui.update { it.copy(dynamicColors = enabled) }
     }
 
     fun setAppTheme(theme: AppTheme) {
-        settingsCatalog.persistAppTheme(theme)
+        settings.edit().putString("appTheme", theme.name).apply()
         _ui.update { it.copy(appTheme = theme) }
     }
 
     fun setHomeLayout(layout: HomeLayout) {
-        settingsCatalog.persistHomeLayout(layout)
+        settings.edit().putString("homeLayout", layout.name).apply()
         _ui.update { it.copy(homeLayout = layout) }
     }
 
     fun setReducedEffects(enabled: Boolean) {
-        settingsCatalog.persistReducedEffects(enabled)
+        settings.edit().putBoolean("reducedEffects", enabled).apply()
         _ui.update { it.copy(reducedEffects = enabled) }
     }
 
     fun setAntiDpi(enabled: Boolean) {
-        settingsCatalog.persistAntiDpi(enabled)
+        settings.edit().putBoolean("antiDpiEnabled", enabled).apply()
         _ui.update { it.copy(antiDpiEnabled = enabled) }
         pendingAntiDpiTarget = enabled
         if (_ui.value.engineReady) {
@@ -391,16 +374,16 @@ class LibrarySession(
         }
     }
     fun setNetworkPolicy(policy: TransferNetworkPolicy) {
-        settingsCatalog.persistNetworkPolicy(policy)
+        settings.edit().putString("networkPolicy", policy.name).apply()
         updateNetworkState(networkSnapshot, policy)
     }
 
     fun setIdleDropMinutes(minutes: Int) {
+        val value = minutes.coerceIn(0, 240)
         scope.launchCommand {
             try {
-                val value = minutes.coerceIn(0, 240)
                 if (_ui.value.engineReady) withContext(io) { client.setIdleDropMinutes(value) }
-                settingsCatalog.persistIdleDropMinutes(minutes)
+                settings.edit().putInt("idleDropMinutes", value).apply()
                 _ui.update { it.copy(idleDropMinutes = value) }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -445,14 +428,15 @@ class LibrarySession(
     }
 
     fun setPauseOnLowBattery(enabled: Boolean) {
-        settingsCatalog.persistPauseOnLowBattery(enabled)
+        settings.edit().putBoolean("pauseOnLowBattery", enabled).apply()
         _ui.update { it.copy(pauseOnLowBattery = enabled) }
         publishBatteryPaused()
         networkUpdates.trySend(Unit)
     }
 
     fun setDownloadRateKiB(value: Int) {
-        if (!settingsCatalog.persistDownloadRateKiB(value)) return
+        if (value !in Policy.settings.downloadRateKiB.options) return
+        settings.edit().putInt("downloadRateKiB", value).apply()
         _ui.update { it.copy(downloadRateKiB = value) }
         if (_ui.value.engineReady) {
             val bytes = value.toLong() * 1024L
@@ -480,23 +464,6 @@ class LibrarySession(
     }
 
     private fun payloadAllowed(): Boolean = _ui.value.networkAllowed && !_ui.value.batteryPaused
-
-    private fun currentDeviceConditions(): DeviceConditions {
-        val playing = (app as? WebtorApp)?.playbackLeases?.activeKeys().orEmpty().isNotEmpty()
-        return DeviceConditions(
-            connected = networkSnapshot.connected,
-            wifi = networkSnapshot.wifi,
-            metered = networkSnapshot.metered,
-            charging = batteryCharging,
-            batteryPercent = batteryPercent,
-            playing = playing,
-        )
-    }
-
-    private fun seedSignature(state: UiState, conditions: DeviceConditions): String {
-        val allowed = EngineSettingsPlan.seedingAllowed(state.toEngineSettingsSnapshot(), conditions)
-        return "${state.seedingEnabled}:$allowed:${state.seedRatioMilli}:${state.seedTimeMinutes}:0"
-    }
 
     private fun registerBatteryMonitor() {
         if (batteryReceiverRegistered) return
@@ -540,17 +507,13 @@ class LibrarySession(
             while (!engineHost.awaitReady()) delay(1_000)
             while (networkUpdates.tryReceive().isSuccess) { /* drain superseded events */ }
             val snapshot = networkSnapshot
+            val allowed = payloadAllowed()
             try {
-                val plan = EngineSettingsPlan.requestsFor(
-                    "networkPolicy",
-                    _ui.value.toEngineSettingsSnapshot(),
-                    currentDeviceConditions(),
-                )
                 withContext(io) {
-                    client.applyEngineRequests(plan)
+                    client.setPayloadTransfersAllowed(allowed)
                     client.networkChanged(snapshot.generation, snapshot.connected)
                 }
-                lastSeedSignature = seedSignature(_ui.value, currentDeviceConditions())
+                applySeedingSettings()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -623,7 +586,8 @@ class LibrarySession(
 
     fun closeSettings() = _ui.update { it.copy(screen = Screen.Library, clearAllConfirm = false) }
     fun setMaxPeers(value: Int) {
-        val n = settingsCatalog.persistMaxPeers(value)
+        val n = value.coerceIn(8, 500)
+        settings.edit().putInt("maxPeers", n).apply()
         _ui.update { it.copy(maxPeers = n) }
     }
 
@@ -641,7 +605,7 @@ class LibrarySession(
                 val applied = if (_ui.value.engineReady) {
                     withContext(io) { client.setRamCacheMiB(size) }
                 } else size
-                settingsCatalog.persistRamCacheMiB(applied)
+                settings.edit().putInt("ramCacheMiB", applied).putBoolean("ramCacheAuto", false).apply()
                 _ui.update { it.copy(ramCacheMiB = applied, ramCacheAuto = false) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -655,7 +619,7 @@ class LibrarySession(
         scope.launchCommand {
             try {
                 val applied = applyAutoRamCache()
-                settingsCatalog.persistAutoRamCache()
+                settings.edit().putBoolean("ramCacheAuto", true).apply()
                 _ui.update { it.copy(ramCacheMiB = applied, ramCacheAuto = true) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -697,17 +661,20 @@ class LibrarySession(
     private suspend fun applySeedingSettings(force: Boolean = false) {
         if (!_ui.value.engineReady) return
         val state = _ui.value
-        val conditions = currentDeviceConditions()
-        val signature = seedSignature(state, conditions)
+        val battery = app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        val batteryStatus = battery?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        val charging = batteryStatus == android.os.BatteryManager.BATTERY_STATUS_CHARGING || batteryStatus == android.os.BatteryManager.BATTERY_STATUS_FULL
+        val playing = (app as? WebtorApp)?.playbackLeases?.activeKeys().orEmpty().isNotEmpty()
+        val allowed = state.networkAllowed && networkSnapshot.connected && (!state.seedWiFiOnly || networkSnapshot.wifi) && (!state.seedChargingOnly || charging) && !playing
+        val signature = "${state.seedingEnabled}:$allowed:${state.seedRatioMilli}:${state.seedTimeMinutes}:${state.seedUploadKiB}"
         if (!force && signature == lastSeedSignature) return
-        val plan = EngineSettingsPlan.requestsFor("seedingEnabled", state.toEngineSettingsSnapshot(), conditions)
-        runCatching { withContext(io) { client.applyEngineRequests(plan) } }
+        runCatching { withContext(io) { client.setSeeding(state.seedingEnabled, allowed, state.seedRatioMilli, state.seedTimeMinutes, state.seedUploadKiB) } }
             .onSuccess { lastSeedSignature = signature }
             .onFailure { if (it is CancellationException) throw it; _ui.update { s -> s.copy(error = readableError(it)) } }
     }
 
     fun setSeedingEnabled(value: Boolean) {
-        settingsCatalog.persistSeedingEnabled(value)
+        settings.edit().putBoolean("seedingEnabled", value).apply()
         _ui.update { it.copy(seedingEnabled = value) }
         scope.launchCommand {
             applySeedingSettings()
@@ -718,30 +685,20 @@ class LibrarySession(
         }
     }
     fun setSeedRatio(value: Int) {
-        val ratio = settingsCatalog.persistSeedRatioMilli(value, _ui.value.seedRatioMilli)
+        val ratio = coerceSeedRatioMilli(value, _ui.value.seedRatioMilli)
+        settings.edit().putInt("seedRatioMilli", ratio).apply()
         _ui.update { it.copy(seedRatioMilli = ratio) }
         scope.launch { applySeedingSettings() }
     }
     fun setSeedTime(value: Int) {
-        val minutes = settingsCatalog.persistSeedTimeMinutes(value, _ui.value.seedTimeMinutes)
+        val minutes = coerceSeedTimeMinutes(value, _ui.value.seedTimeMinutes)
+        settings.edit().putInt("seedTimeMinutes", minutes).apply()
         _ui.update { it.copy(seedTimeMinutes = minutes) }
         scope.launch { applySeedingSettings() }
     }
-    fun setSeedUpload(value: Int) {
-        settingsCatalog.persistSeedUploadKiB(value)
-        _ui.update { it.copy(seedUploadKiB = value) }
-        scope.launch { applySeedingSettings() }
-    }
-    fun setSeedWiFi(value: Boolean) {
-        settingsCatalog.persistSeedWiFiOnly(value)
-        _ui.update { it.copy(seedWiFiOnly = value) }
-        scope.launch { applySeedingSettings() }
-    }
-    fun setSeedCharging(value: Boolean) {
-        settingsCatalog.persistSeedChargingOnly(value)
-        _ui.update { it.copy(seedChargingOnly = value) }
-        scope.launch { applySeedingSettings() }
-    }
+    fun setSeedUpload(value: Int) { settings.edit().putInt("seedUploadKiB", value).apply(); _ui.update { it.copy(seedUploadKiB = value) }; scope.launch { applySeedingSettings() } }
+    fun setSeedWiFi(value: Boolean) { settings.edit().putBoolean("seedWiFiOnly", value).apply(); _ui.update { it.copy(seedWiFiOnly = value) }; scope.launch { applySeedingSettings() } }
+    fun setSeedCharging(value: Boolean) { settings.edit().putBoolean("seedChargingOnly", value).apply(); _ui.update { it.copy(seedChargingOnly = value) }; scope.launch { applySeedingSettings() } }
     fun focusEntryFile(key: String, index: Int?) {
         scope.launchCommand {
             val e = _ui.value.library.find { it.key == key } ?: return@launchCommand
@@ -961,12 +918,12 @@ class LibrarySession(
     }
 
     fun setDirectPlayDefault(enabled: Boolean) {
-        settingsCatalog.persistDirectPlayDefault(enabled)
+        settings.edit().putBoolean("directPlayDefault", enabled).apply()
         _ui.update { it.copy(directPlayDefault = enabled) }
     }
 
     fun setPlaybackMethod(method: PlaybackMethod) {
-        settingsCatalog.persistPlaybackMethod(method)
+        settings.edit().putString("playbackMethod", method.name).apply()
         _ui.update { it.copy(playbackMethod = method) }
     }
 
@@ -2393,23 +2350,126 @@ class LibrarySession(
             // under the same lock so pause/resume cannot race an old snapshot.
             mutex.withLock {
                 val live = _ui.value.library.find { it.key == entry.key } ?: return@withLock
-                if (catalog.shouldRestoreEntry(live, _ui.value.seedingEnabled)) {
-                    restoreEntry(live, startPaused = false)
-                }
+                if (shouldRestoreAtStartup(live) || (_ui.value.seedingEnabled && live.complete && !live.directPlay && !live.paused && !live.isDeleting && live.engineId == null)) restoreEntry(live, startPaused = false)
             }
         }
     }
 
     private fun failRestore(key: String, commandGeneration: Long, message: String, retryable: Boolean = false) {
-        patch(key) { catalog.failedRestorePatch(it, commandGeneration, message) }
+        patch(key) {
+            if (it.generation != commandGeneration || it.isDeleting) it
+            else it.copy(
+                engineId = null,
+                // Retain RUN intent so a bounded transient retry can recover.
+                // The error state remains visible and is never presented as a
+                // user pause.
+                paused = false,
+                status = null,
+                lifecycleState = EntryLifecycleState.ERROR,
+                error = message,
+            )
+        }
         if (retryable) scheduleTransientRestoreRetry(key, commandGeneration)
     }
 
     private fun schedulePendingMaterialization(entry: DownloadEntry, torrent: TorrentStatus) {
         if (!pendingMaterializations.add(entry.key)) return
         scope.launch {
+            var created: List<SavedFile>? = null
+            var createdGroupUri: String? = null
             try {
-                catalog.materializePending(entry, torrent, client, restoreSink)
+                val live = _ui.value.library.find { it.key == entry.key } ?: return@launch
+                if (live.engineId != entry.engineId || live.metadataReady || live.isDeleting || live.paused) return@launch
+                val selected = if (live.autoSelect) defaultVideoSelection(torrent.files) else live.selected
+                if (selected.isEmpty()) throw IllegalStateException("The torrent contains no downloadable files.")
+                val metadata = withContext(io) { runCatching { client.metadata(entry.engineId!!) }.getOrDefault("") }
+                val skeleton = live.copy(
+                    metadata = metadata,
+                    metadataReady = true,
+                    files = torrent.files.map {
+                        SavedFile(
+                            it.index, it.name, it.path, it.length,
+                            progress = it.progress,
+                            verifiedBytes = it.verifiedBytes.coerceIn(0L, it.length.coerceAtLeast(0L)),
+                        )
+                    },
+                    selected = selected,
+                )
+                val free = withContext(io) { storage.freeBytes }
+                val needed = selected.sumOf { index -> skeleton.files.first { it.index == index }.length }
+                check(needed <= free) {
+                    "Not enough storage. This download needs ${formatBytes(needed)}; ${formatBytes(free)} is available."
+                }
+                val createdResult = withContext(io) { storage.createFiles(skeleton, storage.folder) }
+                created = createdResult.files
+                createdGroupUri = createdResult.groupUri
+                val pfds = withContext(io) { storage.openFiles(created!!, selected) }
+                var accepted = false
+                try {
+                    val descriptors = descriptorsFor(created!!, pfds, selected)
+                    mutex.withLock {
+                        val beforeConfigure = _ui.value.library.find { it.key == entry.key }
+                        if (beforeConfigure != null && restoreStillApplies(
+                                beforeConfigure.generation,
+                                entry.generation,
+                                beforeConfigure.isDeleting,
+                                shutdownInProgress(),
+                            )) {
+                            // Pause/delete commands take this same mutex. The
+                            // generation check and native configure are thus a
+                            // single serialized state transition.
+                            withContext(io) { client.configure(entry.engineId!!, descriptors, selected) }
+                            val latest = _ui.value.library.find { it.key == entry.key }
+                            if (latest != null && restoreStillApplies(
+                                    latest.generation,
+                                    entry.generation,
+                                    latest.isDeleting,
+                                    shutdownInProgress(),
+                                )) {
+                                if (latest.paused) withContext(io) { client.pause(entry.engineId!!) }
+                                else withContext(io) { client.resume(entry.engineId!!) }
+                                patch(entry.key) {
+                                    if (it.generation != entry.generation || it.isDeleting) it
+                                    else it.copy(
+                                        metadata = metadata,
+                                        metadataReady = true,
+                                        files = created!!,
+                                        downloadGroupUri = createdGroupUri,
+                                        selected = selected,
+                                        error = null,
+                                        lifecycleState = if (it.paused) EntryLifecycleState.PAUSED else EntryLifecycleState.DOWNLOADING,
+                                    )
+                                }
+                                accepted = true
+                            }
+                        }
+                    }
+                } finally {
+                    pfds.forEach { runCatching { it?.close() } }
+                }
+                if (!accepted) {
+                    withContext(io + NonCancellable) { runCatching { client.remove(entry.engineId!!, false) } }
+                    withContext(io) { storage.deleteFiles(created!!) }
+                    created = null
+                    val latest = _ui.value.library.find { it.key == entry.key }
+                    if (latest?.let { it.engineId == entry.engineId && it.paused } == true) {
+                        patch(entry.key) {
+                            if (it.engineId == entry.engineId && it.paused) {
+                                it.copy(engineId = null, status = null, lifecycleState = EntryLifecycleState.PAUSED)
+                            } else it
+                        }
+                    }
+                    return@launch
+                }
+                created = null
+                persist()
+                refreshStorageStats()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                created?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
+                patch(entry.key) {
+                    if (it.engineId != entry.engineId || it.isDeleting) it else it.copy(error = readableError(t))
+                }
             } finally {
                 pendingMaterializations.remove(entry.key)
             }
@@ -2417,7 +2477,157 @@ class LibrarySession(
     }
 
     private suspend fun restoreEntry(entry: DownloadEntry, startPaused: Boolean, commandGeneration: Long? = null) {
-        catalog.restoreEntry(entry, startPaused, commandGeneration, client, restoreSink)
+        val current = _ui.value.library.find { it.key == entry.key } ?: return
+        if (current.isDeleting) return
+        val expectedGen = commandGeneration ?: current.generation
+        if (commandGeneration != null && current.generation != commandGeneration) return
+        if (shutdownInProgress()) {
+            failRestore(current.key, expectedGen, "Transfers were stopped. Try Resume again.")
+            return
+        }
+        val validationError = restoreValidationError(current)
+        if (validationError != null) {
+            failRestore(current.key, expectedGen, validationError)
+            return
+        }
+        val hasAnyUri = current.files.any { it.uri != null }
+        if (!current.directPlay && !hasAnyUri && (current.metadataReady || current.files.isNotEmpty())) {
+            if (Build.VERSION.SDK_INT < 29) {
+                failRestore(current.key, expectedGen, "Torrent Player needs Android 10 or newer to save into Downloads.")
+                return
+            }
+            val needed = current.files.filter { it.index in current.selected }.sumOf { it.length }
+            val free = withContext(io) { storage.freeBytes }
+            if (needed > free) {
+                failRestore(
+                    current.key,
+                    expectedGen,
+                    "Not enough storage. This download needs ${formatBytes(needed)}; ${formatBytes(free)} is available.",
+                )
+                return
+            }
+        }
+        if (!_ui.value.engineReady) waitForEngine()
+        if (!_ui.value.engineReady) {
+            failRestore(current.key, expectedGen, "The download engine is not running. Close Torrent Player and open it again.")
+            return
+        }
+        var addedId: String? = null
+        var createdFiles: List<SavedFile>? = null
+        var createdGroupUri: String? = null
+        try {
+            val added = withContext(io + NonCancellable) {
+                client.addSavedDownload(current).also { addedId = it.id }
+            }
+            recentlyInvalidatedIds.remove(added.id)
+
+            if (!current.metadataReady && current.files.isEmpty()) {
+                // Metadata may require a peer and can take an arbitrary amount
+                // of time. Keep the native magnet alive and let the event loop
+                // materialize files when the metadata-ready bit changes.
+                val latest = _ui.value.library.find { it.key == current.key }
+                if (latest == null || !restoreStillApplies(latest.generation, expectedGen, latest.isDeleting, shutdownInProgress())) {
+                    withContext(io + NonCancellable) { runCatching { client.remove(added.id, false) } }
+                    return
+                }
+                // /add may return an existing paused record during Retry.
+                withContext(io) {
+                    if (startPaused) client.pause(added.id) else client.resume(added.id)
+                }
+                val status = runCatching { withContext(io) { client.torrent(added.id) } }.getOrNull()
+                patch(current.key) {
+                    if (it.generation != expectedGen || it.isDeleting) it
+                    else restoredPendingDiscovery(it, added.id, status, startPaused)
+                }
+                val restored = _ui.value.library.find { it.key == current.key }
+                if (!startPaused && restored?.engineId == added.id && status?.ready == true && status.files.isNotEmpty()) {
+                    schedulePendingMaterialization(restored, status)
+                }
+                persist()
+                syncService(force = true)
+                return
+            }
+            waitReady(added.id, timeoutMs = 30_000, forPrepare = false)
+
+            val fetchedMetadata = if (current.metadata.isNotBlank()) current.metadata else {
+                runCatching { withContext(io) { client.metadata(added.id) } }.getOrDefault("")
+            }
+
+            val effectiveFiles = if (!current.directPlay && !hasAnyUri) {
+                val skeleton = current.copy(metadata = fetchedMetadata)
+                val createdResult = withContext(io) { storage.createFiles(skeleton, storage.folder) }
+                createdFiles = createdResult.files
+                createdGroupUri = createdResult.groupUri
+                createdResult.files
+            } else {
+                current.files
+            }
+
+            // Opening once both validates access and supplies configuration.
+            val pfds = if (current.directPlay) emptyList() else withContext(io) { storage.openFiles(effectiveFiles, current.selected) }
+            try {
+                val descriptors = if (current.directPlay) List<Int?>(effectiveFiles.size) { null } else descriptorsFor(effectiveFiles, pfds, current.selected)
+                refreshAutoRamCache()
+                withContext(io) { client.configure(added.id, descriptors, current.selected, if (current.directPlay) "stream" else "download", directPlayMemoryBytes()) }
+            } catch (e: EngineException) {
+                if (e.message?.contains("already configured", ignoreCase = true) != true) throw e
+            } finally {
+                pfds.forEach { runCatching { it?.close() } }
+            }
+            if (startPaused) {
+                withContext(io) { client.pause(added.id) }
+            } else {
+                withContext(io) { client.resume(added.id) }
+            }
+            val latest = _ui.value.library.find { it.key == current.key }
+            if (latest == null) {
+                createdFiles?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
+                withContext(io + NonCancellable) { client.remove(added.id, false) }
+                return
+            }
+            if (!restoreStillApplies(latest.generation, expectedGen, latest.isDeleting, shutdownInProgress())) {
+                createdFiles?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
+                withContext(io + NonCancellable) { client.remove(added.id, false) }
+                if (latest.isDeleting || latest.generation != expectedGen) return
+                failRestore(current.key, expectedGen, "Transfers were stopped. Try Resume again.")
+                return
+            }
+            val status = runCatching { withContext(io) { client.torrent(added.id) } }.getOrNull()
+            patch(current.key) {
+                if (it.generation != expectedGen || it.isDeleting) it
+                else it.copy(
+                    engineId = added.id,
+                    files = effectiveFiles,
+                    downloadGroupUri = createdGroupUri ?: it.downloadGroupUri,
+                    status = status ?: it.status,
+                    metadata = if (it.metadata.isNotBlank()) it.metadata else fetchedMetadata,
+                    paused = startPaused,
+                    error = null,
+                    lifecycleState = when {
+                        current.selected.isEmpty() -> EntryLifecycleState.STOPPED
+                        startPaused -> EntryLifecycleState.PAUSED
+                        else -> EntryLifecycleState.DOWNLOADING
+                    },
+                )
+            }
+        } catch (t: Throwable) {
+            createdFiles?.let { runCatching { withContext(io) { storage.deleteFiles(it) } } }
+            addedId?.let { id -> withContext(io + NonCancellable) { runCatching { client.remove(id, false) } } }
+            if (t is CancellationException) {
+                failRestore(current.key, expectedGen, "Could not resume this download.")
+                throw t
+            }
+            failRestore(current.key, expectedGen, readableError(t), retryable = isTransientRestoreFailure(t))
+        }
+    }
+
+    private fun isTransientRestoreFailure(error: Throwable): Boolean {
+        if (error is CancellationException) return false
+        val message = error.message.orEmpty().lowercase()
+        return listOf(
+            "not enough storage", "folder access", "file is unavailable",
+            "no torrent metadata", "select at least one", "android 10",
+        ).none { permanent -> permanent in message }
     }
 
     private fun cancelRetry(key: String) {
@@ -2565,15 +2775,57 @@ class LibrarySession(
     private fun applyStatus(t: TorrentStatus, key: String, generation: Long) {
         var completed: DownloadEntry? = null
         _ui.update { state ->
-            val result = catalog.withStatusApplied(state.library, key, generation, t)
-            completed = result.completed
-            if (result.library === state.library) state else state.copy(library = result.library)
+            val idx = state.library.indexOfFirst { it.key == key }
+            if (idx < 0) return@update state
+            val entry = state.library[idx]
+            if (entry.generation != generation || entry.isDeleting) return@update state
+            val files = entry.files.map { f ->
+                val tf = t.files.find { it.index == f.index }
+                // Keep the saved progress visible while rechecking. Only the
+                // final verified result may correct it (e.g. after corruption).
+                if (tf != null && !t.checking) {
+                    f.copy(
+                        progress = tf.progress,
+                        verifiedBytes = tf.verifiedBytes.coerceIn(0L, f.length.coerceAtLeast(0L)),
+                    )
+                } else {
+                    f
+                }
+            }
+            val lifecycleState = when {
+                t.error != null -> EntryLifecycleState.ERROR
+                !entry.metadataReady -> if (t.paused) EntryLifecycleState.PAUSED else EntryLifecycleState.DOWNLOADING
+                entry.selected.isEmpty() -> EntryLifecycleState.STOPPED
+                !entry.directPlay && !t.checking && files.filter { it.index in entry.selected }.all { it.isVerifiedComplete } -> EntryLifecycleState.COMPLETED
+                t.paused -> EntryLifecycleState.PAUSED
+                else -> EntryLifecycleState.DOWNLOADING
+            }
+            val next = entry.copy(
+                files = files,
+                status = t,
+                paused = entry.paused,
+                lifecycleState = lifecycleState,
+                error = t.error?.let { readableError(it) },
+                title = t.name?.takeIf { it.isNotBlank() } ?: entry.title,
+            )
+            if (shouldNotifyCompletion(entry, next)) completed = next.copy(completionAck = next.generation)
+            state.copy(library = state.library.toMutableList().also { it[idx] = next })
         }
         completed?.let { done ->
             patch(key) { if (it.generation == done.generation) done else it }
             scope.launch { persist(); PlayService.notifyCompleted(app, done) }
         }
         scope.launch { mutex.withLock { reconcileTransferState() } }
+    }
+
+    private fun savedNetworkPolicy(): TransferNetworkPolicy = settings
+        .getString("networkPolicy", Policy.settings.networkPolicy.default)
+        ?.let { name -> TransferNetworkPolicy.entries.find { it.name == name } }
+        ?: TransferNetworkPolicy.valueOf(Policy.settings.networkPolicy.default)
+
+    private fun savedDownloadRateKiB(): Int {
+        val value = settings.getInt("downloadRateKiB", Policy.settings.downloadRateKiB.default)
+        return if (value in Policy.settings.downloadRateKiB.options) value else Policy.settings.downloadRateKiB.default
     }
 
     /**
@@ -2584,13 +2836,36 @@ class LibrarySession(
     private fun reconcileTransferState() {
         _ui.update { current ->
             current.copy(
-                library = catalog.withTransfersReconciled(
-                    current.library,
-                    current.engineReady,
-                    current.networkAllowed,
-                ),
+                library = current.library.map { entry ->
+                    val decision = decideTransfer(entry.asTransferInput(current))
+                    entry.copy(
+                        transferStage = decision.stage,
+                        transferReason = decision.visibleReason,
+                    )
+                },
             )
         }
+    }
+
+    private fun DownloadEntry.asTransferInput(state: UiState) = TransferDecisionInput(
+        intent = when {
+            isDeleting -> TransferIntent.DELETED
+            paused -> TransferIntent.PAUSED
+            else -> TransferIntent.RUN
+        },
+        engineReady = state.engineReady,
+        metadataReady = metadataReady,
+        hasSelection = selected.isNotEmpty(),
+        storage = storageReadiness(this),
+        networkAllowed = state.networkAllowed,
+        verificationActive = checking,
+    )
+
+    private fun storageReadiness(entry: DownloadEntry): StorageReadiness = when {
+        entry.error?.contains("folder access", ignoreCase = true) == true ||
+            entry.error?.contains("file is unavailable", ignoreCase = true) == true -> StorageReadiness.ACCESS_REQUIRED
+        entry.error?.contains("not enough storage", ignoreCase = true) == true -> StorageReadiness.FATAL_ERROR
+        else -> StorageReadiness.READY
     }
 
     private fun markMissingEngine(id: String, error: EngineException) {
@@ -2631,7 +2906,7 @@ class LibrarySession(
 
     private fun patch(key: String, transform: (DownloadEntry) -> DownloadEntry) {
         _ui.update { state ->
-            state.copy(library = catalog.patched(state.library, key, transform))
+            state.copy(library = state.library.map { if (it.key == key) transform(it) else it })
         }
     }
 
@@ -2640,8 +2915,14 @@ class LibrarySession(
     }
 
     private suspend fun persist() {
-        catalog.persist(_ui.value.library)?.let { warning ->
-            _ui.update { it.copy(loadWarning = warning) }
+        persistenceMutex.withLock {
+            val snapshot = _ui.value.library
+            try {
+                withContext(io) { storage.save(snapshot) }
+            } catch (t: Exception) {
+                if (t is CancellationException) throw t
+                _ui.update { it.copy(loadWarning = "Could not save download changes. Free some storage before closing the app.") }
+            }
         }
     }
 
