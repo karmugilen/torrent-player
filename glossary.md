@@ -131,6 +131,7 @@
 - **EngineSettingsPlan**: pure Android Settings → engine POST planner (`uploadRateBytesSec = 0` while seeding).
 - **SeedPolicy**: pure torrent-level seed allow/deny (`SeedPolicy::evaluate`); peer choke stays in `wt-core`.
 - **LibraryCatalog**: Android entry list, poll merge, transfer reconcile, restore preflight; `LibrarySession` is the thin coordinator.
+- **SettingsCatalog**: Android user settings load/clamp/persist + retired-key scrub; Session posts `EngineSettingsPlan` after engine-affecting applies (semantics freeze).
 - **PlaybackWindowPlan**: pure playhead window planner in `wt-policy` (`PlaybackWindowPlan::evaluate`). Owns open-phase / scrub / seek / preload transitions and urgent/readahead/lookahead spans. `PlaybackSession::update_window` observes adaptive demand, parks via the coordinator, raises piece demand, and talks to `PlaybackHost`.
 - **PlaybackOpenPlan**: pure open planner in `wt-policy` (`PlaybackOpenPlan::evaluate`). Owns allow/deny gates, initial forward/head/tail sizing, startup spans, and open-time scrub detection. `PlaybackSession::open` / `open_with_backend` are adapters (host I/O, focus, session construction).
 
