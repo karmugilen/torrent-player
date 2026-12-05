@@ -6,6 +6,12 @@
 # and publishes it only if the two match.
 #
 # Usage: scripts/fdroid-release.sh [commit]   (default HEAD; must be on GitHub)
+#
+# Split mode (heavy build on GitHub Actions, signing stays on this machine):
+#   SKIP_SIGN=1           build only; copy the unsigned APK and plan to artifacts/
+#                         and stop (used by .github/workflows/android-release.yml)
+#   UNSIGNED_APK=<file>   skip the build and sign/verify this unsigned APK
+#                         (the one the workflow uploaded for the same commit)
 # Needs docker (DOCKER="sudo docker" by default), the Android SDK build-tools
 # and ~/.config/webtor/credentials.env (see docs/SIGNING.md).
 #
@@ -97,36 +103,51 @@ text = re.sub(r"^CurrentVersionCode: .*$", f"CurrentVersionCode: {code}", text, 
 open(path, "w").write(text)
 PY
 
-# The cached build dir keeps srclib clones, but fdroid reuses an app clone it
-# finds there without fetching, so a new commit is missing ("unable to read
-# tree"). Clone the app fresh every run; it is small.
-rm -rf "$CACHE/home-build/webtor.app" "$CACHE/home-build/.fdroidvcs-webtor.app"
+if [ -n "${UNSIGNED_APK:-}" ]; then
+    UNSIGNED="$(realpath "$UNSIGNED_APK")"
+    [ -f "$UNSIGNED" ] || { echo "No $UNSIGNED" >&2; exit 1; }
+    echo "Using unsigned APK $UNSIGNED (built elsewhere)"
+else
+    # The cached build dir keeps srclib clones, but fdroid reuses an app clone it
+    # finds there without fetching, so a new commit is missing ("unable to read
+    # tree"). Clone the app fresh every run; it is small.
+    rm -rf "$CACHE/home-build/webtor.app" "$CACHE/home-build/.fdroidvcs-webtor.app"
 
-# git:// (port 9418) is blocked on some networks, and Savannah's https is often
-# too overloaded to clone from, so take the freetype srclib from freedesktop's
-# GitLab mirror (same history). DOCKER_RUN_ARGS adds more docker run options.
-# shellcheck disable=SC2086
-$DOCKER run --rm ${DOCKER_RUN_ARGS:-} \
-    -e GIT_CONFIG_COUNT=1 \
-    -e GIT_CONFIG_KEY_0=url.https://gitlab.freedesktop.org/freetype/freetype.git.insteadOf \
-    -e GIT_CONFIG_VALUE_0=git://git.sv.nongnu.org/freetype/freetype2.git \
-    -v "$CACHE/apt:/var/cache/apt/archives" \
-    -v "$CACHE/ndk:/opt/android-sdk/ndk" \
-    -v "$CACHE/gradle:/home/vagrant/.gradle" \
-    -v "$CACHE/cargo:/home/vagrant/.cargo" \
-    -v "$CACHE/rustup:/home/vagrant/.rustup" \
-    -v "$CACHE/home-build:/home/vagrant/build" \
-    -v "$CACHE/user-cache:/home/vagrant/.cache" \
-    -v "$CACHE/root-cache:/root/.cache" \
-    -v "$WORK/fdroiddata:/builds/fdroiddata" \
-    -v "$ROOT/scripts/fdroid-ci-build.sh:/run.sh:ro" \
-    "$IMAGE" bash /run.sh "webtor.app:$CODE" >"$WORK/build.log" 2>&1 ||
-    { tail -40 "$WORK/build.log"; echo "F-Droid build failed; log: $WORK/build.log" >&2; exit 1; }
+    # git:// (port 9418) is blocked on some networks, and Savannah's https is often
+    # too overloaded to clone from, so take the freetype srclib from freedesktop's
+    # GitLab mirror (same history). DOCKER_RUN_ARGS adds more docker run options.
+    # shellcheck disable=SC2086
+    $DOCKER run --rm ${DOCKER_RUN_ARGS:-} \
+        -e GIT_CONFIG_COUNT=1 \
+        -e GIT_CONFIG_KEY_0=url.https://gitlab.freedesktop.org/freetype/freetype.git.insteadOf \
+        -e GIT_CONFIG_VALUE_0=git://git.sv.nongnu.org/freetype/freetype2.git \
+        -v "$CACHE/apt:/var/cache/apt/archives" \
+        -v "$CACHE/ndk:/opt/android-sdk/ndk" \
+        -v "$CACHE/gradle:/home/vagrant/.gradle" \
+        -v "$CACHE/cargo:/home/vagrant/.cargo" \
+        -v "$CACHE/rustup:/home/vagrant/.rustup" \
+        -v "$CACHE/home-build:/home/vagrant/build" \
+        -v "$CACHE/user-cache:/home/vagrant/.cache" \
+        -v "$CACHE/root-cache:/root/.cache" \
+        -v "$WORK/fdroiddata:/builds/fdroiddata" \
+        -v "$ROOT/scripts/fdroid-ci-build.sh:/run.sh:ro" \
+        "$IMAGE" bash /run.sh "webtor.app:$CODE" >"$WORK/build.log" 2>&1 ||
+        { tail -40 "$WORK/build.log"; echo "F-Droid build failed; log: $WORK/build.log" >&2; exit 1; }
 
-$DOCKER run --rm -v "$CACHE:/c" "$IMAGE" chown -R "$(id -u):$(id -g)" /c
+    $DOCKER run --rm -v "$CACHE:/c" "$IMAGE" chown -R "$(id -u):$(id -g)" /c
 
-UNSIGNED="$WORK/fdroiddata/tmp/webtor.app_$CODE.apk"
-[ -f "$UNSIGNED" ] || { echo "No $UNSIGNED; log: $WORK/build.log" >&2; exit 1; }
+    UNSIGNED="$WORK/fdroiddata/tmp/webtor.app_$CODE.apk"
+    [ -f "$UNSIGNED" ] || { echo "No $UNSIGNED; log: $WORK/build.log" >&2; exit 1; }
+fi
+
+if [ -n "${SKIP_SIGN:-}" ]; then
+    mkdir -p "$ROOT/artifacts"
+    cp "$UNSIGNED" "$ROOT/artifacts/webtor.app_$CODE.unsigned.apk"
+    cp "$WORK/plan" "$ROOT/artifacts/plan"
+    echo "Built unsigned $ROOT/artifacts/webtor.app_$CODE.unsigned.apk"
+    cat "$WORK/plan"
+    exit 0
+fi
 
 set -a
 # shellcheck disable=SC1090
@@ -143,7 +164,7 @@ WANT="$(sed -n 's/^AllowedAPKSigningKeys: *//p' "$WORK/fdroiddata/metadata/webto
 GOT="$("$APKSIGNER" verify --print-certs "$OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
 [ "$GOT" = "$WANT" ] || { echo "Signer $GOT is not F-Droid's allowed key $WANT" >&2; exit 1; }
 
-cp "$UNSIGNED" "$WORK/webtor.app_$CODE.unsigned.apk"
+[ "$UNSIGNED" -ef "$WORK/webtor.app_$CODE.unsigned.apk" ] || cp "$UNSIGNED" "$WORK/webtor.app_$CODE.unsigned.apk"
 
 # The check F-Droid runs before publishing: copy our signature onto its build.
 if [ -d "$WORK/fdroidserver/.git" ]; then

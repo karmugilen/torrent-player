@@ -92,3 +92,19 @@ runs F-Droid's own `verify_apks` check before it reports success.
   [2910503829](https://gitlab.com/karmugilrc/fdroiddata/-/pipelines/2910503829)
   passed all nine jobs including the reproducible comparison.
 - 1.4.4 (21) and 1.4.5 (22): earlier recipe versions during review.
+
+## Building on GitHub Actions
+
+`.github/workflows/android-release.yml` runs the same F-Droid buildserver build
+on a GitHub runner (`SKIP_SIGN=1`) and uploads the **unsigned** APK. The
+release key never leaves the maintainer's machine; signing, F-Droid's
+`verify_apks` check and publishing still run locally:
+
+```sh
+gh workflow run android-release.yml --ref karmugilen/rust-engine
+gh run download <run-id> -n android-unsigned -D artifacts/ci
+UNSIGNED_APK=artifacts/ci/webtor.app_<code>.unsigned.apk scripts/release.sh
+UNSIGNED_APK=artifacts/ci/webtor.app_<code>.unsigned.apk scripts/release.sh --publish
+```
+
+Build the workflow from the release commit itself, so the APK matches the tag.
