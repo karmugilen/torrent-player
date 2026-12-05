@@ -1,0 +1,1 @@
+Faster peer discovery: unanswered trackers are retried within seconds, and magnets without trackers get public trackers while metadata loads. DHT contacts are saved every few minutes, so peers are found sooner after Android closes the app. The Download complete notification no longer shows the title on the lock screen. Settings save without blocking the app.
