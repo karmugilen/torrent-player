@@ -28,12 +28,20 @@ class PlaybackLeases(private val onChanged: () -> Unit = {}) {
 class HttpPlaybackLease(private val leases: PlaybackLeases) {
     private var launchedUri: String? = null
     private var lease: AutoCloseable? = null
+    private var key: String? = null
 
     @Synchronized fun begin(uri: String, key: String) {
         val next = leases.acquire(key)
         lease?.close()
         lease = next
         launchedUri = uri
+        this.key = key
+    }
+
+    /** The launched URI and torrent key while a lease is held. */
+    @Synchronized fun active(): Pair<String, String>? {
+        val uri = launchedUri ?: return null
+        return if (lease == null) null else uri to (key ?: return null)
     }
 
     @Synchronized fun finish(uri: String?) {
@@ -44,5 +52,6 @@ class HttpPlaybackLease(private val leases: PlaybackLeases) {
         lease?.close()
         lease = null
         launchedUri = null
+        key = null
     }
 }

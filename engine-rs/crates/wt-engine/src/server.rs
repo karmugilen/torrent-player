@@ -1307,6 +1307,9 @@ impl EngineServer {
     }
 
     fn handle_get_torrent(&self, id: &str) -> (u16, Vec<u8>) {
+        // Counted before any record lock: dropping a reader under the registry
+        // lock calls back into its record, so the reverse order deadlocks.
+        let playback_readers = self.open_reader_count(id);
         let records = self.records.read();
         let rec = match records.get(id) {
             Some(r) => {
@@ -1382,7 +1385,8 @@ impl EngineServer {
             checked_pieces: rec.checked_pieces,
             check_total: rec.check_total,
             warning: rec.warning.clone(),
-            playback_readers: rec.playback_readers,
+            // Live count: open players, including HTTP streams to external players.
+            playback_readers,
             resting: rec.resting,
             idle_drop_ready: rec.idle_drop_ready,
             next_preload: Self::next_preload_view(&rec),

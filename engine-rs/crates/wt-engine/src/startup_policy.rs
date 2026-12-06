@@ -47,7 +47,7 @@ impl EngineServer {
         self.storage.get_storage(&rec.info_hash).filter(|st| st.stream_mode())
     }
 
-    fn open_reader_count(&self, id: &str) -> usize {
+    pub(crate) fn open_reader_count(&self, id: &str) -> usize {
         self.playback_readers.lock().values().filter(|r| r.id == id && !r.is_closed()).count()
     }
 

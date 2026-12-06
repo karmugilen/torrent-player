@@ -63,6 +63,7 @@ class LibrarySession(
     private var prefetchJob: Job? = null
     private var storageStatsJob: Job? = null
     private var eventJob: Job? = null
+    private var externalPlaybackJob: Job? = null
     private var lastServiceUpdate = 0L
     private var lastServiceSent: List<Any>? = null
     private var lastTrafficAt = 0L
@@ -261,6 +262,7 @@ class LibrarySession(
                 persist()
                 syncService()
                 topUpDirectPlayThumbnails()
+                externalPlaybackJob = scope.launch { watchExternalPlayback() }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 _ui.update { it.copy(error = readableError(t), restoring = false) }
@@ -2010,6 +2012,7 @@ class LibrarySession(
         prefetchJob?.cancel()
         storageStatsJob?.cancel()
         eventJob?.cancel()
+        externalPlaybackJob?.cancel()
 
         scope.launch {
             initialized.await()
@@ -2685,6 +2688,30 @@ class LibrarySession(
 
     private data class StatusTarget(val key: String, val engineId: String, val generation: Long)
 
+    /**
+     * An external player that is swiped away never returns to the app, so its
+     * lease (and the Direct Play notification) would stay forever. Release it
+     * once the engine has served no reader for a while (#8).
+     */
+    private suspend fun watchExternalPlayback() {
+        val lease = (app as? WebtorApp)?.httpPlaybackLease ?: return
+        val idle = ExternalPlaybackIdle()
+        while (!isShuttingDown.get()) {
+            delay(EXTERNAL_PLAYBACK_POLL_MS)
+            val active = lease.active()
+            if (active == null) { idle.reset(); continue }
+            val (uri, key) = active
+            val id = _ui.value.library.find { it.key == key }?.engineId
+            val readers = if (id == null) null else try {
+                withContext(io) { client.torrent(id) }.playbackReaders
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                null
+            }
+            if (idle.shouldRelease(uri, readers, android.os.SystemClock.elapsedRealtime())) lease.finish(uri)
+        }
+    }
+
     private suspend fun eventLoop() {
         initialized.await()
         var eventVersion = -1L
@@ -3055,6 +3082,30 @@ internal fun nextEpisodeToWarm(entry: DownloadEntry, playing: SavedFile, playNex
 /** The engine signals readiness only after a rest with no player open; the app still checks its own state. */
 private const val TRANSFER_LOCK_GRACE_MS = 180_000L
 private const val SERVICE_REFRESH_MS = 60_000L
+private const val EXTERNAL_PLAYBACK_POLL_MS = 10_000L
+internal const val EXTERNAL_PLAYBACK_IDLE_MS = 120_000L
+
+/**
+ * Decides when an external player has gone: no open reader for
+ * [EXTERNAL_PLAYBACK_IDLE_MS]. Seeks and reconnects reopen a reader within
+ * seconds; a paused player keeps its connection open. An unknown count
+ * (engine busy, torrent missing) never releases.
+ */
+internal class ExternalPlaybackIdle(private val idleMs: Long = EXTERNAL_PLAYBACK_IDLE_MS) {
+    private var uri: String? = null
+    private var idleSince: Long? = null
+
+    fun reset() { uri = null; idleSince = null }
+
+    fun shouldRelease(currentUri: String, readers: Int?, now: Long): Boolean {
+        if (currentUri != uri) { uri = currentUri; idleSince = null }
+        if (readers == null || readers > 0) { idleSince = null; return false }
+        val since = idleSince ?: now.also { idleSince = it }
+        if (now - since < idleMs) return false
+        reset()
+        return true
+    }
+}
 
 internal fun shouldDropIdleDirectPlay(entry: DownloadEntry, status: TorrentStatus, idleMinutes: Int): Boolean =
     idleMinutes > 0 && entry.directPlay && status.idleDropReady && status.playbackReaders == 0 &&
