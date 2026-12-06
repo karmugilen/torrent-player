@@ -1,0 +1,1 @@
+Fixed: Watch now in an external player (mpv, mpvex, VLC) stopped after seconds or minutes since 2.6.0. The quiet Direct Play notification is back while a player streams, so Android keeps the stream running in the background. It goes away by itself about 2 minutes after the player closes, even if you never return to the app. Thanks to 0farshid0 for reporting it.
