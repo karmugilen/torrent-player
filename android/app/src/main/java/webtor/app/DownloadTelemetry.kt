@@ -51,8 +51,10 @@ data class DownloadNotification(
 )
 
 fun downloadNotification(all: List<DownloadEntry>, playbackKeys: Set<String> = emptySet()): DownloadNotification? {
-    // Direct Play shows no notification: it only streams while the player is open.
-    val entries = all.filter { !it.directPlay }
+    // Direct Play shows a notification only while a player is reading it. An
+    // external player (mpv, VLC) leaves this app in the background, and without
+    // the foreground service Android freezes it and the stream dies (#8).
+    val entries = all.filter { !it.directPlay || it.key in playbackKeys }
     val active = entries.filter { it.hasActiveTransfer() }
     if (active.isEmpty()) {
         val seeds = entries.filter { !it.paused && !it.isDeleting && it.liveStatus()?.seeding == true }

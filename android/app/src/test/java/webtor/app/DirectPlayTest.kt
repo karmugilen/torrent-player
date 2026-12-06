@@ -75,7 +75,14 @@ class DirectPlayTest {
         val entry=entry()
         assertTrue(entryTelemetry(entry).contains("cached"))
         assertFalse(entryTelemetry(entry).contains(" of "))
-        // Direct Play streams only while the player is open: no notification.
+        // Direct Play with no player reading it: no notification.
         assertNull(downloadNotification(listOf(entry)))
+    }
+    @Test fun directPlayKeepsServiceWhileAPlayerReads() {
+        // An external player streams with this app in the background (#8).
+        val entry=entry()
+        val notification=downloadNotification(listOf(entry),setOf(entry.key))
+        assertNotNull(notification)
+        assertTrue(notification!!.streaming||notification.playbackOnly)
     }
 }
