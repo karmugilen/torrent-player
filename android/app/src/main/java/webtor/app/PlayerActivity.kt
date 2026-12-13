@@ -61,8 +61,19 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ScreenLockRotation
 import androidx.compose.material.icons.filled.ScreenRotation
@@ -266,7 +277,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
      * fill the screen (one mpv, nothing reloads).
      */
     private var detailKey: String? = null
-    private val pageMode get() = detailKey != null
+    private val isTv by lazy { isTvDevice() }
+    private val pageMode get() = detailKey != null && !isTv
     /** After the fullscreen buttons force a side, follow the sensor again once the phone is turned that way: 1 portrait, 2 landscape. */
     @Volatile private var unlockWhen = 0
     private val orientationListener by lazy {
@@ -295,7 +307,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     /** Back: fullscreen goes back to the page; the page closes the video and goes to the library. */
     private fun back() {
-        if (!pageMode) return close()
+        if (isTv || !pageMode) return close()
         if (isLandscape()) { setFullscreen(false); return }
         // The page and the video leave together, like leaving a detail page.
         (application as WebtorApp).session.closeFiles()
@@ -363,7 +375,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        detailKey = intent.getStringExtra("detail_key")
+        detailKey = if (isTv) null else intent.getStringExtra("detail_key")
         if (BuiltInPlayer.rememberBrightness(this)) BuiltInPlayer.savedBrightness(this).takeIf { it >= 0f }?.let { saved ->
             window.attributes = window.attributes.apply { screenBrightness = saved }
         }
@@ -1247,10 +1259,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
 
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun PlayerScreen(surface: (Context) -> SurfaceView, onBack: () -> Unit, compact: Boolean = false) {
+        val tv = LocalIsTv.current
         var controls by remember { mutableStateOf(true) }
         var touchTick by remember { mutableIntStateOf(0) }
+        val rootFocus = remember { FocusRequester() }
+        val playFocus = remember { FocusRequester() }
         var sliderDragging by remember { mutableStateOf(false) }
         var sliderValue by remember { mutableFloatStateOf(0f) }
         var popup by remember { mutableStateOf<String?>(null) }
@@ -1319,9 +1335,79 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         fun endScrub() { scrubOrigin = null; popup = null; popupSub = null }
 
+        LaunchedEffect(controls, trackSheet, nextCard.value) {
+            if (!tv) return@LaunchedEffect
+            if (controls && trackSheet == null && nextCard.value == null) {
+                runCatching { playFocus.requestFocus() }
+            } else if (!controls && trackSheet == null && nextCard.value == null) {
+                runCatching { rootFocus.requestFocus() }
+            }
+        }
+
         // Loading: waiting for data while playing, for the length, or for a seek (paused or not).
         val spinning = wait.spinning(paused = isPaused, scrubbing = scrubOrigin != null || sliderDragging)
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            Modifier.fillMaxSize()
+                .background(Color.Black)
+                .focusRequester(rootFocus)
+                .focusable()
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    touchTick++
+                    when (ev.key) {
+                        Key.MediaPlayPause -> { togglePause(); controls = true; true }
+                        Key.MediaPlay -> { if (isPaused) togglePause(); controls = true; true }
+                        Key.MediaPause -> { if (!isPaused) togglePause(); controls = true; true }
+                        Key.MediaStop -> { onBack(); true }
+                        Key.MediaRewind -> {
+                            seekBy(-PlayerGestures.SKIP_SECONDS)
+                            skipSide = -1; skipTotal += PlayerGestures.SKIP_SECONDS; skipTick++
+                            true
+                        }
+                        Key.MediaFastForward -> {
+                            seekBy(PlayerGestures.SKIP_SECONDS)
+                            skipSide = 1; skipTotal += PlayerGestures.SKIP_SECONDS; skipTick++
+                            true
+                        }
+                        Key.MediaNext -> { next(); true }
+                        Key.MediaPrevious -> { previous(); true }
+                        Key.Captions, Key.C -> { trackSheet = "sub"; controls = false; true }
+                        else -> {
+                            if (trackSheet != null || nextCard.value != null) {
+                                false
+                            } else if (!controls) {
+                                when (ev.key) {
+                                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                                        togglePause(); controls = true; true
+                                    }
+                                    Key.DirectionLeft -> {
+                                        seekBy(-PlayerGestures.SKIP_SECONDS)
+                                        skipSide = -1; skipTotal += PlayerGestures.SKIP_SECONDS; skipTick++
+                                        true
+                                    }
+                                    Key.DirectionRight -> {
+                                        seekBy(PlayerGestures.SKIP_SECONDS)
+                                        skipSide = 1; skipTotal += PlayerGestures.SKIP_SECONDS; skipTick++
+                                        true
+                                    }
+                                    Key.DirectionUp, Key.DirectionDown, Key.Menu -> {
+                                        controls = true; true
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                when (ev.key) {
+                                    Key.Spacebar -> { togglePause(); true }
+                                    Key.Back, Key.Escape -> {
+                                        if (tv) { controls = false; true } else false
+                                    }
+                                    else -> false
+                                }
+                            }
+                        }
+                    }
+                },
+        ) {
             AndroidView(factory = surface, modifier = Modifier.fillMaxSize())
 
             if (inPip.value) return@Box
@@ -1487,8 +1573,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)))))
 
                     // Top: back and title only.
-                    Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 24.dp, vertical = if (compact) 0.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onBack) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else if (tv) 40.dp else 24.dp, vertical = if (compact) 0.dp else if (tv) 18.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onBack, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             if (compact || pageMode) Icon(Icons.Filled.KeyboardArrowDown, if (compact) "Back" else "Exit full screen",
                                 tint = Color.White, modifier = Modifier.size(30.dp))
                             else Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(iconSize))
@@ -1502,31 +1588,31 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             if (info.isNotEmpty()) Text(info, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { trackSheet = "audio"; controls = false }) {
+                        IconButton(onClick = { trackSheet = "audio"; controls = false }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(Icons.Filled.Audiotrack, "Audio", tint = Color.White, modifier = Modifier.size(iconSize))
                         }
-                        IconButton(onClick = { trackSheet = "sub"; controls = false }) {
+                        IconButton(onClick = { trackSheet = "sub"; controls = false }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(Icons.Filled.Subtitles, "Subtitles", tint = Color.White, modifier = Modifier.size(iconSize))
                         }
-                        // Tap: next aspect. Hold: pick from a list, like audio and subtitles.
+                        // Tap / D-pad center: next aspect. Long press: pick from a list, like audio and subtitles.
                         val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
                         if (!compact) Box(
-                            Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                                .pointerInput(Unit) {
-                                    detectTapGestures(
-                                        onTap = { cycleAspect(); touchTick++ },
-                                        onLongPress = {
-                                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                            trackSheet = "aspect"; controls = false
-                                        },
-                                    )
-                                },
+                            Modifier.size(48.dp)
+                                .tvFocusRing(shape = CircleShape, focusedColor = Color.White)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = { cycleAspect(); touchTick++ },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                        trackSheet = "aspect"; controls = false
+                                    },
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Filled.AspectRatio, "Aspect ratio: ${aspect.value.label}. Hold for the list.",
                                 tint = Color.White, modifier = Modifier.size(iconSize))
                         }
-                        if (!compact) IconButton(onClick = { toggleRotationLock(); touchTick++ }) {
+                        if (!compact && !tv) IconButton(onClick = { toggleRotationLock(); touchTick++ }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(
                                 if (rotationLocked.value) Icons.Filled.ScreenLockRotation else Icons.Filled.ScreenRotation,
                                 if (rotationLocked.value) "Unlock rotation" else "Lock rotation",
@@ -1545,16 +1631,16 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     val at = playlistPos.intValue
                     val gap = when { compact && episodes -> 14.dp; compact -> 40.dp; episodes -> 40.dp; else -> 56.dp }
                     Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
-                        if (episodes) IconButton(onClick = { previous(); touchTick++ }, enabled = at > 0, modifier = Modifier.size(side)) {
+                        if (episodes) IconButton(onClick = { previous(); touchTick++ }, enabled = at > 0, modifier = Modifier.size(side).tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(Icons.Filled.SkipPrevious, "Previous episode", tint = Color.White.copy(alpha = if (at > 0) 1f else 0.35f),
                                 modifier = Modifier.size(sideIcon))
                         }
-                        IconButton(onClick = { seekBy(-10); touchTick++ }, modifier = Modifier.size(side)) {
+                        IconButton(onClick = { seekBy(-10); touchTick++ }, modifier = Modifier.size(side).tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(Icons.Filled.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(sideIcon))
                         }
                         androidx.compose.material3.FilledTonalIconButton(
                             onClick = { togglePause(); touchTick++ },
-                            modifier = Modifier.size(mid),
+                            modifier = Modifier.size(mid).focusRequester(playFocus).tvFocusRing(shape = CircleShape, focusedColor = Color.White),
                             colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = Color.Black.copy(alpha = 0.4f), contentColor = Color.White),
                         ) {
@@ -1564,10 +1650,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                 else -> Icon(Icons.Filled.Pause, "Pause", modifier = Modifier.size(midIcon))
                             }
                         }
-                        IconButton(onClick = { seekBy(10); touchTick++ }, modifier = Modifier.size(side)) {
+                        IconButton(onClick = { seekBy(10); touchTick++ }, modifier = Modifier.size(side).tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(Icons.Filled.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(sideIcon))
                         }
-                        if (episodes) IconButton(onClick = { next(); touchTick++ }, enabled = at < items.size - 1, modifier = Modifier.size(side)) {
+                        if (episodes) IconButton(onClick = { next(); touchTick++ }, enabled = at < items.size - 1, modifier = Modifier.size(side).tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(Icons.Filled.SkipNext, "Next episode", tint = Color.White.copy(alpha = if (at < items.size - 1) 1f else 0.35f),
                                 modifier = Modifier.size(sideIcon))
                         }
@@ -1575,7 +1661,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
                     // Bottom: time, seek bar, then actions.
                     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(
-                        if (compact) Modifier.padding(horizontal = 8.dp) else Modifier.padding(start = 32.dp, end = 32.dp, top = 14.dp, bottom = 28.dp))) {
+                        if (compact) Modifier.padding(horizontal = 8.dp) else Modifier.padding(start = if (tv) 48.dp else 32.dp, end = if (tv) 48.dp else 32.dp, top = 14.dp, bottom = if (tv) 32.dp else 28.dp))) {
                         val shown = when {
                             sliderDragging -> sliderValue.toDouble()
                             else -> pendingSeek ?: pos
@@ -1591,7 +1677,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                 maxLines = 1)
                             Spacer(Modifier.weight(1f))
                             // Small window, then full screen in/out, side by side.
-                            if (Build.VERSION.SDK_INT >= 26) IconButton(onClick = { controls = false; enterPip() },
+                            if (Build.VERSION.SDK_INT >= 26 && !tv) IconButton(onClick = { controls = false; enterPip() },
                                 modifier = Modifier.size(if (compact) 40.dp else 44.dp)) {
                                 Icon(Icons.Filled.PictureInPictureAlt, "Picture in picture", tint = Color.White,
                                     modifier = Modifier.size(if (compact) 24.dp else 27.dp))
@@ -1612,6 +1698,15 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             onDragEnd = {
                                 pendingSeek = sliderValue.toDouble()
                                 seekTo(sliderValue.toDouble()); sliderDragging = false; endScrub(); touchTick++
+                            },
+                            onStepSeek = { deltaSeconds ->
+                                if (dur > 0) {
+                                    val target = ((pendingSeek ?: pos) + deltaSeconds).coerceIn(0.0, dur)
+                                    pendingSeek = target
+                                    prefetchFor(target, dur)
+                                    seekTo(target)
+                                    touchTick++
+                                }
                             },
                         )
                     }
@@ -1640,8 +1735,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(if (compact) 4.dp else 10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { nextCard.value = null; controls = true }) { Text("Cancel", color = Color.White) }
-                        androidx.compose.material3.Button(onClick = { switchTo(upNext) }) {
+                        TextButton(onClick = { nextCard.value = null; controls = true }, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp), focusedColor = Color.White)) { Text("Cancel", color = Color.White) }
+                        androidx.compose.material3.Button(onClick = { switchTo(upNext) }, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp), focusedColor = Color.White)) {
                             Icon(Icons.Filled.SkipNext, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Play now")
@@ -1772,12 +1867,29 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
      * what was played. Download progress is shown as a number below it.
      */
     @Composable
-    private fun SeekBar(fraction: Float, cachedFraction: Float, onDrag: (Float) -> Unit, onDragEnd: () -> Unit) {
+    private fun SeekBar(
+        fraction: Float,
+        cachedFraction: Float,
+        onDrag: (Float) -> Unit,
+        onDragEnd: () -> Unit,
+        onStepSeek: (Int) -> Unit = {},
+    ) {
         var active by remember { mutableStateOf(false) }
         val drag by rememberUpdatedState(onDrag)
         val dragEnd by rememberUpdatedState(onDragEnd)
+        val stepSeek by rememberUpdatedState(onStepSeek)
         Canvas(
             Modifier.fillMaxWidth().height(40.dp)
+                .tvFocusRing(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.0f, focusedColor = Color.White)
+                .focusable()
+                .onKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    when (ev.key) {
+                        Key.DirectionLeft -> { stepSeek(-15); true }
+                        Key.DirectionRight -> { stepSeek(15); true }
+                        else -> false
+                    }
+                }
                 .pointerInput(Unit) {
                     // One handler for tap and drag: the finger may leave the thin bar
                     // (up or down) and the seek still follows it and lands on release.
@@ -1854,6 +1966,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             }
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    .tvFocusRing(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
                                     .background(if (t.selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                                     .clickable(onClick = pick).padding(horizontal = 6.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,

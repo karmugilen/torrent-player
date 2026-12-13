@@ -157,13 +157,18 @@ fun TorrentFilesScreen(
         }
     }
 
+    val isTv = LocalIsTv.current
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (!embedded) TopAppBar(
+                modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
                 title = { Text("Details", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusRing(shape = CircleShape),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -203,7 +208,7 @@ fun TorrentFilesScreen(
         LazyColumn(
             state = rememberLazyListState(),
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = if (isTv && !embedded) 44.dp else 16.dp, vertical = if (isTv && !embedded) 12.dp else 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
@@ -656,6 +661,7 @@ private fun TorrentFileRow(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.015f)
             .clip(MaterialTheme.shapes.medium)
             .then(
                 if (rowTapPlays) Modifier.clickable(onClickLabel = "Play ${file.name}", onClick = onPlay)

@@ -63,14 +63,21 @@ fun AddSheet(
     // Only a magnet can be saved before its file list arrives.
     val canAddPending = !ready && draft != null && isMagnetLink(draft.source.trim()) && !busy && existingEntry == null && onDownload != null && engineReady
     val canDownload = !busy && (ready && selection.isNotEmpty() && !insufficientSpace || canAddPending) && existingEntry == null && onDownload != null
+    val isTv = LocalIsTv.current
+    val horizontalPad = if (isTv) 48.dp else 20.dp
     Scaffold(
         modifier = Modifier.imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
                 title = { Text("Add download", style = MaterialTheme.typography.titleLarge) },
                 actions = {
-                    IconButton(onClick = onDismiss, enabled = !busy) {
+                    IconButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.CircleShape),
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
                 },
@@ -87,7 +94,7 @@ fun AddSheet(
                 tonalElevation = 2.dp,
             ) {
                 Column(
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = horizontalPad, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("$destination · ${if (storageKnown) "${formatBytes(freeBytes)} free" else "Free space unavailable"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -136,7 +143,7 @@ fun AddSheet(
     ) { insets ->
         LazyColumn(
             Modifier.fillMaxSize().padding(insets),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
@@ -186,8 +193,9 @@ fun AddSheet(
                     Column {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), scaleOnFocus = 1.01f)
                                 .toggleable(value = selected, enabled = !busy && onToggle != null, role = Role.Checkbox) { onToggle?.invoke(file.index) }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(checked = selected, onCheckedChange = null, enabled = !busy)

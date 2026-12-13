@@ -14,6 +14,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -96,6 +101,7 @@ fun LibraryScreen(
     }
 
     val colors = MaterialTheme.colorScheme
+    val isTv = LocalIsTv.current
     val filterCounts = remember(state.library, query) {
         val searched = state.library.filterLibrary(query)
         LibraryFilter.entries.associateWith { kind -> searched.count { it.matchesFilter(kind) } }
@@ -160,6 +166,7 @@ fun LibraryScreen(
                 )
             } else {
                 TopAppBar(
+                    modifier = if (isTv) Modifier.padding(horizontal = 24.dp, vertical = 8.dp) else Modifier,
                     // Logo + name, like YouTube's header.
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -167,41 +174,59 @@ fun LibraryScreen(
                                 androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
                                 contentDescription = null,
                                 // The icon art fills the middle 60%; zoom past the padding.
-                                modifier = Modifier.size(24.dp).scale(1.7f),
+                                modifier = Modifier.size(if (isTv) 28.dp else 24.dp).scale(1.7f),
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(if (isTv) 12.dp else 8.dp))
                             Text(
                                 "Torrent Player",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 19.sp,
+                                    fontSize = if (isTv) 22.sp else 19.sp,
                                     letterSpacing = (-0.6).sp,
                                 ),
                             )
                         }
                     },
                     actions = {
-                        val layout = state.homeLayout
-                        IconButton(
-                            onClick = {
-                                onHomeLayout(
-                                    if (layout == HomeLayout.Big) HomeLayout.Small else HomeLayout.Big,
-                                )
-                            },
-                        ) {
-                            if (layout == HomeLayout.Big) {
-                                Icon(
-                                    Icons.Filled.ViewAgenda,
-                                    contentDescription = "Switch to small cards",
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Filled.ViewModule,
-                                    contentDescription = "Switch to big cards",
-                                )
+                        if (isTv) {
+                            FilledTonalButton(
+                                onClick = onAdd,
+                                enabled = state.engineReady,
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .tvFocusRing(shape = RoundedCornerShape(20.dp)),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add download", fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            val layout = state.homeLayout
+                            IconButton(
+                                onClick = {
+                                    onHomeLayout(
+                                        if (layout == HomeLayout.Big) HomeLayout.Small else HomeLayout.Big,
+                                    )
+                                },
+                                modifier = Modifier.tvFocusRing(shape = CircleShape),
+                            ) {
+                                if (layout == HomeLayout.Big) {
+                                    Icon(
+                                        Icons.Filled.ViewAgenda,
+                                        contentDescription = "Switch to small cards",
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.ViewModule,
+                                        contentDescription = "Switch to big cards",
+                                    )
+                                }
                             }
                         }
-                        IconButton(onClick = onSettings) {
+                        IconButton(
+                            onClick = onSettings,
+                            modifier = Modifier.tvFocusRing(shape = CircleShape),
+                        ) {
                             Icon(
                                 Icons.Default.Settings,
                                 contentDescription = "Settings",
@@ -217,7 +242,7 @@ fun LibraryScreen(
             }
         },
         floatingActionButton = {
-            if (!inSelectionMode) {
+            if (!inSelectionMode && !isTv) {
                 ExtendedFloatingActionButton(
                     onClick = onAdd,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
@@ -233,8 +258,140 @@ fun LibraryScreen(
             }
         },
     ) { padding ->
-        val smallLayout = state.homeLayout == HomeLayout.Small
-        LazyColumn(
+        val smallLayout = !isTv && state.homeLayout == HomeLayout.Small
+        if (isTv) {
+            val gridState = rememberLazyGridState()
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 290.dp),
+                state = gridState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentPadding = PaddingValues(horizontal = 40.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (!state.engineReady || state.restoring) {
+                    item(span = { GridItemSpan(maxLineSpan) }) { LibraryNotice(state.statusLine) }
+                }
+                state.error?.takeIf { !state.addSheetOpen }?.let {
+                    item(span = { GridItemSpan(maxLineSpan) }) { LibraryNotice(it, true) }
+                }
+                state.loadWarning?.let {
+                    item(span = { GridItemSpan(maxLineSpan) }) { LibraryNotice(it, true) }
+                }
+                activityLine?.let { line ->
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                if (state.library.size >= 4 || query.isNotEmpty() || filter != LibraryFilter.ALL) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LibraryFilter.entries.forEach { kind ->
+                                FilterChip(
+                                    selected = filter == kind,
+                                    onClick = { filter = kind },
+                                    modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
+                                    label = {
+                                        Text(
+                                            "${kind.label()} ${filterCounts[kind] ?: 0}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (visible.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 64.dp, start = 24.dp, end = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = if (state.library.isEmpty()) "No downloads yet" else filter.emptyTitle(),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = if (state.library.isEmpty()) "Add a magnet link, a link to a .torrent file, or a .torrent file from your device."
+                                    else "There are no downloads matching this filter.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (state.library.isEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Button(
+                                            onClick = onAdd,
+                                            enabled = state.engineReady,
+                                            modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
+                                        ) { Text("Add magnet or link") }
+                                        if (onOpenFile != null) {
+                                            OutlinedButton(
+                                                onClick = onOpenFile,
+                                                enabled = state.engineReady,
+                                                modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
+                                            ) { Text("Open torrent file") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                gridItems(visible, key = { it.key }) { entry ->
+                    val isSelected = entry.key in selectedKeys
+                    TorrentRow(
+                        entry = entry,
+                        layout = HomeLayout.Big,
+                        isSelected = isSelected,
+                        inSelectionMode = inSelectionMode,
+                        onToggleSelect = {
+                            selectedKeys = if (isSelected) selectedKeys - entry.key else selectedKeys + entry.key
+                        },
+                        onPause = { onPause(entry) },
+                        onResume = { onResume(entry) },
+                        onPlay = {
+                            val selectedVideos = entry.files.count {
+                                it.index in entry.selected && (it.name.isVideoName() || it.path.isVideoName())
+                            }
+                            onPlay(entry, if (selectedVideos > 1) seriesResumeIndex(entry) else null)
+                        },
+                        onOpen = {
+                            if (inSelectionMode) {
+                                selectedKeys = if (isSelected) selectedKeys - entry.key else selectedKeys + entry.key
+                            } else {
+                                onOpen(entry)
+                            }
+                        },
+                        onDelete = { onDelete(entry) },
+                        onRetry = { onRetry(entry) },
+                    )
+                }
+            }
+        } else LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
@@ -533,6 +690,7 @@ private fun TorrentRow(
     ThemedCard(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.02f)
             .combinedClickable(
                 onClick = onOpen,
                 onLongClick = onToggleSelect,

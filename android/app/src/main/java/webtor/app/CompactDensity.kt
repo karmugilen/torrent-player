@@ -12,7 +12,10 @@ import androidx.compose.ui.unit.Density
 @Composable
 fun CompactDensity(content: @Composable () -> Unit) {
     val d = LocalDensity.current
-    CompositionLocalProvider(LocalDensity provides Density(d.density * 0.9f, d.fontScale * 0.97f)) {
+    val isTv = LocalIsTv.current
+    val density = if (isTv) Density(d.density, d.fontScale * 1.12f)
+    else Density(d.density * 0.9f, d.fontScale * 0.97f)
+    CompositionLocalProvider(LocalDensity provides density) {
         content()
     }
 }

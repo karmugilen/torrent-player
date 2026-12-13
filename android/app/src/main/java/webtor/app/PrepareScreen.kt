@@ -60,13 +60,19 @@ fun PrepareScreen(
     val insufficientSpace = storageKnown && freeBytes < selectedSize
     val canChoose = ready && !draft.busy && draft.selected.isNotEmpty()
     val canStart = canChoose && (directPlayDefault || !insufficientSpace)
+    val isTv = LocalIsTv.current
+    val horizontalPad = if (isTv) 48.dp else 20.dp
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
                 title = { Text("Choose files", style = MaterialTheme.typography.titleLarge) },
                 navigationIcon = {
-                    IconButton(onClick = onCancel) {
+                    IconButton(
+                        onClick = onCancel,
+                        modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.CircleShape),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -85,7 +91,7 @@ fun PrepareScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(horizontal = horizontalPad, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (insufficientSpace) {

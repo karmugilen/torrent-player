@@ -129,11 +129,14 @@ fun SettingsScreen(
     }
     BackHandler(onBack = handleBack)
     val colors = MaterialTheme.colorScheme
+    val isTv = LocalIsTv.current
+    val horizontalPad = if (isTv) 44.dp else 16.dp
 
     Scaffold(
         containerColor = colors.background,
         topBar = {
             TopAppBar(
+                modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
                 title = {
                     Text(
                         openCategory?.title ?: "Settings",
@@ -141,7 +144,10 @@ fun SettingsScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = handleBack) {
+                    IconButton(
+                        onClick = handleBack,
+                        modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.CircleShape),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -162,7 +168,7 @@ fun SettingsScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+                contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 40.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 when (current) {
@@ -303,9 +309,11 @@ private fun SettingsHub(
     modifier: Modifier = Modifier,
     onSelect: (SettingsCategory) -> Unit,
 ) {
+    val isTv = LocalIsTv.current
+    val horizontalPad = if (isTv) 44.dp else 16.dp
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 40.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         HubGroups.forEach { (groupTitle, categories) ->
@@ -354,6 +362,7 @@ private fun HubCategoryRow(category: SettingsCategory, onClick: () -> Unit) {
         colors = RowColors,
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.01f)
             .clickable(onClick = onClick)
             .heightIn(min = 56.dp),
     )

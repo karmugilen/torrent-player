@@ -450,10 +450,12 @@ fun GaleTheme(dark: Boolean = true, theme: AppTheme = AppTheme.AMOLED,
             }
         }
     }
+    val isTv = remember(context) { context.isTvDevice() }
     CompositionLocalProvider(
         LocalAppTheme provides theme,
         LocalReducedEffects provides reducedEffects,
         LocalPieceColors provides pieceColors(theme, dark, dynamic),
+        LocalIsTv provides isTv,
     ) {
         MaterialTheme(colorScheme = colors, shapes = Shapes(), typography = Typography(), content = content)
     }
