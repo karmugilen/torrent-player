@@ -20,6 +20,7 @@
 </p>
 
 <p align="center">
+  <a href="https://play.google.com/store/apps/details?id=torrentplayer.app"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="64" alt="Get it on Google Play"></a>
   <a href="https://f-droid.org/packages/webtor.app/"><img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" height="64" alt="Get it on F-Droid"></a>
   <a href="https://github.com/karmugilen/torrent-player/releases/latest"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" height="64" alt="Get it on GitHub"></a>
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/karmugilen/torrent-player"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" height="64" alt="Get it on Obtainium"></a>
@@ -113,17 +114,18 @@
 
 | Source | Link |
 | --- | --- |
+| Google Play | [play.google.com/store/apps/details?id=torrentplayer.app](https://play.google.com/store/apps/details?id=torrentplayer.app) |
 | F-Droid | [f-droid.org/packages/webtor.app](https://f-droid.org/packages/webtor.app/) |
 | GitHub | [Latest release APK](https://github.com/karmugilen/torrent-player/releases/latest) |
 | Obtainium | [Add to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/karmugilen/torrent-player) for automatic updates from GitHub |
 
-Both are signed with the same key (`CN=Torrent Player`), so either one updates the other in place.
+F-Droid and GitHub builds are signed with the same key (`CN=Torrent Player`), so either one updates the other in place.
 
 ```bash
 adb install -r torrent-player-2.7.0.apk
 ```
 
-- Package: `webtor.app` (arm64-v8a)
+- Package: `webtor.app` (F-Droid and GitHub) / `torrentplayer.app` (Google Play), arm64-v8a
 - Requires Android 8.0 (API 26) or newer; targets Android 16 (API 36) with 16 KB page support.
 
 ### Install on your computer
