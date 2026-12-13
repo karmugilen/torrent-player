@@ -16,6 +16,7 @@
   <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+"></a>
   <a href="engine-rs"><img src="https://img.shields.io/badge/Engine-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust engine"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20MPL--2.0-blue.svg?style=flat-square" alt="License: MIT, engine MPL-2.0"></a>
+  <a href="https://buymeacoffee.com/karmugil"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee"></a>
 </p>
 
 <p align="center">
@@ -350,6 +351,7 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 - **Found a bug or want a feature?** [Open an issue](https://github.com/karmugilen/torrent-player/issues/new). Include your Android version, phone model and, if possible, the magnet of a legal test torrent.
 - **Pull requests are welcome.** Run the tests in [Building from source](#building-from-source) first.
 - **Like the app?** Star the repo and tell a friend. It helps more people find a private, open source way to stream torrents.
+- **Support development:** [Buy Me a Coffee](https://buymeacoffee.com/karmugil).
 
 ---
 
