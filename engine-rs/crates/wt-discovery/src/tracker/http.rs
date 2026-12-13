@@ -53,6 +53,7 @@ impl HttpClient {
                     .user_agent("")
                     .redirect(reqwest::redirect::Policy::limited(5))
                     .use_rustls_tls()
+                    .dns_resolver(Arc::new(crate::tracker_dns::TrackerResolver))
                     .build()
                     .map_err(|e| TrackerError::Other(e.to_string()))?,
             )

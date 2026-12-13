@@ -176,6 +176,7 @@ class MainActivity : ComponentActivity() {
                                 onDirectPlayDefault = session::setDirectPlayDefault,
                                 onPlaybackMethod = session::setPlaybackMethod,
                                 onAntiDpi = session::setAntiDpi,
+                                onTrackerDns = session::setTrackerDns,
                                 onCleanup = session::cleanupCache,
                                 onClearAll = session::requestClearAll,
                                 onStopAll = session::stopAll,
@@ -396,12 +397,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Tapping a card: a video starts playing at once on its page (video at the top, details
-     * below), like YouTube. The one already in the small window comes back instead. Anything
-     * that cannot play right now opens the plain detail page.
+     * Tapping a card: on phones and tablets a video starts playing at once on its page
+     * (video at the top on phones, split-screen on landscape tablets), like YouTube.
+     * On Android TV, open the detail page first (Netflix/Plex style) so episodes, files,
+     * pause/resume and delete remain reachable before launching fullscreen playback.
      */
     private fun openCard(entry: DownloadEntry) {
         if (PlayerActivity.expandIfPlaying(this, entry.key)) return
+        if (isTvDevice()) { session.showFiles(entry); return }
         val index = seriesResumeIndex(entry)
         val playable = index != null && entry.canPlay() && mediaType(entry) == "Video" &&
             BuiltInPlayer.enabled(this) && (!entry.checking || completedPlayFile(entry, index) != null)

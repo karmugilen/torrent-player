@@ -12,6 +12,7 @@ pub fn ensure_rustls_provider() {
 pub mod bep40;
 pub mod datagram;
 pub mod dht;
+pub mod tracker_dns;
 pub mod lsd;
 pub mod portfwd;
 pub mod status;

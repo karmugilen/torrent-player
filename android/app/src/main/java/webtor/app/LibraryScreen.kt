@@ -9,6 +9,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -28,6 +29,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -47,6 +50,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -259,15 +268,17 @@ fun LibraryScreen(
         },
     ) { padding ->
         val smallLayout = !isTv && state.homeLayout == HomeLayout.Small
-        if (isTv) {
+        val useGrid = isTv || (isTabletScreen() && !smallLayout)
+        if (useGrid) {
             val gridState = rememberLazyGridState()
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 290.dp),
+                columns = GridCells.Adaptive(minSize = if (isTv) 290.dp else 300.dp),
                 state = gridState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentPadding = PaddingValues(horizontal = 40.dp, vertical = 16.dp),
+                contentPadding = if (isTv) PaddingValues(horizontal = 40.dp, vertical = 16.dp)
+                else PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = if (inSelectionMode) 12.dp else 88.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -749,16 +760,18 @@ private fun BigTorrentRowBody(
     onDelete: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val isTv = LocalIsTv.current
     Column(
         modifier = Modifier.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // YouTube style: wide picture on top, red watched line along its bottom.
+        // On TV the whole card is a single D-pad focus target that opens the detail page.
         if (hasVideoPreview) {
             EpisodeVideoPreview(
                 entry = entry,
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                    .then(if (playEnabled) Modifier.clickable(onClick = watch) else Modifier),
+                    .then(if (playEnabled && !isTv) Modifier.clickable(onClick = watch) else Modifier),
                 large = true,
             ) {
                 val file = entry.resumeFile()
@@ -805,7 +818,8 @@ private fun BigTorrentRowBody(
                     )
                     StatusMark(entry)
                     // Material 3 tonal icon button, pill shaped: dark grey with a white icon.
-                    if (!inSelectionMode) FilledTonalIconButton(
+                    // Hidden on TV so each grid card stays a single D-pad target (Delete lives in Details).
+                    if (!inSelectionMode && !isTv) FilledTonalIconButton(
                         onClick = onDelete,
                         enabled = !busy,
                         shape = CircleShape,
@@ -1030,6 +1044,7 @@ fun VideoPreviewPager(
     frames: List<android.graphics.Bitmap>?,
     modifier: Modifier = Modifier,
     large: Boolean = false,
+    tvSlideable: Boolean = false,
 ) {
     val shape = RoundedCornerShape(if (large) 12.dp else 8.dp)
     val ready = frames.orEmpty()
@@ -1046,8 +1061,28 @@ fun VideoPreviewPager(
         return
     }
     val pager = rememberPagerState(pageCount = { ready.size })
+    val scope = rememberCoroutineScope()
+    val slideMod = if (tvSlideable && ready.size > 1) {
+        Modifier
+            .tvFocusRing(shape = shape, scaleOnFocus = 1.0f)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.DirectionLeft -> if (pager.currentPage > 0) {
+                        scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
+                        true
+                    } else false
+                    Key.DirectionRight -> if (pager.currentPage < ready.lastIndex) {
+                        scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
+                        true
+                    } else false
+                    else -> false
+                }
+            }
+    } else Modifier
     // Always start at the first picture; swipe right for the later ones.
-    Box(modifier = modifier.clip(shape)) {
+    Box(modifier = modifier.then(slideMod).clip(shape)) {
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxSize(),
@@ -1057,6 +1092,46 @@ fun VideoPreviewPager(
                 contentDescription = "${entry.title}, preview ${page + 1} of ${ready.size}",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (tvSlideable && ready.size > 1) {
+            if (pager.currentPage > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 8.dp)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous preview", tint = Color.White)
+                }
+            }
+            if (pager.currentPage < ready.lastIndex) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 8.dp)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.ChevronRight, contentDescription = "Next preview", tint = Color.White)
+                }
+            }
+            Text(
+                text = "${pager.currentPage + 1} / ${ready.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(100))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
         if (ready.size > 1) {

@@ -46,13 +46,14 @@ fun EpisodeVideoPreview(
     entry: DownloadEntry,
     modifier: Modifier = Modifier,
     large: Boolean = false,
+    tvSlideable: Boolean = false,
     /** Drawn on top of the pictures. */
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     // Always the first video's 3 frames, for a pack too.
     val frames = rememberVideoPreviews(entry, firstPreviewVideo(entry)?.index)
     Box(modifier) {
-        VideoPreviewPager(entry, frames, Modifier.fillMaxSize(), large)
+        VideoPreviewPager(entry, frames, Modifier.fillMaxSize(), large, tvSlideable)
         overlay()
     }
 }

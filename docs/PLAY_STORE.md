@@ -97,35 +97,31 @@ release) and uploads to the Play closed test with `scripts/play-upload.py`.
 ## Full description (plain text for Play)
 
 ```
-Torrent Player is a lightweight, high-performance torrent downloader and streaming engine designed specifically for Android.
+Torrent Player is a fast, modern torrent downloader and video streaming app built for Android.
 
-Download torrents directly to your local storage or stream growing video files on-the-fly using your favorite external media players.
+Watch videos right away in the built-in player, stream to your favorite external players, or download torrents straight to your device — all powered by a native Rust engine designed for instant playback and fast seeking.
 
-Core Features:
+Play Your Way:
 
-• Direct Local Storage: Single-contract download directly to local public storage (Downloads/Webtor) for straightforward file management.
-• In-Progress Video Streaming: Stream growing video files directly to external players such as VLC, Nova Video Player, MPV, or Just Player without waiting for downloads to finish.
-• Selective File Downloading: Choose specific files to prioritize or download in multi-file swarms.
-• Bitfield Piece Visualizer: Interactive real-time visualizer showing piece distribution and swarm availability.
-• Optimized Resource & Battery Usage: Adaptive polling back-off and a native Go engine with bounded preparation storage.
-• Modern Material 3 Interface: Intuitive UI with dynamic colors, dark theme support, and animated video preview cards.
-• Direct Play: Stream a video from RAM without saving the whole file. Only each video's start and end are kept (up to 1 GB) so episodes reopen fast.
-• Continue Watching and Play Next: Resume where you left off and move on to the next episode, with its start fetched in advance.
-• Fast Seeking: A small model learned on your phone predicts when each peer will deliver a block, so the data at the play position is requested from the peers likely to send it first. It runs and is stored only on the device.
-• Peer Map: Shows peer countries using an offline database bundled with the app (DB-IP Lite, CC BY 4.0). No lookup requests are made.
+• Built-in Video Player: Powered by mpv and FFmpeg for wide format and codec support. Includes gesture controls for brightness, volume, seeking, and playback speed (0.25x–4x), audio and subtitle track switching, aspect ratio modes, rotation lock, Picture-in-Picture, and a seek bar that shows buffered playback.
+• External Player Support: Prefer your own media player? Stream growing or finished video files directly to VLC, mpv, Nova Video Player, Just Player, or any other Android player, with playlists and subtitles passed along.
+• Direct Play (RAM Streaming): Stream videos from a bounded RAM cache without saving the whole file to storage. Only a small startup cache is kept on disk so episodes reopen quickly.
+• Fast Seeking: Jumping anywhere in a video prioritizes the new play position first and shifts slow blocks to faster peers, with nearby MP4/MKV keyframes fetched ahead.
+• Continue Watching & Play Next: Automatically resumes every episode where you left off and prepares the opening of the next episode in advance.
 
-Privacy & Freedom:
+Smart Downloads & Storage:
 
-• 100% Free and Open Source Software (MIT License).
-• No advertising trackers, analytics, or telemetry.
-• Zero advertisements.
-• Direct peer-to-peer swarm connectivity (DHT, UDP trackers, TCP, uTP, WebSockets, and WebRTC).
+• Direct Local Storage: Save downloads to Downloads/Webtor or any folder you choose, including an SD card — no "All files access" permission required.
+• Selective File Downloading: Pick only the files, episodes, or extras you want from multi-file torrents.
+• Native Rust Engine: Engineered for smooth performance and low battery use, supporting BitTorrent v2, BEP 55 hole punching (IPv4/IPv6), WebTorrent, DHT, PEX, and LSD.
+• Swarm Insight: Explore a live offline Peer Map showing approximate peer countries (bundled DB-IP Lite, CC BY 4.0; no lookup requests leave your device), a real-time piece heat grid, and a protocol breakdown.
+• Modern Material 3 Design: Dynamic colors from your wallpaper, light and dark modes, custom themes, and 3-frame video preview cards.
 
-Network connections:
+Privacy & Transparency:
 
-• When the app starts, the engine automatically refreshes a cached public tracker list from https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt. Successful refreshes are scheduled once per day; failed requests may be retried. This request downloads a shared list and does not send torrent hashes or user-supplied tracker URLs.
-• Up to 24 additional public BitTorrent trackers are automatically added to each non-private torrent to help discover peers. Cached and built-in fallback trackers are used when the list is unavailable. Private torrents are excluded. Torrent announces share your IP address and torrent info hash with the trackers contacted.
-• WebRTC peer connections use STUN servers operated by Google, Twilio, and Cloudflare to discover a public network address for connectivity. These providers can see the source IP address of STUN requests.
-• Seeding is on by default: after a download completes, its verified pieces are uploaded to other peers until a share ratio of 1.0 or 60 minutes of seeding, at up to 256 KiB/s and only on Wi-Fi. Seeding pauses during playback. Turn it off or change the limits in Settings, Seeding.
-• The app does not provide settings to disable public tracker-list refresh, extra public trackers, or WebRTC. This build supports arm64-v8a devices.
+• No account required, no analytics, and no telemetry.
+• Bring your own magnet links or .torrent files — Torrent Player has no built-in torrent search.
+• Network connections: On startup, the engine refreshes a cached public tracker list from https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt (once per day when successful; no torrent hashes are sent). Up to 24 additional public trackers are added to non-private torrents to help discover peers (private torrents are excluded). WebRTC peer connections use STUN servers from Google, Twilio, and Cloudflare.
+• Seeding: Enabled by default for completed downloads until a 2× share ratio or 3 hours of seeding (∞ and Forever options available), with unlimited upload while downloading and Wi-Fi-only seeding on by default. Adjust limits or turn seeding off anytime in Settings → Seeding.
+• Supports arm64-v8a devices.
 ```

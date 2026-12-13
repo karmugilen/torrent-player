@@ -193,7 +193,7 @@ Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretor
 | Download scheduling | ❌ | ✅ | ❌ | ❌ |
 | IP filtering | ❌ | ✅ | ❌ | ❌ |
 | Tracker / peer proxy | ❌ | ✅ | ✅ | ❌ |
-| Android TV | ❌ | ✅ | ✅ | ✅ |
+| Android TV | ✅ | ✅ | ✅ | ✅ |
 | Cast / DLNA / UPnP media server | ❌ | ❌ | ✅ | ❌ |
 | 35+ UI languages | ❌ | ✅ | ❌ | ❌ |
 | Remote control of a PC/NAS client | ❌ | ❌ | ❌ | ✅ |

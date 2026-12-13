@@ -279,6 +279,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     private var detailKey: String? = null
     private val isTv by lazy { isTvDevice() }
     private val pageMode get() = detailKey != null && !isTv
+    /** On landscape tablets, Fullscreen toggles split-screen vs 100% fullscreen without rotating. */
+    private val tabletFullscreen = mutableStateOf(false)
+    private fun isTablet(): Boolean = !isTv && resources.configuration.smallestScreenWidthDp >= 600
     /** After the fullscreen buttons force a side, follow the sensor again once the phone is turned that way: 1 portrait, 2 landscape. */
     @Volatile private var unlockWhen = 0
     private val orientationListener by lazy {
@@ -300,6 +303,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     private fun isLandscape() = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
     private fun setFullscreen(on: Boolean) {
+        if (isTablet() && isLandscape()) {
+            tabletFullscreen.value = on
+            return
+        }
         rotationLocked.value = false
         unlockWhen = if (on) 2 else 1
         requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -308,6 +315,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     /** Back: fullscreen goes back to the page; the page closes the video and goes to the library. */
     private fun back() {
         if (isTv || !pageMode) return close()
+        if (isTablet() && isLandscape()) {
+            if (tabletFullscreen.value) { tabletFullscreen.value = false; return }
+            (application as WebtorApp).session.closeFiles()
+            return close()
+        }
         if (isLandscape()) { setFullscreen(false); return }
         // The page and the video leave together, like leaving a detail page.
         (application as WebtorApp).session.closeFiles()
@@ -417,9 +429,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 app.session.ui.map { Look(it.darkTheme, it.appTheme, it.reducedEffects, it.dynamicColors) }
                     .distinctUntilChanged()
             }.collectAsState(app.session.ui.value.let { Look(it.darkTheme, it.appTheme, it.reducedEffects, it.dynamicColors) })
-            val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
-                android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            val full = !pageMode || landscape || inPip.value
+            val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+            val landscape = cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val tabletSplit = pageMode && !isTv && cfg.smallestScreenWidthDp >= 600 &&
+                landscape && !tabletFullscreen.value && !inPip.value
+            val full = !pageMode || inPip.value || (landscape && !tabletSplit)
             LaunchedEffect(full) {
                 WindowInsetsControllerCompat(window, window.decorView).apply {
                     if (full) hide(WindowInsetsCompat.Type.systemBars()) else show(WindowInsetsCompat.Type.systemBars())
@@ -429,7 +443,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 // How far the page has pushed the video up: 0 (all shown) down to minus its height.
                 // The video scrolls away with the page and comes back when the list is at its top.
                 val shift = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-                LaunchedEffect(full) { shift.floatValue = 0f }
+                LaunchedEffect(full, tabletSplit) { shift.floatValue = 0f }
                 androidx.compose.foundation.layout.BoxWithConstraints(
                     Modifier.fillMaxSize()
                         .background(if (full) Color.Black else MaterialTheme.colorScheme.background)
@@ -455,68 +469,93 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             }
                         }
                     }
-                    Column(Modifier.fillMaxSize().then(if (full) Modifier else Modifier.nestedScroll(scroll))) {
-                    // Same node in both layouts, so the video surface is kept, never rebuilt.
-                    // On the page its slot shrinks as the page scrolls and the video slides up out of it.
-                    Box(if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
-                        .layout { m, c ->
-                            val h = playerH.toInt()
-                            val p = m.measure(c.copy(minHeight = h, maxHeight = h))
-                            val shown = (playerH + shift.floatValue).toInt().coerceIn(0, h)
-                            layout(p.width, shown) { p.place(0, shown - h) }
-                        }
-                        .clipToBounds()) {
-                        androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-                            primary = Color.White, onPrimary = Color.Black,
-                        )) { PlayerScreen(
-                            surface = { SurfaceView(it).apply {
-                                holder.addCallback(surfaceCallback)
-                                videoView = this
-                                // Keep the PiP hint on the video's real place on screen.
-                                addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
-                                    if (l != ol || t != ot || r != or || b != ob) updatePip()
+                    // Single Layout node keeps the SurfaceView alive across phone portrait,
+                    // tablet landscape split-screen, and fullscreen without rebuilding mpv.
+                    androidx.compose.ui.layout.Layout(
+                        modifier = Modifier.fillMaxSize().then(if (full || tabletSplit) Modifier else Modifier.nestedScroll(scroll)),
+                        content = {
+                            Box(Modifier.clipToBounds()) {
+                                androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
+                                    primary = Color.White, onPrimary = Color.Black,
+                                )) { PlayerScreen(
+                                    surface = { SurfaceView(it).apply {
+                                        holder.addCallback(surfaceCallback)
+                                        videoView = this
+                                        // Keep the PiP hint on the video's real place on screen.
+                                        addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                                            if (l != ol || t != ot || r != or || b != ob) updatePip()
+                                        }
+                                    } },
+                                    onBack = ::back,
+                                    compact = !full,
+                                ) }
+                            }
+                            if (!full) {
+                                // The detail page sits below the video on phones and to the right on landscape tablets.
+                                val ui by app.session.ui.collectAsState()
+                                val entry = ui.library.find { it.key == detailKey }
+                                Box(Modifier.background(MaterialTheme.colorScheme.background)) {
+                                    if (entry != null) TorrentFilesScreen(
+                                        entry = entry,
+                                        error = ui.error,
+                                        onBack = ::back,
+                                        onPlay = ::playFile,
+                                        onToggleFile = { index -> app.session.toggleDownloadFile(entry.key, index) },
+                                        onPause = { app.session.pause(entry) },
+                                        onResume = { app.session.resume(entry) },
+                                        onDrop = { app.session.drop(entry) },
+                                        onDelete = { app.session.requestDelete(entry) },
+                                        embedded = true,
+                                        playingIndex = items.getOrNull(playlistPos.intValue)?.let { fileOf(it)?.second?.index },
+                                    )
                                 }
-                            } },
-                            onBack = ::back,
-                            compact = !full,
-                        ) }
-                    }
-                    if (!full) {
-                        // The page below the video reads the full state; it is gone in fullscreen and PiP.
-                        val ui by app.session.ui.collectAsState()
-                        val entry = ui.library.find { it.key == detailKey }
-                        Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.background)) {
-                            if (entry != null) TorrentFilesScreen(
-                                entry = entry,
-                                error = ui.error,
-                                onBack = ::back,
-                                onPlay = ::playFile,
-                                onToggleFile = { index -> app.session.toggleDownloadFile(entry.key, index) },
-                                onPause = { app.session.pause(entry) },
-                                onResume = { app.session.resume(entry) },
-                                onDrop = { app.session.drop(entry) },
-                                onDelete = { app.session.requestDelete(entry) },
-                                embedded = true,
-                                playingIndex = items.getOrNull(playlistPos.intValue)?.let { fileOf(it)?.second?.index },
-                            )
+                                ui.deleteRequest?.takeIf { it.key == detailKey }?.let { req ->
+                                    DeleteDialog(
+                                        title = req.title,
+                                        onKeepFiles = {
+                                            app.session.closeFiles()
+                                            close()
+                                            app.session.deleteKeep()
+                                        },
+                                        onEraseFiles = {
+                                            app.session.closeFiles()
+                                            close()
+                                            app.session.deleteErase()
+                                        },
+                                        onDismiss = app.session::dismissDelete,
+                                    )
+                                }
+                            }
+                        },
+                    ) { measurables, c ->
+                        val w = c.maxWidth
+                        val h = c.maxHeight
+                        when {
+                            full -> {
+                                val player = measurables[0].measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+                                layout(w, h) { player.place(0, 0) }
+                            }
+                            tabletSplit -> {
+                                val leftW = (w * 0.60f).toInt().coerceAtLeast(1)
+                                val rightW = (w - leftW).coerceAtLeast(0)
+                                val player = measurables[0].measure(androidx.compose.ui.unit.Constraints.fixed(leftW, h))
+                                val detail = measurables.getOrNull(1)?.measure(androidx.compose.ui.unit.Constraints.fixed(rightW, h))
+                                layout(w, h) {
+                                    player.place(0, 0)
+                                    detail?.place(leftW, 0)
+                                }
+                            }
+                            else -> {
+                                val ph = (w * 9f / 16f).toInt().coerceIn(1, h)
+                                val shown = (ph + shift.floatValue).toInt().coerceIn(0, ph)
+                                val player = measurables[0].measure(androidx.compose.ui.unit.Constraints.fixed(w, ph))
+                                val detail = measurables.getOrNull(1)?.measure(androidx.compose.ui.unit.Constraints.fixed(w, (h - shown).coerceAtLeast(0)))
+                                layout(w, h) {
+                                    player.place(0, shown - ph)
+                                    detail?.place(0, shown)
+                                }
+                            }
                         }
-                        ui.deleteRequest?.takeIf { it.key == detailKey }?.let { req ->
-                            DeleteDialog(
-                                title = req.title,
-                                onKeepFiles = {
-                                    app.session.closeFiles()
-                                    close()
-                                    app.session.deleteKeep()
-                                },
-                                onEraseFiles = {
-                                    app.session.closeFiles()
-                                    close()
-                                    app.session.deleteErase()
-                                },
-                                onDismiss = app.session::dismissDelete,
-                            )
-                        }
-                    }
                     }
                 }
             }
@@ -603,7 +642,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             "vo" to "null",
             "gpu-context" to "android",
             "opengl-es" to "yes",
-            "hwdec" to "mediacodec,mediacodec-copy,no",
+            // Zero-copy mediacodec (AImageReader) outputs green frames on Android emulators;
+            // keep full hardware decode on real phones and Android TVs.
+            "hwdec" to if (isAndroidEmulator()) "no" else "mediacodec,mediacodec-copy,no",
             "hwdec-codecs" to "all",
             "vd-lavc-film-grain" to "cpu",
             "ao" to "audiotrack,opensles",

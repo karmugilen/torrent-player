@@ -201,6 +201,8 @@ class LibrarySession(
                             it.name == settings.getString("playbackMethod", defaults.playbackMethod.name)
                         } ?: defaults.playbackMethod,
                         antiDpiEnabled = settings.getBoolean("antiDpiEnabled", defaults.antiDpiEnabled),
+                        dnsMode = TrackerDnsMode.parse(settings.getString("trackerDnsMode", TrackerDnsMode.System.id)),
+                        dnsCustom = settings.getString("trackerDnsCustom", "").orEmpty(),
                         networkPolicy = savedNetworkPolicy(),
                         idleDropMinutes = settings.getInt("idleDropMinutes", defaults.idleDropMinutes).coerceIn(Policy.settings.idleDropMinutes.min, Policy.settings.idleDropMinutes.max),
                         pauseOnLowBattery = pauseOnLowBattery,
@@ -251,6 +253,7 @@ class LibrarySession(
                     applySeedingSettings(force = true)
                     runCatching { withContext(io) { client.setPayloadTransfersAllowed(payloadAllowed()) } }
                     setAntiDpi(_ui.value.antiDpiEnabled)
+                    applyTrackerDns(_ui.value.dnsMode, _ui.value.dnsCustom, persist = false)
                     val nativeCache = runCatching { withContext(io) { client.getCache() } }.getOrNull()
                     if (nativeCache != null) {
                         _ui.update { it.copy(nativeCacheSummary = nativeCache) }
@@ -331,6 +334,40 @@ class LibrarySession(
     fun setReducedEffects(enabled: Boolean) {
         settings.edit().putBoolean("reducedEffects", enabled).apply()
         _ui.update { it.copy(reducedEffects = enabled) }
+    }
+
+    fun setTrackerDns(mode: TrackerDnsMode, custom: String) {
+        applyTrackerDns(mode, custom.trim(), persist = true)
+    }
+
+    private fun applyTrackerDns(mode: TrackerDnsMode, custom: String, persist: Boolean) {
+        val cleanCustom = if (mode.needsCustom) custom.trim() else ""
+        if (!_ui.value.engineReady) {
+            if (persist) {
+                settings.edit()
+                    .putString("trackerDnsMode", mode.id)
+                    .putString("trackerDnsCustom", cleanCustom)
+                    .apply()
+                _ui.update { it.copy(dnsMode = mode, dnsCustom = cleanCustom, dnsApplied = false, dnsError = null) }
+            }
+            return
+        }
+        scope.launch {
+            runCatching { withContext(io) { client.setTrackerDns(mode.id, cleanCustom) } }
+                .onSuccess {
+                    if (persist) {
+                        settings.edit()
+                            .putString("trackerDnsMode", mode.id)
+                            .putString("trackerDnsCustom", cleanCustom)
+                            .apply()
+                    }
+                    _ui.update { it.copy(dnsMode = mode, dnsCustom = cleanCustom, dnsApplied = true, dnsError = null) }
+                }
+                .onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    _ui.update { it.copy(dnsApplied = false, dnsError = readableError(failure)) }
+                }
+        }
     }
 
     fun setAntiDpi(enabled: Boolean) {

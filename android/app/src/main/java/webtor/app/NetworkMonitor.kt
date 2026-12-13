@@ -27,7 +27,8 @@ class NetworkMonitor(
             network.networkHandle,
             validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
             metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
         ),
     )

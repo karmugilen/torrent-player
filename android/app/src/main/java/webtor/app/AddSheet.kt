@@ -15,6 +15,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -65,6 +67,17 @@ fun AddSheet(
     val canDownload = !busy && (ready && selection.isNotEmpty() && !insufficientSpace || canAddPending) && existingEntry == null && onDownload != null
     val isTv = LocalIsTv.current
     val horizontalPad = if (isTv) 48.dp else 20.dp
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val primaryActionFocus = remember { FocusRequester() }
+    LaunchedEffect(ready, existingEntry != null, isTv) {
+        if (isTv && (ready || existingEntry != null)) {
+            keyboard?.hide()
+            focusManager.clearFocus()
+            delay(80)
+            runCatching { primaryActionFocus.requestFocus() }
+        }
+    }
     Scaffold(
         modifier = Modifier.imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -108,7 +121,9 @@ fun AddSheet(
                         Button(
                             onClick = { onOpenExisting?.invoke() },
                             enabled = !busy && onOpenExisting != null,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .focusRequester(primaryActionFocus)
+                                .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
                         ) {
                             Text("Open existing torrent")
                         }
@@ -118,23 +133,39 @@ fun AddSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(
-                            onClick = { if (directPlayDefault && ready) onDirectPlay?.invoke() else onDownload?.invoke() },
-                            enabled = if (directPlayDefault && ready) selection.isNotEmpty() && !busy else canDownload,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        ) {
-                            Text(if (canAddPending) "Save and wait for peers" else if (directPlayDefault) "Watch now (Direct Play)" else "Save for offline (Download)", maxLines = 1)
+                        val primaryButton: @Composable (Modifier) -> Unit = { mod ->
+                            Button(
+                                onClick = { if (directPlayDefault && ready) onDirectPlay?.invoke() else onDownload?.invoke() },
+                                enabled = if (directPlayDefault && ready) selection.isNotEmpty() && !busy else canDownload,
+                                modifier = mod.heightIn(min = 48.dp)
+                                    .focusRequester(primaryActionFocus)
+                                    .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
+                            ) {
+                                Text(if (canAddPending) "Save and wait for peers" else if (directPlayDefault) "Watch now (Direct Play)" else "Save for offline (Download)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                        if (ready) OutlinedButton(
-                            onClick = { if (directPlayDefault) onDownload?.invoke() else onDirectPlay?.invoke() },
-                            enabled = !busy && selection.isNotEmpty() && (!directPlayDefault || !insufficientSpace),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (directPlayDefault) "Save for offline (Download)" else "Watch now (Direct Play)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        val secondaryButton: @Composable (Modifier) -> Unit = { mod ->
+                            OutlinedButton(
+                                onClick = { if (directPlayDefault) onDownload?.invoke() else onDirectPlay?.invoke() },
+                                enabled = !busy && selection.isNotEmpty() && (!directPlayDefault || !insufficientSpace),
+                                modifier = mod.heightIn(min = 48.dp)
+                                    .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
+                            ) {
+                                Text(
+                                    if (directPlayDefault) "Save for offline (Download)" else "Watch now (Direct Play)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if ((isTv || isTabletScreen()) && ready) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                primaryButton(Modifier.weight(1f))
+                                secondaryButton(Modifier.weight(1f))
+                            }
+                        } else {
+                            primaryButton(Modifier.fillMaxWidth())
+                            if (ready) secondaryButton(Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -165,10 +196,10 @@ fun AddSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            TextButton(onClick = { onSelectAll?.invoke() }, enabled = !busy) { Text("Select all") }
-                            TextButton(onClick = { onSelectNone?.invoke() }, enabled = !busy) { Text("Select none") }
-                            TextButton(onClick = { onSelectVideos?.invoke() }, enabled = !busy && hasVideo) { Text("Videos") }
-                            FilterChip(selected = videosOnly, onClick = { videosOnly = !videosOnly }, label = { Text("Videos only") })
+                            TextButton(onClick = { onSelectAll?.invoke() }, enabled = !busy, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Select all") }
+                            TextButton(onClick = { onSelectNone?.invoke() }, enabled = !busy, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Select none") }
+                            TextButton(onClick = { onSelectVideos?.invoke() }, enabled = !busy && hasVideo, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Videos") }
+                            FilterChip(selected = videosOnly, onClick = { videosOnly = !videosOnly }, label = { Text("Videos only") }, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)))
                         }
                         if (hiddenByVideosOnly > 0) Text(
                             if (hiddenByVideosOnly == 1) "Videos only hides 1 file." else "Videos only hides $hiddenByVideosOnly files.",

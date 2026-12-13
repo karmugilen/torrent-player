@@ -24,7 +24,7 @@ class PolicyTest {
         assertEquals(2000, s.seedRatioMilli.default)
         assertEquals(180, s.seedTimeMinutes.default)
         assertEquals(0, s.seedUploadKiB.default)
-        assertEquals(false, s.seedWiFiOnly.default)
+        assertEquals(true, s.seedWiFiOnly.default)
         assertEquals(false, s.seedChargingOnly.default)
         assertEquals(false, s.pauseOnLowBattery.default)
         assertEquals(15, s.pauseOnLowBattery.batteryPercent)

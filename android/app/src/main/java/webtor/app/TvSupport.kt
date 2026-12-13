@@ -4,6 +4,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
@@ -22,6 +23,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -53,6 +55,18 @@ object TvMode {
 
 fun Context.isTvDevice(): Boolean = TvMode.isTv(this)
 
+/** True when running inside an Android emulator (where zero-copy MediaCodec AImageReader breaks). */
+fun isAndroidEmulator(): Boolean {
+    val fp = Build.FINGERPRINT.lowercase()
+    val hw = Build.HARDWARE.lowercase()
+    val prod = Build.PRODUCT.lowercase()
+    val model = Build.MODEL.lowercase()
+    return fp.startsWith("generic") || fp.startsWith("unknown") ||
+        hw.contains("goldfish") || hw.contains("ranchu") ||
+        prod.contains("sdk_gphone") || prod.contains("sdk_google_atv") || prod.contains("emulator") ||
+        model.contains("emulator") || model.contains("android sdk built for")
+}
+
 /**
  * Draws a crisp focus ring (and optional subtle scale) when focused via D-pad or keyboard.
  * No-op visually on touch devices until focus actually enters the element.
@@ -78,6 +92,10 @@ fun Modifier.tvFocusRing(
             else Modifier,
         )
 }
+
+/** True when running on a tablet (sw600dp+, non-TV). */
+@Composable
+fun isTabletScreen(): Boolean = !LocalIsTv.current && LocalConfiguration.current.smallestScreenWidthDp >= 600
 
 /**
  * Adds overscan-safe horizontal and vertical padding on Android TV (10-foot UI guidelines).

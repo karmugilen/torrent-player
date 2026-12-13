@@ -915,6 +915,8 @@ impl EngineServer {
             ("GET", ["settings"]) => self.handle_get_settings(),
             ("POST", ["settings"]) => self.handle_post_settings(body_str),
             ("POST", ["network"]) => self.handle_network_change(body_str),
+            ("GET", ["dns"]) => self.handle_get_dns(),
+            ("POST", ["dns"]) => self.handle_post_dns(body_str),
             ("GET", ["bypass"]) => self.handle_get_bypass(),
             ("POST", ["bypass"]) => self.handle_post_bypass(body_str),
             ("GET", ["cache"]) => self.handle_get_cache(),
@@ -2436,6 +2438,34 @@ impl EngineServer {
             200,
             serde_json::to_vec(&OkResponse { ok: true, id: None }).unwrap(),
         )
+    }
+
+    fn handle_get_dns(&self) -> (u16, Vec<u8>) {
+        let (mode, custom) = wt_core::tracker_dns::configuration();
+        (200, serde_json::to_vec(&json!({ "mode": mode, "custom": custom })).unwrap())
+    }
+
+    fn handle_post_dns(&self, body: &str) -> (u16, Vec<u8>) {
+        let req: serde_json::Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => {
+                return (
+                    400,
+                    serde_json::to_vec(&json!({ "error": "Invalid DNS settings" })).unwrap(),
+                );
+            }
+        };
+        let Some(mode) = req.get("mode").and_then(|v| v.as_str()) else {
+            return (
+                400,
+                serde_json::to_vec(&json!({ "error": "Missing DNS mode" })).unwrap(),
+            );
+        };
+        let custom = req.get("custom").and_then(|v| v.as_str()).unwrap_or("");
+        match wt_core::tracker_dns::configure(mode, custom) {
+            Ok(()) => self.handle_get_dns(),
+            Err(error) => (400, serde_json::to_vec(&json!({ "error": error })).unwrap()),
+        }
     }
 
     fn handle_get_bypass(&self) -> (u16, Vec<u8>) {

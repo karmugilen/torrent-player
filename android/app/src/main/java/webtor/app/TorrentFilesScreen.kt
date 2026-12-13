@@ -28,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -158,6 +160,13 @@ fun TorrentFilesScreen(
     }
 
     val isTv = LocalIsTv.current
+    val playFocus = remember { FocusRequester() }
+    LaunchedEffect(entry.key, isTv, embedded) {
+        if (isTv && !embedded) {
+            delay(80)
+            runCatching { playFocus.requestFocus() }
+        }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -174,22 +183,22 @@ fun TorrentFilesScreen(
                 },
                 actions = {
                     if (!busy && entry.directPlay && entry.engineId != null) {
-                        TextButton(onClick = onDrop) {
+                        TextButton(onClick = onDrop, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
                             Text("Drop")
                         }
                     }
                     if (!busy && !entry.complete && !entry.directPlay) {
                         if (entry.paused || (entry.engineId == null && entry.lifecycleState != EntryLifecycleState.DOWNLOADING)) {
-                            TextButton(onClick = onResume) {
+                            TextButton(onClick = onResume, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
                                 Text("Resume")
                             }
                         } else {
-                            TextButton(onClick = onPause) {
+                            TextButton(onClick = onPause, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
                                 Text("Pause")
                             }
                         }
                     }
-                    IconButton(onClick = onDelete, enabled = !busy) {
+                    IconButton(onClick = onDelete, enabled = !busy, modifier = Modifier.tvFocusRing(shape = CircleShape)) {
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = "Remove download",
@@ -219,6 +228,7 @@ fun TorrentFilesScreen(
                     deleteEnabled = !busy,
                     embedded = embedded,
                     playingIndex = playingIndex,
+                    playFocus = playFocus,
                     magnetAvailable = magnetUri != null,
                     copiedMagnet = copiedMagnet,
                     onShareMagnet = { magnetUri?.let { shareMagnetUri(context, it) } },
@@ -260,22 +270,26 @@ fun TorrentFilesScreen(
                             selected = fileFilter == DetailFileFilter.ALL,
                             onClick = { fileFilter = DetailFileFilter.ALL },
                             label = { Text("All") },
+                            modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                         FilterChip(
                             selected = fileFilter == DetailFileFilter.VIDEOS,
                             onClick = { fileFilter = DetailFileFilter.VIDEOS },
                             label = { Text("Videos") },
+                            modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                         FilterChip(
                             selected = fileFilter == DetailFileFilter.SUBTITLES,
                             onClick = { fileFilter = DetailFileFilter.SUBTITLES },
                             label = { Text("Subtitles") },
+                            modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                         Spacer(Modifier.width(8.dp))
                         FilterChip(
                             selected = naturalOrder,
                             onClick = { naturalOrder = !naturalOrder },
                             label = { Text(if (naturalOrder) "Episode order" else "Torrent order") },
+                            modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                     }
                 }
@@ -339,6 +353,7 @@ private fun DownloadSummary(
     onCopyMagnet: () -> Unit,
     embedded: Boolean = false,
     playingIndex: Int? = null,
+    playFocus: FocusRequester? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val isPaused = entry.paused || entry.lifecycleState == EntryLifecycleState.PAUSED ||
@@ -350,8 +365,11 @@ private fun DownloadSummary(
     }
     val label = downloadSummaryLabel(entry, error)
     val percent = (entry.progress.coerceIn(0f, 1f) * 100).toInt()
+    val isTv = LocalIsTv.current
+    val showTvPreview = isTv && !embedded && firstPreviewVideo(entry) != null
     ThemedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val summaryColumn: @Composable (Modifier) -> Unit = { colMod ->
+        Column(colMod, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // The video most people came here for: where they left off, else the main file.
             val playIndex = seriesResumeIndex(entry)
             val resume = entry.files.find { it.index == playIndex }?.takeIf { it.playbackPositionMs > 0L }
@@ -421,7 +439,9 @@ private fun DownloadSummary(
                 Button(
                     onClick = { onPlay(playIndex!!) },
                     enabled = !entry.checking || completedPlayFile(entry, playIndex!!) != null,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp)
+                        .then(if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier)
+                        .tvFocusRing(shape = RoundedCornerShape(24.dp)),
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -440,17 +460,18 @@ private fun DownloadSummary(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                TextButton(onClick = onShareMagnet, enabled = magnetAvailable) {
+                TextButton(onClick = onShareMagnet, enabled = magnetAvailable, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Share magnet")
                 }
-                TextButton(onClick = onCopyMagnet, enabled = magnetAvailable) {
+                TextButton(onClick = onCopyMagnet, enabled = magnetAvailable, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
                     Text(if (copiedMagnet) "Copied" else "Copy magnet")
                 }
                 TextButton(
                     onClick = onDelete,
                     enabled = deleteEnabled,
+                    modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -460,6 +481,24 @@ private fun DownloadSummary(
             if (!magnetAvailable) {
                 Text("Magnet link not available yet", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
+        }
+        }
+        if (showTvPreview) {
+            Row(
+                Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EpisodeVideoPreview(
+                    entry = entry,
+                    modifier = Modifier.weight(0.45f).aspectRatio(16f / 9f),
+                    large = true,
+                    tvSlideable = true,
+                )
+                summaryColumn(Modifier.weight(0.55f))
+            }
+        } else {
+            summaryColumn(Modifier.padding(12.dp))
         }
     }
 }

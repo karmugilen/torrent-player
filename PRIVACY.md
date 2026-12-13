@@ -35,9 +35,13 @@ BitTorrent is peer-to-peer. When you add or play a torrent, or seed one:
 - **WebRTC.** To connect to browser-based peers, the app asks STUN servers run
   by Google, Twilio and Cloudflare for your public address. They see your IP
   address.
+- **Optional Tracker DNS.** By default the app uses your device's system DNS.
+  If you choose a custom DNS or DNS-over-HTTPS resolver in Settings, Connections
+  (Cloudflare, Google, Quad9, AdGuard, or a custom server), tracker hostnames
+  are resolved through that server instead.
 - **Seeding.** Seeding is on by default: after a download completes, its pieces
-  are uploaded to other peers until a share ratio of 1.0 or 60 minutes, at up to
-  256 KiB/s and only on Wi-Fi. You can turn it off in Settings, Seeding.
+  are uploaded to other peers until a share ratio of 2.0 or 3 hours, only on
+  Wi-Fi (or Ethernet). You can adjust or turn it off in Settings, Seeding.
 
 Peer country flags and the peer map use an offline database bundled with the
 app (DB-IP Lite); no lookups are sent.

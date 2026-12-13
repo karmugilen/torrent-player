@@ -104,7 +104,7 @@ for so in "$T"/base/lib/*/*.so; do
     readelf -lW "$so" | awk '/LOAD/{print $NF}' | grep -qvE '^0x(4000|10000)$' && fail "$(basename "$so") is not 16 KB aligned"
 done
 rm -rf "$T"
-FEAT="$(git diff "v$OLD_NAME" -- android/app/src/main/AndroidManifest.xml | grep -E '^\+.*<uses-(feature|permission)' || true)"
+FEAT="$(git diff "v$OLD_NAME" -- android/app/src/main/AndroidManifest.xml | grep -E '^\+.*<uses-(feature|permission)' | grep -v 'android:required="false"' || true)"
 [ -z "$FEAT" ] || fail "new manifest features or permissions (Play may drop devices); check, then rerun:
 $FEAT"
 echo "bundle OK: $AAB, release key, 16 KB pages, no new features"

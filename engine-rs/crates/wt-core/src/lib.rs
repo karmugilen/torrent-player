@@ -33,6 +33,7 @@ mod webseed_download;
 pub mod wire;
 
 pub use client::ClientInner;
+pub use wt_discovery::tracker_dns;
 pub use stats::{ClientStats, ConnStats, PeerConnInfo, TorrentStats};
 pub use storage_adapter::{verify_piece_hash, MemoryClientStorage};
 pub use torrent::TorrentInner;

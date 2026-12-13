@@ -519,6 +519,9 @@ class EngineClient(
         )
     }
 
+    fun setTrackerDns(mode: String, custom: String): String =
+        post("/dns", JSONObject().put("mode", mode).put("custom", custom)).getString("mode")
+
     fun getCache(): CacheSummary {
         val json = get("/cache")
         return parseCacheSummary(json)

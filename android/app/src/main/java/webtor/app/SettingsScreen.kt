@@ -122,15 +122,21 @@ fun SettingsScreen(
     onDownloadRateKiB: (Int) -> Unit = {},
     onPauseOnLowBattery: (Boolean) -> Unit = {},
     onHomeLayout: (HomeLayout) -> Unit = {},
+    onTrackerDns: (TrackerDnsMode, String) -> Unit = { _, _ -> },
 ) {
     var openCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     val handleBack: () -> Unit = {
         if (openCategory != null) openCategory = null else onBack()
     }
-    BackHandler(onBack = handleBack)
     val colors = MaterialTheme.colorScheme
     val isTv = LocalIsTv.current
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val twoPane = isTv || (cfg.smallestScreenWidthDp >= 600 && cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
     val horizontalPad = if (isTv) 44.dp else 16.dp
+    val effectiveBack: () -> Unit = {
+        if (!twoPane && openCategory != null) openCategory = null else onBack()
+    }
+    BackHandler(onBack = effectiveBack)
 
     Scaffold(
         containerColor = colors.background,
@@ -139,13 +145,13 @@ fun SettingsScreen(
                 modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
                 title = {
                     Text(
-                        openCategory?.title ?: "Settings",
+                        if (twoPane) "Settings" else openCategory?.title ?: "Settings",
                         style = MaterialTheme.typography.titleLarge,
                     )
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = handleBack,
+                        onClick = effectiveBack,
                         modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.CircleShape),
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -159,16 +165,10 @@ fun SettingsScreen(
             )
         },
     ) { padding ->
-        val current = openCategory
-        if (current == null) {
-            SettingsHub(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                onSelect = { openCategory = it },
-            )
-        } else {
+        val categoryContent: @Composable (SettingsCategory, Modifier, PaddingValues) -> Unit = { current, mod, contentPad ->
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 40.dp),
+                modifier = mod,
+                contentPadding = contentPad,
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 when (current) {
@@ -184,7 +184,7 @@ fun SettingsScreen(
                                 onPlaybackMethod = onPlaybackMethod,
                             )
                         }
-                        item(key = "playback_power") {
+                        if (!isTv) item(key = "playback_power") {
                             PlaybackPowerSection(
                                 state = state,
                                 onPauseOnLowBattery = onPauseOnLowBattery,
@@ -192,7 +192,7 @@ fun SettingsScreen(
                         }
                     }
                     SettingsCategory.Appearance -> {
-                        item(key = "appearance_library") {
+                        if (!isTv) item(key = "appearance_library") {
                             AppearanceLibrarySection(
                                 state = state,
                                 onHomeLayout = onHomeLayout,
@@ -229,14 +229,24 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    SettingsCategory.Connections -> item(key = "connections") {
-                        ConnectionsSection(
-                            state = state,
-                            onNetworkPolicy = onNetworkPolicy,
-                            onDownloadRateKiB = onDownloadRateKiB,
-                            onMaxPeers = onMaxPeers,
-                            onMaxPeersCommit = onMaxPeersCommit,
-                        )
+                    SettingsCategory.Connections -> {
+                        item(key = "connections") {
+                            ConnectionsSection(
+                                state = state,
+                                onNetworkPolicy = onNetworkPolicy,
+                                onDownloadRateKiB = onDownloadRateKiB,
+                                onMaxPeers = onMaxPeers,
+                                onMaxPeersCommit = onMaxPeersCommit,
+                            )
+                        }
+                        item(key = "tracker_dns") {
+                            SettingsGroup("Tracker DNS") {
+                                TrackerDnsSettingsContent(
+                                    state = state,
+                                    onApply = onTrackerDns,
+                                )
+                            }
+                        }
                     }
                     SettingsCategory.Seeding -> {
                         item(key = "seeding_main") {
@@ -284,6 +294,41 @@ fun SettingsScreen(
                 }
             }
         }
+        if (twoPane) {
+            val active = openCategory ?: SettingsCategory.Playback
+            Row(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                SettingsHub(
+                    modifier = Modifier.weight(0.38f).fillMaxSize(),
+                    selected = active,
+                    contentPadding = PaddingValues(start = horizontalPad, end = 4.dp, top = 8.dp, bottom = 40.dp),
+                    onSelect = { openCategory = it },
+                )
+                categoryContent(
+                    active,
+                    Modifier.weight(0.62f).fillMaxSize(),
+                    PaddingValues(start = 4.dp, end = horizontalPad, top = 8.dp, bottom = 40.dp),
+                )
+            }
+        } else {
+            val current = openCategory
+            if (current == null) {
+                SettingsHub(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    selected = null,
+                    contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 40.dp),
+                    onSelect = { openCategory = it },
+                )
+            } else {
+                categoryContent(
+                    current,
+                    Modifier.fillMaxSize().padding(padding),
+                    PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 40.dp),
+                )
+            }
+        }
     }
 }
 
@@ -307,13 +352,13 @@ private val HubGroups = listOf(
 @Composable
 private fun SettingsHub(
     modifier: Modifier = Modifier,
+    selected: SettingsCategory? = null,
+    contentPadding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
     onSelect: (SettingsCategory) -> Unit,
 ) {
-    val isTv = LocalIsTv.current
-    val horizontalPad = if (isTv) 44.dp else 16.dp
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 40.dp),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         HubGroups.forEach { (groupTitle, categories) ->
@@ -321,7 +366,11 @@ private fun SettingsHub(
                 SettingsGroup(groupTitle) {
                     categories.forEachIndexed { index, category ->
                         if (index > 0) GroupDivider()
-                        HubCategoryRow(category = category, onClick = { onSelect(category) })
+                        HubCategoryRow(
+                            category = category,
+                            selected = category == selected,
+                            onClick = { onSelect(category) },
+                        )
                     }
                 }
             }
@@ -330,18 +379,24 @@ private fun SettingsHub(
 }
 
 @Composable
-private fun HubCategoryRow(category: SettingsCategory, onClick: () -> Unit) {
+private fun HubCategoryRow(category: SettingsCategory, selected: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     ListItem(
         leadingContent = {
             Icon(
                 imageVector = category.icon,
                 contentDescription = null,
-                tint = colors.onSurfaceVariant,
+                tint = if (selected) colors.primary else colors.onSurfaceVariant,
             )
         },
         headlineContent = {
-            Text(category.title, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            Text(
+                category.title,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (selected) colors.primary else colors.onSurface,
+            )
         },
         supportingContent = {
             Text(
@@ -352,17 +407,17 @@ private fun HubCategoryRow(category: SettingsCategory, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         },
-        trailingContent = {
+        trailingContent = if (selected) null else ({
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
                 tint = colors.onSurfaceVariant,
             )
-        },
-        colors = RowColors,
+        }),
+        colors = if (selected) ListItemDefaults.colors(containerColor = colors.primaryContainer.copy(alpha = 0.28f)) else RowColors,
         modifier = Modifier
             .fillMaxWidth()
-            .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.01f)
+            .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.0f)
             .clickable(onClick = onClick)
             .heightIn(min = 56.dp),
     )
@@ -849,6 +904,14 @@ private fun AboutSection() {
             supporting = "Licenses of the libraries the app is built with.",
             onClick = { runCatching { uri.openUri(NOTICES_URL) } },
         )
+        if (SHOW_SUPPORT_LINK) {
+            GroupDivider()
+            SettingRow(
+                title = "Support development",
+                supporting = "Buy Me a Coffee — optional tip to support the app.",
+                onClick = { runCatching { uri.openUri(SUPPORT_URL) } },
+            )
+        }
         GroupDivider()
         SettingRow(title = "Version", supporting = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
     }
@@ -947,7 +1010,12 @@ private fun SettingRow(
         colors = RowColors,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) Modifier
+                    .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.0f)
+                    .clickable(enabled = enabled, onClick = onClick)
+                else Modifier
+            )
             .heightIn(min = 56.dp),
     )
 }
@@ -970,6 +1038,7 @@ private fun SwitchSetting(title: String, supporting: String?, checked: Boolean, 
         colors = RowColors,
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.0f)
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .heightIn(min = 56.dp),
     )
@@ -1000,6 +1069,10 @@ private fun <T> ChoiceSetting(
                         onClick = { if (enabled) onSelect(value) },
                         enabled = enabled,
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                        modifier = Modifier.tvFocusRing(
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                            scaleOnFocus = 1.0f,
+                        ),
                     ) {
                         Text(label)
                     }
@@ -1016,6 +1089,10 @@ private fun <T> ChoiceSetting(
                         enabled = enabled,
                         onClick = { onSelect(value) },
                         label = { Text(label) },
+                        modifier = Modifier.tvFocusRing(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                            scaleOnFocus = 1.0f,
+                        ),
                     )
                 }
             }
@@ -1040,3 +1117,6 @@ private fun ValueBadge(text: String) {
 private const val PRIVACY_POLICY_URL = "https://github.com/karmugilen/torrent-player/blob/v2.4.0/PRIVACY.md"
 private const val SOURCE_CODE_URL = "https://github.com/karmugilen/torrent-player"
 private const val NOTICES_URL = "https://github.com/karmugilen/torrent-player/blob/v2.4.4/NOTICE.md"
+private const val SUPPORT_URL = "https://buymeacoffee.com/karmugil"
+// Shown in F-Droid / GitHub builds (webtor.app); hidden in the Google Play build (torrentplayer.app).
+private val SHOW_SUPPORT_LINK = BuildConfig.APPLICATION_ID != "torrentplayer.app"

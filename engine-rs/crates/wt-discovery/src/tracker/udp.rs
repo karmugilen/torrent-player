@@ -242,10 +242,9 @@ impl UdpClient {
         }
         // `self.host` is already `host:port` (or `[v6]:port`) from the URL parser.
         let host = self.host.clone();
-        let candidates: Vec<SocketAddr> = tokio::net::lookup_host(&host)
+        let candidates = crate::tracker_dns::resolve_tracker_endpoint(&host)
             .await
-            .map_err(|e| TrackerError::Other(format!("resolve {host}: {e}")))?
-            .collect();
+            .map_err(|e| TrackerError::Other(format!("resolve {host}: {e}")))?;
         if candidates.is_empty() {
             return Err(TrackerError::Other(format!("no addresses for {host}")));
         }
