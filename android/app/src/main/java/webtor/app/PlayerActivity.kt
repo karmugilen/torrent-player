@@ -602,7 +602,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     val stream = if (uri.scheme == "http" || uri.scheme == "https") java.net.URL(uri.toString()).openStream()
                         else if (PlaybackProvider.isOwn(uri)) PlaybackProvider.openInApp(application as WebtorApp, uri)
                         else contentResolver.openInputStream(uri)
-                    stream?.use { input -> file.outputStream().use { input.copyTo(it) } } != null
+                    stream?.use { input ->
+                        val raw = input.readBytes()
+                        file.writeBytes(normalizeSubtitleBytes(raw, name))
+                    } != null
                 }.getOrDefault(false)
                 if (!ok || !alive || episode != playlistPos.intValue) return@forEachIndexed
                 mpvSend { MPVLib.command(arrayOf("sub-add", file.path, if (i == 0 && !kept) "select" else "auto")) }
@@ -695,22 +698,13 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
 
     /**
-     * mpv's config folder with subfont.ttf: a copy of the phone's own sans font
-     * (nothing bundled). Done once; later starts reuse the file.
+     * mpv's config folder with subfont.ttf (bundled Latin/Greek/Cyrillic/Thai)
+     * and any system Thai fonts in fonts/ for explicit ASS style matches.
      */
     private fun subtitleFontDir(): java.io.File {
         val dir = java.io.File(filesDir, "mpv").apply { mkdirs() }
-        val font = java.io.File(dir, "subfont.ttf")
-        if (font.length() > 0L) return dir
-        val fonts = java.io.File("/system/fonts")
-        val pick = listOf("Roboto-Regular.ttf", "NotoSans-Regular.ttf", "DroidSans.ttf", "Roboto-Medium.ttf")
-            .map { java.io.File(fonts, it) }.firstOrNull { it.isFile && it.length() > 0L }
-            ?: fonts.listFiles { f -> f.name.endsWith(".ttf", true) && f.name.contains("Sans", true) }?.firstOrNull()
-            ?: fonts.listFiles { f -> f.name.endsWith(".ttf", true) }?.firstOrNull()
-        if (pick != null) runCatching {
-            val tmp = java.io.File(dir, "subfont.ttf.tmp")
-            pick.copyTo(tmp, overwrite = true)
-            tmp.renameTo(font)
+        runCatching {
+            installSubtitleFonts(dir, { assets.open("subfont.ttf") })
         }.onFailure { android.util.Log.w("webtor-player", "No subtitle font", it) }
         return dir
     }
@@ -2035,3 +2029,96 @@ private fun clock(seconds: Double): String = PlayerGestures.clock(seconds)
 
 /** The few settings the player's theme needs, so it skips every other state change. */
 private data class Look(val dark: Boolean, val theme: AppTheme, val reduced: Boolean, val dynamic: Boolean)
+
+private const val SUBFONT_VERSION = "2"
+private val TEXT_SUBTITLE_EXTS = setOf("srt", "ass", "ssa", "vtt", "smi", "sub")
+private val THAI_NAME_REGEX = Regex("""(^|[^a-zA-Z])(th|tha|thai)([^a-zA-Z]|$)""", RegexOption.IGNORE_CASE)
+
+/**
+ * Installs the bundled subfont.ttf (updating older unversioned installs) and copies any
+ * system Thai fonts into mpv's fonts/ directory for explicit ASS style matching.
+ */
+internal fun installSubtitleFonts(
+    mpvDir: java.io.File,
+    openSubfontAsset: () -> java.io.InputStream?,
+    systemFontsDir: java.io.File = java.io.File("/system/fonts"),
+) {
+    mpvDir.mkdirs()
+    val font = java.io.File(mpvDir, "subfont.ttf")
+    val stamp = java.io.File(mpvDir, "subfont.version")
+    val currentVersion = runCatching { stamp.readText().trim() }.getOrNull()
+    if (!font.isFile || font.length() == 0L || currentVersion != SUBFONT_VERSION) {
+        val tmp = java.io.File(mpvDir, "subfont.ttf.tmp")
+        var installed = false
+        runCatching {
+            openSubfontAsset()?.use { input ->
+                tmp.outputStream().use { input.copyTo(it) }
+                if (tmp.length() > 0L && tmp.renameTo(font)) installed = true
+            }
+        }
+        if (!installed) {
+            tmp.delete()
+            val pick = listOf("Roboto-Regular.ttf", "NotoSans-Regular.ttf", "DroidSans.ttf", "Roboto-Medium.ttf")
+                .map { java.io.File(systemFontsDir, it) }.firstOrNull { it.isFile && it.length() > 0L }
+                ?: systemFontsDir.listFiles { f -> f.name.endsWith(".ttf", true) && f.name.contains("Sans", true) }?.firstOrNull()
+                ?: systemFontsDir.listFiles { f -> f.name.endsWith(".ttf", true) }?.firstOrNull()
+            if (pick != null) {
+                pick.copyTo(tmp, overwrite = true)
+                if (tmp.length() > 0L && tmp.renameTo(font)) installed = true
+            }
+        }
+        if (installed) runCatching { stamp.writeText(SUBFONT_VERSION) }
+    }
+
+    val fontsDir = java.io.File(mpvDir, "fonts").apply { mkdirs() }
+    val thaiFonts = systemFontsDir.listFiles { f ->
+        f.isFile && f.length() > 0L && f.name.contains("Thai", ignoreCase = true) &&
+            (f.name.endsWith(".ttf", ignoreCase = true) || f.name.endsWith(".otf", ignoreCase = true))
+    }.orEmpty()
+    for (src in thaiFonts) {
+        val dst = java.io.File(fontsDir, src.name)
+        if (!dst.isFile || dst.length() != src.length()) {
+            runCatching {
+                val tmp = java.io.File(fontsDir, "${src.name}.tmp")
+                src.copyTo(tmp, overwrite = true)
+                tmp.renameTo(dst)
+            }
+        }
+    }
+}
+
+/**
+ * Converts legacy Windows-874 / TIS-620 Thai text subtitles to UTF-8 because Android's
+ * libmpv is built with iconv disabled. Already-valid UTF-8 and non-Thai files pass through.
+ */
+internal fun normalizeSubtitleBytes(
+    bytes: ByteArray,
+    fileName: String,
+    localeLanguage: String = java.util.Locale.getDefault().language,
+): ByteArray {
+    if (bytes.isEmpty()) return bytes
+    val ext = fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+    if (ext !in TEXT_SUBTITLE_EXTS) return bytes
+    val isUtf8 = runCatching {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(bytes))
+        true
+    }.getOrDefault(false)
+    if (isUtf8) return bytes
+
+    val maybeThai = localeLanguage.equals("th", ignoreCase = true) || THAI_NAME_REGEX.containsMatchIn(fileName)
+    if (!maybeThai) return bytes
+
+    val charsetName = listOf("windows-874", "x-windows-874", "TIS-620")
+        .firstOrNull { java.nio.charset.Charset.isSupported(it) } ?: return bytes
+    return runCatching {
+        val decoded = java.nio.charset.Charset.forName(charsetName).newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(bytes))
+            .toString()
+        decoded.toByteArray(Charsets.UTF_8)
+    }.getOrDefault(bytes)
+}

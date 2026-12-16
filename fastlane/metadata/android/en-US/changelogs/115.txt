@@ -1,0 +1,1 @@
+Fixed Thai subtitle rendering in the built-in player: bundled a fallback font (Roboto + Noto Sans Thai) so Thai glyphs and tone marks display alongside Latin text, copied system Thai fonts into mpv's fonts folder for ASS styles, and added automatic Windows-874 / TIS-620 to UTF-8 conversion for legacy external Thai subtitles.
