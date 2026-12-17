@@ -1,1 +1,1 @@
-Thai subtitles in the built-in player: bundled Roboto + Noto Sans Thai fallback font, system Thai fonts copied for ASS styles, and automatic Windows-874 / TIS-620 to UTF-8 conversion for legacy Thai SRT. Thanks to attajak. Removed the Buy Me a Coffee link from Settings, README, and F-Droid metadata.
+Thai subtitles in the built-in player: bundled Roboto + Noto Sans Thai fallback font, system Thai fonts copied for ASS styles, and automatic Windows-874 / TIS-620 to UTF-8 conversion for legacy Thai SRT. Thanks to attajak.

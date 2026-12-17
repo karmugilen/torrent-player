@@ -359,7 +359,7 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 
 Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player/releases).
 
-- **2.8.1**: Thai subtitles in the built-in player (bundled Roboto + Noto Sans Thai font, ASS Thai fonts, Windows-874 / TIS-620 conversion). Thanks to attajak. Buy Me a Coffee link removed from Settings, README, and F-Droid metadata.
+- **2.8.1**: Thai subtitles in the built-in player (bundled Roboto + Noto Sans Thai font, ASS Thai fonts, Windows-874 / TIS-620 conversion). Thanks to attajak.
 - **2.8.0**: Android TV / Google TV (Leanback, D-pad, overscan-safe layout), tablet split-screen player, optional Tracker DNS, Wi-Fi-only seeding on by default.
 - **2.7.0**: Settings hub → subpages with grouped Playback / Appearance / Storage / Seeding. New installs seed **2× for 3 hours** (∞ and Forever available); Wi‑Fi-only seeding defaults off; unlimited upload while downloading. Details: Delete near the player, tap a video row to play; Big/Small home. **Desktop:** smooth touchpad scrolling, swarm map, library filters, PiP, engine restart and download notifications (Linux / Windows / macOS).
 - **2.6.0**: Home cards show **3 real keyframe pictures** (swipe to browse, tap to play) fetched before download. Direct Play **pauses when you close the player**. Player: subtitles you pick show, seek bar keeps seeking off the thin bar, small player shows buffer, Fit renamed Best fit. Engine keeps video index and picture pieces across restarts; force-stop subtitle crash fixed.
