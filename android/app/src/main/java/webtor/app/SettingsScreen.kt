@@ -904,14 +904,6 @@ private fun AboutSection() {
             supporting = "Licenses of the libraries the app is built with.",
             onClick = { runCatching { uri.openUri(NOTICES_URL) } },
         )
-        if (SHOW_SUPPORT_LINK) {
-            GroupDivider()
-            SettingRow(
-                title = "Support development",
-                supporting = "Buy Me a Coffee — optional tip to support the app.",
-                onClick = { runCatching { uri.openUri(SUPPORT_URL) } },
-            )
-        }
         GroupDivider()
         SettingRow(title = "Version", supporting = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
     }
@@ -1117,6 +1109,3 @@ private fun ValueBadge(text: String) {
 private const val PRIVACY_POLICY_URL = "https://github.com/karmugilen/torrent-player/blob/v2.4.0/PRIVACY.md"
 private const val SOURCE_CODE_URL = "https://github.com/karmugilen/torrent-player"
 private const val NOTICES_URL = "https://github.com/karmugilen/torrent-player/blob/v2.4.4/NOTICE.md"
-private const val SUPPORT_URL = "https://buymeacoffee.com/karmugil"
-// Shown in F-Droid / GitHub builds (webtor.app); hidden in the Google Play build (torrentplayer.app).
-private val SHOW_SUPPORT_LINK = BuildConfig.APPLICATION_ID != "torrentplayer.app"

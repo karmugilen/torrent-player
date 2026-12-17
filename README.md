@@ -16,7 +16,6 @@
   <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+"></a>
   <a href="engine-rs"><img src="https://img.shields.io/badge/Engine-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust engine"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20MPL--2.0-blue.svg?style=flat-square" alt="License: MIT, engine MPL-2.0"></a>
-  <a href="https://buymeacoffee.com/karmugil"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee"></a>
 </p>
 
 <p align="center">
@@ -348,12 +347,11 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 
 ---
 
-## Contributing and support
+## Contributing
 
 - **Found a bug or want a feature?** [Open an issue](https://github.com/karmugilen/torrent-player/issues/new). Include your Android version, phone model and, if possible, the magnet of a legal test torrent.
 - **Pull requests are welcome.** Run the tests in [Building from source](#building-from-source) first.
 - **Like the app?** Star the repo and tell a friend. It helps more people find a private, open source way to stream torrents.
-- **Support development:** [Buy Me a Coffee](https://buymeacoffee.com/karmugil).
 
 ---
 
@@ -361,6 +359,8 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 
 Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player/releases).
 
+- **2.8.1**: Thai subtitles in the built-in player (bundled Roboto + Noto Sans Thai font, ASS Thai fonts, Windows-874 / TIS-620 conversion). Thanks to attajak. Buy Me a Coffee link removed from Settings, README, and F-Droid metadata.
+- **2.8.0**: Android TV / Google TV (Leanback, D-pad, overscan-safe layout), tablet split-screen player, optional Tracker DNS, Wi-Fi-only seeding on by default.
 - **2.7.0**: Settings hub → subpages with grouped Playback / Appearance / Storage / Seeding. New installs seed **2× for 3 hours** (∞ and Forever available); Wi‑Fi-only seeding defaults off; unlimited upload while downloading. Details: Delete near the player, tap a video row to play; Big/Small home. **Desktop:** smooth touchpad scrolling, swarm map, library filters, PiP, engine restart and download notifications (Linux / Windows / macOS).
 - **2.6.0**: Home cards show **3 real keyframe pictures** (swipe to browse, tap to play) fetched before download. Direct Play **pauses when you close the player**. Player: subtitles you pick show, seek bar keeps seeking off the thin bar, small player shows buffer, Fit renamed Best fit. Engine keeps video index and picture pieces across restarts; force-stop subtitle crash fixed.
 - **2.5.1**: AMOLED black theme (default); quieter hold-for-speed pill; Left off follows PiP.
