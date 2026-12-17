@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
@@ -53,7 +54,7 @@ internal fun TrackerDnsSettingsContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "Optional DNS resolver for HTTP/HTTPS and UDP tracker lookups. System DNS is used by default.",
+            text = stringResource(R.string.dns_intro),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -73,7 +74,7 @@ internal fun TrackerDnsSettingsContent(
                 ) {
                     RadioButton(selected = mode == option, onClick = null)
                     Spacer(Modifier.width(12.dp))
-                    Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                    Text(option.displayLabel(), style = MaterialTheme.typography.bodyLarge)
                 }
             }
         }
@@ -84,14 +85,14 @@ internal fun TrackerDnsSettingsContent(
                 singleLine = true,
                 label = {
                     Text(
-                        if (mode == TrackerDnsMode.CustomDoh) "HTTPS DoH endpoint"
-                        else "DNS server IP or IP:port"
+                        if (mode == TrackerDnsMode.CustomDoh) stringResource(R.string.dns_doh_label)
+                        else stringResource(R.string.dns_ip_label)
                     )
                 },
                 placeholder = {
                     Text(
-                        if (mode == TrackerDnsMode.CustomDoh) "https://resolver.example/dns-query"
-                        else "1.1.1.1"
+                        if (mode == TrackerDnsMode.CustomDoh) stringResource(R.string.dns_doh_placeholder)
+                        else stringResource(R.string.dns_ip_placeholder)
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -104,12 +105,12 @@ internal fun TrackerDnsSettingsContent(
                 .fillMaxWidth()
                 .tvFocusRing(scaleOnFocus = 1.0f),
         ) {
-            Text("Apply DNS")
+            Text(stringResource(R.string.dns_apply))
         }
         val statusText = when {
             state.dnsError != null -> state.dnsError
-            state.dnsApplied -> "Active: ${state.dnsMode.label}"
-            else -> "Waiting for engine…"
+            state.dnsApplied -> stringResource(R.string.dns_active, state.dnsMode.displayLabel())
+            else -> stringResource(R.string.dns_waiting)
         }
         Text(
             text = statusText,

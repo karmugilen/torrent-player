@@ -67,6 +67,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,18 +76,18 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 private enum class SettingsCategory(
-    val title: String,
-    val subtitle: String,
+    @StringRes val titleRes: Int,
+    @StringRes val subtitleRes: Int,
     val icon: ImageVector,
 ) {
-    Playback("Playback", "Video player, Direct Play, and streaming", Icons.Outlined.PlayCircle),
-    Appearance("Appearance", "Home layout, dark mode, and palette", Icons.Outlined.Palette),
-    Storage("Storage", "Save folder and memory per torrent", Icons.Outlined.Folder),
-    Connections("Connections", "Network rules, speed limit, and peers", Icons.Outlined.Public),
-    Seeding("Seeding", "Share limits, Wi-Fi, and charging", Icons.Outlined.CloudUpload),
-    Maintenance("Maintenance", "Cache, active transfers, and saved files", Icons.Outlined.Build),
-    Experimental("Experimental", "Anti-DPI and early network features", Icons.Outlined.Science),
-    About("About", "Privacy policy, source code, and version", Icons.Outlined.Info),
+    Playback(R.string.settings_playback, R.string.settings_playback_sub, Icons.Outlined.PlayCircle),
+    Appearance(R.string.settings_appearance, R.string.settings_appearance_sub, Icons.Outlined.Palette),
+    Storage(R.string.settings_storage, R.string.settings_storage_sub, Icons.Outlined.Folder),
+    Connections(R.string.settings_connections, R.string.settings_connections_sub, Icons.Outlined.Public),
+    Seeding(R.string.settings_seeding, R.string.settings_seeding_sub, Icons.Outlined.CloudUpload),
+    Maintenance(R.string.settings_maintenance, R.string.settings_maintenance_sub, Icons.Outlined.Build),
+    Experimental(R.string.settings_experimental, R.string.settings_experimental_sub, Icons.Outlined.Science),
+    About(R.string.settings_about, R.string.settings_about_sub, Icons.Outlined.Info),
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -145,7 +147,7 @@ fun SettingsScreen(
                 modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
                 title = {
                     Text(
-                        if (twoPane) "Settings" else openCategory?.title ?: "Settings",
+                        if (twoPane) stringResource(R.string.action_settings) else openCategory?.let { stringResource(it.titleRes) } ?: stringResource(R.string.action_settings),
                         style = MaterialTheme.typography.titleLarge,
                     )
                 },
@@ -154,7 +156,7 @@ fun SettingsScreen(
                         onClick = effectiveBack,
                         modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.CircleShape),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -240,7 +242,7 @@ fun SettingsScreen(
                             )
                         }
                         item(key = "tracker_dns") {
-                            SettingsGroup("Tracker DNS") {
+                            SettingsGroup(stringResource(R.string.settings_tracker_dns)) {
                                 TrackerDnsSettingsContent(
                                     state = state,
                                     onApply = onTrackerDns,
@@ -333,16 +335,16 @@ fun SettingsScreen(
 }
 
 private val HubGroups = listOf(
-    "Library & playback" to listOf(
+    R.string.settings_hub_library to listOf(
         SettingsCategory.Playback,
         SettingsCategory.Appearance,
         SettingsCategory.Storage,
     ),
-    "Network & seeding" to listOf(
+    R.string.settings_hub_network to listOf(
         SettingsCategory.Connections,
         SettingsCategory.Seeding,
     ),
-    "System" to listOf(
+    R.string.settings_hub_system to listOf(
         SettingsCategory.Maintenance,
         SettingsCategory.Experimental,
         SettingsCategory.About,
@@ -363,7 +365,7 @@ private fun SettingsHub(
     ) {
         HubGroups.forEach { (groupTitle, categories) ->
             item(key = groupTitle) {
-                SettingsGroup(groupTitle) {
+                SettingsGroup(stringResource(groupTitle)) {
                     categories.forEachIndexed { index, category ->
                         if (index > 0) GroupDivider()
                         HubCategoryRow(
@@ -391,7 +393,7 @@ private fun HubCategoryRow(category: SettingsCategory, selected: Boolean = false
         },
         headlineContent = {
             Text(
-                category.title,
+                stringResource(category.titleRes),
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 ),
@@ -400,7 +402,7 @@ private fun HubCategoryRow(category: SettingsCategory, selected: Boolean = false
         },
         supportingContent = {
             Text(
-                category.subtitle,
+                stringResource(category.subtitleRes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,
@@ -427,15 +429,15 @@ private fun HubCategoryRow(category: SettingsCategory, selected: Boolean = false
 private fun PlaybackPlayerSection() {
     val ctx = LocalContext.current
     var builtIn by remember { mutableStateOf(BuiltInPlayer.enabled(ctx)) }
-    SettingsGroup("Player") {
+    SettingsGroup(stringResource(R.string.settings_group_player)) {
         ChoiceSetting(
-            title = "Video player",
+            title = stringResource(R.string.settings_video_player),
             supporting = if (builtIn) {
-                "Built-in: plays inside this app and fetches the spot you seek to first."
+                stringResource(R.string.settings_player_builtin_sub)
             } else {
-                "External: opens VLC, MX Player or another installed app."
+                stringResource(R.string.settings_player_external_sub)
             },
-            options = Policy.settings.builtInPlayer.options.zip(Policy.settings.builtInPlayer.optionLabels),
+            options = Policy.settings.builtInPlayer.options.withLocalizedLabels(Policy.settings.builtInPlayer.optionLabels),
             selected = builtIn,
             onSelect = { builtIn = it; BuiltInPlayer.setEnabled(ctx, it) },
         )
@@ -443,13 +445,13 @@ private fun PlaybackPlayerSection() {
             GroupDivider()
             var remember by remember { mutableStateOf(BuiltInPlayer.rememberBrightness(ctx)) }
             ChoiceSetting(
-                title = "Remember brightness",
+                title = stringResource(R.string.settings_remember_brightness),
                 supporting = if (remember) {
-                    "Every video opens at the brightness you last set in the player."
+                    stringResource(R.string.settings_remember_brightness_on)
                 } else {
-                    "The player starts at your phone's brightness."
+                    stringResource(R.string.settings_remember_brightness_off)
                 },
-                options = listOf(false to "Off", true to "On"),
+                options = listOf(false to stringResource(R.string.settings_off), true to stringResource(R.string.settings_on)),
                 selected = remember,
                 onSelect = { remember = it; BuiltInPlayer.setRememberBrightness(ctx, it) },
             )
@@ -464,36 +466,36 @@ private fun PlaybackAddingSection(
     onIdleDropMinutes: (Int) -> Unit,
     onPlaybackMethod: (PlaybackMethod) -> Unit,
 ) {
-    SettingsGroup("Adding & streaming") {
+    SettingsGroup(stringResource(R.string.settings_group_adding)) {
         ChoiceSetting(
-            title = "When adding a torrent",
+            title = stringResource(R.string.settings_when_adding),
             supporting = if (state.directPlayDefault) {
-                "Direct Play streams the video from RAM and saves only what makes it open fast."
+                stringResource(R.string.settings_when_adding_direct)
             } else {
-                "Download saves the selected files for offline play."
-            } + " Both stay available each time.",
-            options = Policy.settings.directPlayDefault.options.zip(Policy.settings.directPlayDefault.optionLabels),
+                stringResource(R.string.settings_when_adding_download)
+            },
+            options = Policy.settings.directPlayDefault.options.withLocalizedLabels(Policy.settings.directPlayDefault.optionLabels),
             selected = state.directPlayDefault,
             onSelect = onDirectPlayDefault,
         )
         GroupDivider()
         ChoiceSetting(
-            title = "Stop idle Direct Play",
-            supporting = "Frees memory when the player is closed and nothing has played for this long. Play starts it again.",
-            options = Policy.settings.idleDropMinutes.options.zip(Policy.settings.idleDropMinutes.optionLabels),
+            title = stringResource(R.string.settings_idle_direct_play),
+            supporting = stringResource(R.string.settings_idle_direct_play_sub),
+            options = Policy.settings.idleDropMinutes.options.withLocalizedLabels(Policy.settings.idleDropMinutes.optionLabels),
             selected = state.idleDropMinutes,
             onSelect = onIdleDropMinutes,
         )
         GroupDivider()
         ChoiceSetting(
-            title = "How players get the video",
+            title = stringResource(R.string.settings_how_players),
             supporting = if (state.playbackMethod == PlaybackMethod.CONTENT_URI) {
-                "File proxy: the older way, through Android's file access. Try it if a player cannot open the stream."
+                stringResource(R.string.settings_how_players_file)
             } else {
-                "Stream: the player reads from the engine on this phone. Fastest seeking."
-            } + " Finished downloads always open from the saved file.",
+                stringResource(R.string.settings_how_players_stream)
+            },
             options = Policy.settings.playbackMethod.options.map(PlaybackMethod::valueOf)
-                .zip(Policy.settings.playbackMethod.optionLabels),
+                .withLocalizedLabels(Policy.settings.playbackMethod.optionLabels),
             selected = state.playbackMethod,
             onSelect = onPlaybackMethod,
         )
@@ -505,13 +507,13 @@ private fun PlaybackPowerSection(
     state: UiState,
     onPauseOnLowBattery: (Boolean) -> Unit,
 ) {
-    SettingsGroup("Power") {
+    SettingsGroup(stringResource(R.string.settings_group_power)) {
         SwitchSetting(
-            title = "Pause on low battery",
+            title = stringResource(R.string.settings_pause_battery),
             supporting = if (state.batteryPaused) {
-                "Paused now: battery is under ${Policy.settings.pauseOnLowBattery.batteryPercent}% and the phone is not charging."
+                stringResource(R.string.settings_pause_battery_now, Policy.settings.pauseOnLowBattery.batteryPercent)
             } else {
-                "Stops torrent data and playback under ${Policy.settings.pauseOnLowBattery.batteryPercent}% battery unless the phone is charging."
+                stringResource(R.string.settings_pause_battery_sub, Policy.settings.pauseOnLowBattery.batteryPercent)
             },
             checked = state.pauseOnLowBattery,
             onCheckedChange = onPauseOnLowBattery,
@@ -524,14 +526,14 @@ private fun AppearanceLibrarySection(
     state: UiState,
     onHomeLayout: (HomeLayout) -> Unit,
 ) {
-    SettingsGroup("Library") {
+    SettingsGroup(stringResource(R.string.settings_group_library)) {
         ChoiceSetting(
-            title = "Home layout",
+            title = stringResource(R.string.settings_home_layout),
             supporting = when (state.homeLayout) {
-                HomeLayout.Big -> "Large picture cards on the library."
-                HomeLayout.Small -> "Denser rows with thumbnail, title, and status."
+                HomeLayout.Big -> stringResource(R.string.settings_home_big_sub)
+                HomeLayout.Small -> stringResource(R.string.settings_home_small_sub)
             },
-            options = listOf(HomeLayout.Big to "Big", HomeLayout.Small to "Small"),
+            options = listOf(HomeLayout.Big to stringResource(R.string.layout_big), HomeLayout.Small to stringResource(R.string.layout_small)),
             selected = state.homeLayout,
             onSelect = onHomeLayout,
             segmented = true,
@@ -546,26 +548,26 @@ private fun AppearanceThemeSection(
     onDynamicColors: (Boolean) -> Unit,
     onAppTheme: (AppTheme) -> Unit,
 ) {
-    SettingsGroup("Theme") {
-        SwitchSetting("Dark mode", null, state.darkTheme, onDarkTheme)
+    SettingsGroup(stringResource(R.string.settings_group_theme)) {
+        SwitchSetting(stringResource(R.string.settings_dark_mode), null, state.darkTheme, onDarkTheme)
         GroupDivider()
         SwitchSetting(
-            title = "Wallpaper colors",
-            supporting = "Android 12 and newer. Off uses the palette below.",
+            title = stringResource(R.string.settings_wallpaper_colors),
+            supporting = stringResource(R.string.settings_wallpaper_colors_sub),
             checked = state.dynamicColors,
             onCheckedChange = onDynamicColors,
         )
         GroupDivider()
         ChoiceSetting(
-            title = "Palette",
+            title = stringResource(R.string.settings_palette),
             supporting = when {
-                state.dynamicColors -> "Turn off wallpaper colors to choose one."
+                state.dynamicColors -> stringResource(R.string.settings_palette_dynamic)
                 state.appTheme == AppTheme.WADA ->
-                    "Grenadine Pink, Naples Yellow and Deep Slate Green, combination 166 in Sanzo Wada's A Dictionary of Color Combinations."
+                    stringResource(R.string.settings_palette_wada)
                 else -> null
             },
             options = Policy.settings.appTheme.options.map(AppTheme::valueOf)
-                .zip(Policy.settings.appTheme.optionLabels),
+                .withLocalizedLabels(Policy.settings.appTheme.optionLabels),
             selected = state.appTheme.takeIf { !state.dynamicColors },
             enabled = !state.dynamicColors,
             onSelect = onAppTheme,
@@ -578,8 +580,8 @@ private fun AppearanceMotionSection(
     state: UiState,
     onReducedEffects: (Boolean) -> Unit,
 ) {
-    SettingsGroup("Motion") {
-        SwitchSetting("Reduce motion", "Fewer animations.", state.reducedEffects, onReducedEffects)
+    SettingsGroup(stringResource(R.string.settings_group_motion)) {
+        SwitchSetting(stringResource(R.string.settings_reduce_motion), stringResource(R.string.settings_reduce_motion_sub), state.reducedEffects, onReducedEffects)
     }
 }
 
@@ -595,18 +597,18 @@ private fun StorageFolderSection(
     val storageFraction = if (storageKnown) {
         (state.managedBytes.toFloat() / totalStorage.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    SettingsGroup("Folder") {
+    SettingsGroup(stringResource(R.string.settings_group_folder)) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Save folder", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                    Text(stringResource(R.string.settings_save_folder), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
                     Text(state.storageFolderName, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
                 Spacer(Modifier.width(12.dp))
-                OutlinedButton(onClick = onPickFolder, contentPadding = CompactButtonPadding) { Text("Change") }
+                OutlinedButton(onClick = onPickFolder, contentPadding = CompactButtonPadding) { Text(stringResource(R.string.action_change)) }
             }
             if (storageKnown) {
                 LinearProgressIndicator(
@@ -618,9 +620,9 @@ private fun StorageFolderSection(
             }
             Text(
                 if (storageKnown) {
-                    "${formatBytes(state.managedBytes)} used by downloads · ${formatBytes(state.freeBytes)} free"
+                    stringResource(R.string.settings_storage_used, formatBytes(state.managedBytes), formatBytes(state.freeBytes))
                 } else {
-                    "Free space unavailable"
+                    stringResource(R.string.settings_free_unavailable)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -636,13 +638,13 @@ private fun StorageFolderSection(
                         OutlinedButton(
                             onClick = onPickFolder,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onErrorContainer),
-                        ) { Text("Choose the folder again") }
+                        ) { Text(stringResource(R.string.settings_choose_folder_again)) }
                     }
                 }
             }
             if (state.hasCustomFolder) {
                 TextButton(onClick = onClearFolder, contentPadding = PaddingValues(0.dp)) {
-                    Text("Use Downloads/Webtor again")
+                    Text(stringResource(R.string.settings_use_default_folder))
                 }
             }
         }
@@ -661,18 +663,18 @@ private fun StorageMemorySection(
         mutableFloatStateOf(ramCacheStepIndex(state.ramCacheMiB).toFloat())
     }
     val ramDraft = RAM_CACHE_STEPS_MIB[ramStep.roundToInt().coerceIn(RAM_CACHE_STEPS_MIB.indices)]
-    SettingsGroup("Memory") {
+    SettingsGroup(stringResource(R.string.settings_group_memory)) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Memory per torrent", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                    Text(stringResource(R.string.settings_memory_per_torrent), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
                     Text(
                         if (state.ramCacheAuto) {
-                            "Auto picks a size from free memory. Move the slider to set your own."
+                            stringResource(R.string.settings_memory_auto)
                         } else {
-                            "Used for downloads and Direct Play. Smaller keeps seeking quick."
+                            stringResource(R.string.settings_memory_manual)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -691,7 +693,7 @@ private fun StorageMemorySection(
                 steps = RAM_CACHE_STEPS_MIB.size - 2,
                 modifier = Modifier.fillMaxWidth(),
             )
-            FilterChip(selected = state.ramCacheAuto, onClick = onAutoRamCache, label = { Text("Auto") })
+            FilterChip(selected = state.ramCacheAuto, onClick = onAutoRamCache, label = { Text(stringResource(R.string.settings_auto)) })
         }
     }
 }
@@ -707,19 +709,19 @@ private fun ConnectionsSection(
     val colors = MaterialTheme.colorScheme
     SettingsCard {
         ChoiceSetting(
-            title = "Transfer on",
+            title = stringResource(R.string.settings_transfer_on),
             supporting = state.networkReason?.takeIf { !state.networkAllowed }
-                ?: "Torrent data waits until the network matches.",
+                ?: stringResource(R.string.settings_transfer_on_sub),
             options = Policy.settings.networkPolicy.options.map(TransferNetworkPolicy::valueOf)
-                .zip(Policy.settings.networkPolicy.optionLabels),
+                .withLocalizedLabels(Policy.settings.networkPolicy.optionLabels),
             selected = state.networkPolicy,
             onSelect = onNetworkPolicy,
         )
         GroupDivider()
         ChoiceSetting(
-            title = "Download speed limit",
+            title = stringResource(R.string.settings_download_limit),
             supporting = null,
-            options = Policy.settings.downloadRateKiB.options.zip(Policy.settings.downloadRateKiB.optionLabels),
+            options = Policy.settings.downloadRateKiB.options.withLocalizedLabels(Policy.settings.downloadRateKiB.optionLabels),
             selected = state.downloadRateKiB,
             onSelect = onDownloadRateKiB,
         )
@@ -729,9 +731,9 @@ private fun ConnectionsSection(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Peers per torrent", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+                    Text(stringResource(R.string.settings_peers_per_torrent), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
                     Text(
-                        "More peers can be faster and use more battery.",
+                        stringResource(R.string.settings_peers_sub),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -748,11 +750,11 @@ private fun ConnectionsSection(
         }
         GroupDivider()
         SettingRow(
-            title = "Incoming port",
+            title = stringResource(R.string.settings_incoming_port),
             supporting = if (state.listenPort > 0) {
-                "${state.listenPort}, forwarded by the router when it allows it."
+                stringResource(R.string.settings_incoming_port_ready, state.listenPort)
             } else {
-                "Not ready yet."
+                stringResource(R.string.settings_incoming_port_wait)
             },
         )
     }
@@ -763,10 +765,10 @@ private fun SeedingMainSection(
     state: UiState,
     onSeeding: (Boolean) -> Unit,
 ) {
-    SettingsGroup("Seeding") {
+    SettingsGroup(stringResource(R.string.settings_seeding)) {
         SwitchSetting(
-            title = "Seed finished downloads",
-            supporting = "While a torrent is still downloading, the app already uploads pieces back to the swarm with no speed cap. Turn this on to keep sharing after it finishes, until a limit below. Pauses while a video plays.",
+            title = stringResource(R.string.settings_seed_finished),
+            supporting = stringResource(R.string.settings_seed_finished_sub),
             checked = state.seedingEnabled,
             onCheckedChange = onSeeding,
         )
@@ -779,27 +781,27 @@ private fun SeedingLimitsSection(
     onSeedRatio: (Int) -> Unit,
     onSeedTime: (Int) -> Unit,
 ) {
-    SettingsGroup("Limits") {
+    SettingsGroup(stringResource(R.string.settings_group_limits)) {
         ChoiceSetting(
-            title = "Stop at share ratio",
+            title = stringResource(R.string.settings_stop_ratio),
             supporting = if (state.seedRatioMilli == 0) {
-                "Never stops for ratio. Pick Forever below to keep sharing with no time stop."
+                stringResource(R.string.settings_stop_ratio_never)
             } else {
-                "Applies after a download finishes. Upload speed is unlimited."
+                stringResource(R.string.settings_stop_ratio_sub)
             },
-            options = Policy.settings.seedRatioMilli.options.zip(Policy.settings.seedRatioMilli.optionLabels),
+            options = Policy.settings.seedRatioMilli.options.withLocalizedLabels(Policy.settings.seedRatioMilli.optionLabels),
             selected = state.seedRatioMilli,
             onSelect = onSeedRatio,
         )
         GroupDivider()
         ChoiceSetting(
-            title = "Or after seeding for",
+            title = stringResource(R.string.settings_or_after),
             supporting = if (state.seedTimeMinutes == 0) {
-                "Never stops for time."
+                stringResource(R.string.settings_or_after_never)
             } else {
                 null
             },
-            options = Policy.settings.seedTimeMinutes.options.zip(Policy.settings.seedTimeMinutes.optionLabels),
+            options = Policy.settings.seedTimeMinutes.options.withLocalizedLabels(Policy.settings.seedTimeMinutes.optionLabels),
             selected = state.seedTimeMinutes,
             onSelect = onSeedTime,
         )
@@ -812,10 +814,10 @@ private fun SeedingConditionsSection(
     onSeedWiFi: (Boolean) -> Unit,
     onSeedCharging: (Boolean) -> Unit,
 ) {
-    SettingsGroup("When to seed") {
-        SwitchSetting("Only on Wi-Fi", null, state.seedWiFiOnly, onSeedWiFi)
+    SettingsGroup(stringResource(R.string.settings_when_to_seed)) {
+        SwitchSetting(stringResource(R.string.settings_wifi_only), null, state.seedWiFiOnly, onSeedWiFi)
         GroupDivider()
-        SwitchSetting("Only while charging", null, state.seedChargingOnly, onSeedCharging)
+        SwitchSetting(stringResource(R.string.settings_charging_only), null, state.seedChargingOnly, onSeedCharging)
     }
 }
 
@@ -830,24 +832,24 @@ private fun MaintenanceRoutineSection(
         (state.nativeCacheSummary?.categories?.sumOf { it.reclaimableBytes } ?: 0L)
     val hasActiveTransfers = state.library.any { it.engineId != null && !it.isDeleting }
 
-    SettingsGroup("Routine") {
+    SettingsGroup(stringResource(R.string.settings_group_routine)) {
         SettingRow(
-            title = "Clear cache",
-            supporting = "${formatBytes(reclaimable)} of previews and engine caches. Saved downloads are kept.",
+            title = stringResource(R.string.settings_clear_cache),
+            supporting = stringResource(R.string.settings_clear_cache_sub, formatBytes(reclaimable)),
             enabled = reclaimable > 0L,
             onClick = onCleanup,
         )
         GroupDivider()
         SettingRow(
-            title = "Stop all transfers",
-            supporting = "Disconnects peers. Saved files are kept.",
+            title = stringResource(R.string.settings_stop_all),
+            supporting = stringResource(R.string.settings_stop_all_sub),
             enabled = hasActiveTransfers,
             onClick = onStopAll,
         )
         GroupDivider()
         SettingRow(
-            title = "Shut down",
-            supporting = "Stops transfers and closes the app.",
+            title = stringResource(R.string.settings_shut_down),
+            supporting = stringResource(R.string.settings_shut_down_sub),
             onClick = onStopAllAndExit,
         )
     }
@@ -855,10 +857,10 @@ private fun MaintenanceRoutineSection(
 
 @Composable
 private fun MaintenanceDangerSection(onClearAll: () -> Unit) {
-    SettingsGroup("Danger") {
+    SettingsGroup(stringResource(R.string.settings_group_danger)) {
         SettingRow(
-            title = "Delete all downloaded files",
-            supporting = "Permanently erases every saved download from this phone after you confirm. The library list stays.",
+            title = stringResource(R.string.settings_delete_all),
+            supporting = stringResource(R.string.settings_delete_all_sub),
             onClick = onClearAll,
         )
     }
@@ -868,14 +870,14 @@ private fun MaintenanceDangerSection(onClearAll: () -> Unit) {
 private fun ExperimentalSection(state: UiState, onAntiDpi: (Boolean) -> Unit) {
     SettingsCard {
         SwitchSetting(
-            title = "Anti-DPI",
+            title = stringResource(R.string.settings_anti_dpi),
             supporting = when {
                 !state.antiDpiEnabled ->
-                    "For networks that block torrents. Not working in this version yet."
-                state.bypassStatus?.error != null -> "Not running: ${state.bypassStatus.error}."
+                    stringResource(R.string.settings_anti_dpi_off)
+                state.bypassStatus?.error != null -> stringResource(R.string.settings_anti_dpi_error, state.bypassStatus.error ?: "")
                 state.bypassStatus?.active == true ->
-                    "On for new TCP peer connections. It does not hide your address."
-                else -> "Turning on…"
+                    stringResource(R.string.settings_anti_dpi_on)
+                else -> stringResource(R.string.settings_anti_dpi_starting)
             },
             checked = state.antiDpiEnabled,
             onCheckedChange = onAntiDpi,
@@ -888,24 +890,24 @@ private fun AboutSection() {
     val uri = LocalUriHandler.current
     SettingsCard {
         SettingRow(
-            title = "Privacy policy",
-            supporting = "Nothing is collected. Lists every connection the app makes.",
+            title = stringResource(R.string.settings_privacy),
+            supporting = stringResource(R.string.settings_privacy_sub),
             onClick = { runCatching { uri.openUri(PRIVACY_POLICY_URL) } },
         )
         GroupDivider()
         SettingRow(
-            title = "Source code",
-            supporting = "Free and open source.",
+            title = stringResource(R.string.settings_source),
+            supporting = stringResource(R.string.settings_source_sub),
             onClick = { runCatching { uri.openUri(SOURCE_CODE_URL) } },
         )
         GroupDivider()
         SettingRow(
-            title = "Open source licenses",
-            supporting = "Licenses of the libraries the app is built with.",
+            title = stringResource(R.string.settings_licenses),
+            supporting = stringResource(R.string.settings_licenses_sub),
             onClick = { runCatching { uri.openUri(NOTICES_URL) } },
         )
         GroupDivider()
-        SettingRow(title = "Version", supporting = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        SettingRow(title = stringResource(R.string.settings_version), supporting = stringResource(R.string.settings_version_value, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
     }
 }
 

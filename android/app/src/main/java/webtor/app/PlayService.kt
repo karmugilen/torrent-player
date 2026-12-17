@@ -43,6 +43,8 @@ class PlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        title = getString(R.string.app_name)
+        text = getString(R.string.notif_restoring)
         createChannel()
     }
 
@@ -56,7 +58,7 @@ class PlayService : Service() {
                 START_NOT_STICKY
             }
             ACTION_STOP -> {
-                text = if (isMultiple) "Pausing downloads…" else "Pausing download…"
+                text = if (isMultiple) getString(R.string.notif_pausing_all) else getString(R.string.notif_pausing)
                 showForeground(notification(commandInProgress = true))
                 val session = (application as? WebtorApp)?.session
                 if (session == null) stop(this) else session.pauseFromNotification()
@@ -165,7 +167,7 @@ class PlayService : Service() {
             flags,
         )
         val stop = serviceAction(ACTION_STOP, REQUEST_STOP, flags)
-        val stopLabel = if (isMultiple) "Stop all" else "Stop"
+        val stopLabel = if (isMultiple) getString(R.string.notif_stop_all) else getString(R.string.notif_stop)
 
         val minimal = playbackOnly || streaming
         return NotificationCompat.Builder(this, if (minimal) PLAYBACK_CHANNEL else CHANNEL)
@@ -212,8 +214,8 @@ class PlayService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL) == null) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Torrent download progress and controls"
+                NotificationChannel(CHANNEL, getString(R.string.notif_channel_downloads), NotificationManager.IMPORTANCE_LOW).apply {
+                    description = getString(R.string.notif_channel_downloads_desc)
                     setShowBadge(false)
                 },
             )
@@ -223,8 +225,8 @@ class PlayService : Service() {
         // once a channel exists.
         if (manager.getNotificationChannel(PLAYBACK_CHANNEL) == null) {
             manager.createNotificationChannel(
-                NotificationChannel(PLAYBACK_CHANNEL, "Direct Play", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "Shown quietly while a video streams"
+                NotificationChannel(PLAYBACK_CHANNEL, getString(R.string.notif_channel_direct_play), NotificationManager.IMPORTANCE_MIN).apply {
+                    description = getString(R.string.notif_channel_direct_play_desc)
                     setShowBadge(false)
                 },
             )
@@ -236,15 +238,15 @@ class PlayService : Service() {
             runCatching {
                 val manager = ctx.getSystemService(NotificationManager::class.java)
                 if (Build.VERSION.SDK_INT >= 33 && manager.areNotificationsEnabled().not()) return
-                val channel = NotificationChannel("webtor-complete", "Completed downloads", NotificationManager.IMPORTANCE_DEFAULT)
+                val channel = NotificationChannel("webtor-complete", ctx.getString(R.string.notif_channel_complete), NotificationManager.IMPORTANCE_DEFAULT)
                 manager.createNotificationChannel(channel)
                 val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 val open = PendingIntent.getActivity(ctx, entry.key.hashCode(), Intent(ctx, MainActivity::class.java).putExtra("open_key", entry.key), flags)
                 // The title stays off the lock screen; the public version is redacted.
                 val redacted = NotificationCompat.Builder(ctx, "webtor-complete")
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                    .setContentTitle("Download complete")
-                    .setContentText(COMPLETED_PUBLIC_TEXT)
+                    .setContentTitle(ctx.getString(R.string.notif_complete_title))
+                    .setContentText(ctx.getString(R.string.notif_complete_public))
                     .build()
                 manager.notify(
                     entry.key.hashCode(),
@@ -252,7 +254,7 @@ class PlayService : Service() {
                         .setSilent(true)
                         .setOnlyAlertOnce(true)
                         .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                        .setContentTitle("Download complete")
+                        .setContentTitle(ctx.getString(R.string.notif_complete_title))
                         .setContentText(completedText(entry))
                         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                         .setPublicVersion(redacted)
@@ -269,9 +271,9 @@ class PlayService : Service() {
             runCatching {
                 val manager = ctx.getSystemService(NotificationManager::class.java)
                 if (Build.VERSION.SDK_INT >= 33 && manager.areNotificationsEnabled().not()) return
-                manager.createNotificationChannel(NotificationChannel("webtor-complete", "Completed downloads", NotificationManager.IMPORTANCE_DEFAULT))
+                manager.createNotificationChannel(NotificationChannel("webtor-complete", ctx.getString(R.string.notif_channel_complete), NotificationManager.IMPORTANCE_DEFAULT))
                 val open = PendingIntent.getActivity(ctx, REQUEST_OPEN, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                manager.notify(NOTIF_TIMEOUT_ID, NotificationCompat.Builder(ctx, "webtor-complete").setSilent(true).setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle("Transfers stopped in the background").setContentText("Android allows 6 hours a day. Open Torrent Player to continue.").setContentIntent(open).setAutoCancel(true).build())
+                manager.notify(NOTIF_TIMEOUT_ID, NotificationCompat.Builder(ctx, "webtor-complete").setSilent(true).setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle(ctx.getString(R.string.notif_timeout_title)).setContentText(ctx.getString(R.string.notif_timeout_body)).setContentIntent(open).setAutoCancel(true).build())
             }
         }
         const val ACTION_STOP = "webtor.app.STOP"
@@ -298,7 +300,7 @@ class PlayService : Service() {
             title: String,
             progress: Int = 0,
             paused: Boolean = false,
-            text: String = "Downloading",
+            text: String = ctx.getString(R.string.state_downloading),
             multiple: Boolean = false,
             playbackOnly: Boolean = false,
             streaming: Boolean = false,

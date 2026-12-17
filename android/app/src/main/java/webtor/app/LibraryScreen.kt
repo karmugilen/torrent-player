@@ -58,6 +58,7 @@ import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -131,14 +132,14 @@ fun LibraryScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            "${selectedKeys.size} selected",
+                            stringResource(R.string.library_n_selected, selectedKeys.size),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,
                         )
                     },
                     navigationIcon = {
                         IconButton(onClick = { selectedKeys = emptySet() }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_clear_selection))
                         }
                     },
                     actions = {
@@ -150,7 +151,7 @@ fun LibraryScreen(
                             colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer),
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text("Pause", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.action_pause), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         TextButton(
                             onClick = {
@@ -160,10 +161,10 @@ fun LibraryScreen(
                             colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer),
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text("Resume", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.action_resume), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         IconButton(onClick = { showBatchDeleteDialog = true }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete selected")
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_delete_selected))
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -187,7 +188,7 @@ fun LibraryScreen(
                             )
                             Spacer(Modifier.width(if (isTv) 12.dp else 8.dp))
                             Text(
-                                "Torrent Player",
+                                stringResource(R.string.app_name),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = if (isTv) 22.sp else 19.sp,
@@ -207,7 +208,7 @@ fun LibraryScreen(
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Add download", fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.library_add_download), fontWeight = FontWeight.Bold)
                             }
                         } else {
                             val layout = state.homeLayout
@@ -222,12 +223,12 @@ fun LibraryScreen(
                                 if (layout == HomeLayout.Big) {
                                     Icon(
                                         Icons.Filled.ViewAgenda,
-                                        contentDescription = "Switch to small cards",
+                                        contentDescription = stringResource(R.string.library_cd_small_cards),
                                     )
                                 } else {
                                     Icon(
                                         Icons.Filled.ViewModule,
-                                        contentDescription = "Switch to big cards",
+                                        contentDescription = stringResource(R.string.library_cd_big_cards),
                                     )
                                 }
                             }
@@ -238,7 +239,7 @@ fun LibraryScreen(
                         ) {
                             Icon(
                                 Icons.Default.Settings,
-                                contentDescription = "Settings",
+                                contentDescription = stringResource(R.string.action_settings),
                             )
                         }
                     },
@@ -257,7 +258,7 @@ fun LibraryScreen(
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     text = {
                         Text(
-                            "Add download",
+                            stringResource(R.string.library_add_download),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         )
                     },
@@ -319,7 +320,7 @@ fun LibraryScreen(
                                     modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                                     label = {
                                         Text(
-                                            "${kind.label()} ${filterCounts[kind] ?: 0}",
+                                            "${kind.displayLabel()} ${filterCounts[kind] ?: 0}",
                                             style = MaterialTheme.typography.labelMedium,
                                         )
                                     },
@@ -341,13 +342,13 @@ fun LibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = if (state.library.isEmpty()) "No downloads yet" else filter.emptyTitle(),
+                                    text = if (state.library.isEmpty()) stringResource(R.string.library_empty_title) else filter.displayEmptyTitle(),
                                     style = MaterialTheme.typography.headlineSmall,
                                     textAlign = TextAlign.Center,
                                 )
                                 Text(
-                                    text = if (state.library.isEmpty()) "Add a magnet link, a link to a .torrent file, or a .torrent file from your device."
-                                    else "There are no downloads matching this filter.",
+                                    text = if (state.library.isEmpty()) stringResource(R.string.library_empty_body)
+                                    else stringResource(R.string.library_filter_empty_body),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -358,13 +359,13 @@ fun LibraryScreen(
                                             onClick = onAdd,
                                             enabled = state.engineReady,
                                             modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
-                                        ) { Text("Add magnet or link") }
+                                        ) { Text(stringResource(R.string.library_add_magnet)) }
                                         if (onOpenFile != null) {
                                             OutlinedButton(
                                                 onClick = onOpenFile,
                                                 enabled = state.engineReady,
                                                 modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
-                                            ) { Text("Open torrent file") }
+                                            ) { Text(stringResource(R.string.library_open_torrent)) }
                                         }
                                     }
                                 }
@@ -441,7 +442,7 @@ fun LibraryScreen(
                         singleLine = true,
                         placeholder = {
                             Text(
-                                "Search downloads",
+                                stringResource(R.string.library_search_downloads),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         },
@@ -456,7 +457,7 @@ fun LibraryScreen(
                             IconButton(onClick = { query = "" }) {
                                 Icon(
                                     Icons.Default.Clear,
-                                    contentDescription = "Clear search",
+                                    contentDescription = stringResource(R.string.action_clear_search),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -482,7 +483,7 @@ fun LibraryScreen(
                                     onClick = { filter = kind },
                                     label = {
                                         Text(
-                                            "${kind.label()} ${filterCounts[kind] ?: 0}",
+                                            "${kind.displayLabel()} ${filterCounts[kind] ?: 0}",
                                             style = MaterialTheme.typography.labelSmall,
                                         )
                                     },
@@ -495,7 +496,7 @@ fun LibraryScreen(
                         Box {
                             TextButton(onClick = { sortMenuOpen = true }) {
                                 Text(
-                                    "Sort: ${sort.label()}",
+                                    stringResource(R.string.sort_prefix, sort.displayLabel()),
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             }
@@ -505,7 +506,7 @@ fun LibraryScreen(
                             ) {
                                 LibrarySort.entries.forEach { s ->
                                     DropdownMenuItem(
-                                        text = { Text(s.label()) },
+                                        text = { Text(s.displayLabel()) },
                                         onClick = {
                                             sort = s
                                             sortMenuOpen = false
@@ -537,30 +538,30 @@ fun LibraryScreen(
                             when {
                                 state.library.isEmpty() -> {
                                     Text(
-                                        text = "No downloads yet",
+                                        text = stringResource(R.string.library_empty_title),
                                         style = MaterialTheme.typography.headlineSmall,
                                         textAlign = TextAlign.Center,
                                     )
                                     Text(
-                                        text = "Add a magnet link, a link to a .torrent file, or a .torrent file from your device.",
+                                        text = stringResource(R.string.library_empty_body),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
                                     )
                                     if (onOpenFile != null) {
                                         Spacer(Modifier.height(8.dp))
-                                        Button(onClick = onAdd, enabled = state.engineReady) { Text("Paste a link") }
-                                        OutlinedButton(onClick = onOpenFile, enabled = state.engineReady) { Text("Open torrent file") }
+                                        Button(onClick = onAdd, enabled = state.engineReady) { Text(stringResource(R.string.library_paste_link)) }
+                                        OutlinedButton(onClick = onOpenFile, enabled = state.engineReady) { Text(stringResource(R.string.library_open_torrent)) }
                                     }
                                 }
                                 query.isNotBlank() -> {
                                     Text(
-                                        text = "No matching downloads",
+                                        text = stringResource(R.string.library_no_match_title),
                                         style = MaterialTheme.typography.titleMedium,
                                         textAlign = TextAlign.Center,
                                     )
                                     Text(
-                                        text = "No items match '$query'. Try another search term.",
+                                        text = stringResource(R.string.library_no_match_body, query),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -568,12 +569,12 @@ fun LibraryScreen(
                                 }
                                 else -> {
                                     Text(
-                                        text = filter.emptyTitle(),
+                                        text = filter.displayEmptyTitle(),
                                         style = MaterialTheme.typography.titleMedium,
                                         textAlign = TextAlign.Center,
                                     )
                                     Text(
-                                        text = "There are no downloads matching this filter.",
+                                        text = stringResource(R.string.library_filter_empty_body),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -620,8 +621,8 @@ fun LibraryScreen(
     if (showBatchDeleteDialog && selectedKeys.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showBatchDeleteDialog = false },
-            title = { Text("Delete ${selectedKeys.size} downloads?") },
-            text = { Text("Permanently erase downloaded files from your device, or remove from the library while keeping files?") },
+            title = { Text(stringResource(R.string.library_delete_n_title, selectedKeys.size)) },
+            text = { Text(stringResource(R.string.library_delete_n_body)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -631,13 +632,13 @@ fun LibraryScreen(
                         onDeleteBatch?.invoke(keys, true)
                     },
                 ) {
-                    Text("Delete files", color = colors.error)
+                    Text(stringResource(R.string.action_delete_files), color = colors.error)
                 }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = { showBatchDeleteDialog = false }) {
-                        Text("Cancel")
+                        Text(stringResource(R.string.action_cancel))
                     }
                     TextButton(
                         onClick = {
@@ -647,7 +648,7 @@ fun LibraryScreen(
                             onDeleteBatch?.invoke(keys, false)
                         },
                     ) {
-                        Text("Keep files")
+                        Text(stringResource(R.string.action_keep_files))
                     }
                 }
             },
@@ -829,7 +830,7 @@ private fun BigTorrentRowBody(
                         ),
                         modifier = Modifier.size(width = 52.dp, height = 40.dp),
                     ) {
-                        Icon(Icons.Outlined.Delete, contentDescription = "Remove download", modifier = Modifier.size(22.dp))
+                        Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.cd_remove_download), modifier = Modifier.size(22.dp))
                     }
                 }
                 Text(
@@ -997,7 +998,7 @@ private fun SmallTorrentRowBody(
             ) {
                 Icon(
                     Icons.Outlined.Delete,
-                    contentDescription = "Remove download",
+                    contentDescription = stringResource(R.string.cd_remove_download),
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -1020,20 +1021,20 @@ private fun TorrentRowActions(
     val labelStyle = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium
     when {
         busy -> OutlinedButton(onClick = {}, enabled = false, contentPadding = pad, modifier = mod) {
-            Text(entry.stateLabel(), style = labelStyle)
+            Text(entry.displayStateLabel(), style = labelStyle)
         }
         entry.error != null -> OutlinedButton(onClick = onRetry, contentPadding = pad, modifier = mod) {
-            Text("Retry", style = labelStyle)
+            Text(stringResource(R.string.action_retry), style = labelStyle)
         }
         entry.complete -> Unit
         entry.paused || (entry.engineId == null && entry.lifecycleState != EntryLifecycleState.DOWNLOADING) -> {
             val hasAnyUri = entry.files.any { it.index in entry.selected && !it.uri.isNullOrBlank() }
             OutlinedButton(onClick = onResume, contentPadding = pad, modifier = mod) {
-                Text(if (!hasAnyUri) "Download" else "Resume", style = labelStyle)
+                Text(if (!hasAnyUri) stringResource(R.string.library_download) else stringResource(R.string.action_resume), style = labelStyle)
             }
         }
         else -> OutlinedButton(onClick = onPause, contentPadding = pad, modifier = mod) {
-            Text("Pause", style = labelStyle)
+            Text(stringResource(R.string.action_pause), style = labelStyle)
         }
     }
 }
@@ -1089,7 +1090,7 @@ fun VideoPreviewPager(
         ) { page ->
             Image(
                 ready[page].asImageBitmap(),
-                contentDescription = "${entry.title}, preview ${page + 1} of ${ready.size}",
+                contentDescription = stringResource(R.string.library_cd_preview, entry.title, page + 1, ready.size),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1106,7 +1107,7 @@ fun VideoPreviewPager(
                         .clickable { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous preview", tint = Color.White)
+                    Icon(Icons.Default.ChevronLeft, contentDescription = stringResource(R.string.library_cd_prev_preview), tint = Color.White)
                 }
             }
             if (pager.currentPage < ready.lastIndex) {
@@ -1120,7 +1121,7 @@ fun VideoPreviewPager(
                         .clickable { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "Next preview", tint = Color.White)
+                    Icon(Icons.Default.ChevronRight, contentDescription = stringResource(R.string.library_cd_next_preview), tint = Color.White)
                 }
             }
             Text(
@@ -1174,13 +1175,13 @@ private fun StatusMark(entry: DownloadEntry) {
     val isPaused = entry.paused || entry.lifecycleState == EntryLifecycleState.PAUSED ||
         (entry.metadataReady && (entry.lifecycleState == EntryLifecycleState.STOPPED || entry.engineId == null))
     val (label, bg, fg) = when {
-        entry.error != null -> Triple("Needs attention", colors.errorContainer, colors.onErrorContainer)
+        entry.error != null -> Triple(stringResource(R.string.state_needs_attention), colors.errorContainer, colors.onErrorContainer)
         // Direct Play is just "Direct Play": it streams while you watch, rests otherwise.
-        entry.directPlay && !entry.isDeleting -> Triple("Direct Play", colors.secondaryContainer, colors.onSecondaryContainer)
-        entry.complete -> Triple("Complete", colors.primaryContainer, colors.onPrimaryContainer)
-        isPaused -> Triple(entry.stateLabel(), colors.tertiaryContainer, colors.onTertiaryContainer)
-        entry.controlsBusy() -> Triple(entry.stateLabel(), colors.tertiaryContainer, colors.onTertiaryContainer)
-        else -> Triple(entry.stateLabel(), colors.primaryContainer, colors.onPrimaryContainer)
+        entry.directPlay && !entry.isDeleting -> Triple(stringResource(R.string.state_direct_play), colors.secondaryContainer, colors.onSecondaryContainer)
+        entry.complete -> Triple(stringResource(R.string.state_complete), colors.primaryContainer, colors.onPrimaryContainer)
+        isPaused -> Triple(entry.displayStateLabel(), colors.tertiaryContainer, colors.onTertiaryContainer)
+        entry.controlsBusy() -> Triple(entry.displayStateLabel(), colors.tertiaryContainer, colors.onTertiaryContainer)
+        else -> Triple(entry.displayStateLabel(), colors.primaryContainer, colors.onPrimaryContainer)
     }
     Text(
         text = label,

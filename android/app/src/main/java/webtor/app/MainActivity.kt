@@ -270,14 +270,14 @@ class MainActivity : ComponentActivity() {
                         AlertDialog(
                             onDismissRequest = {},
                             icon = { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null) },
-                            title = { androidx.compose.material3.Text("Choose a video player") },
-                            text = { androidx.compose.material3.Text("Built-in player: plays inside this app, shows download progress and fetches the spot you seek to first.\n\nExternal player: opens VLC, MX Player or another app you have installed.\n\nYou can change this any time in Settings > Playback.") },
-                            confirmButton = { androidx.compose.material3.Button(onClick = { pick(true) }) { androidx.compose.material3.Text("Built-in") } },
-                            dismissButton = { androidx.compose.material3.OutlinedButton(onClick = { pick(false) }) { androidx.compose.material3.Text("External app") } },
+                            title = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.player_pick_title)) },
+                            text = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.player_pick_body)) },
+                            confirmButton = { androidx.compose.material3.Button(onClick = { pick(true) }) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.player_builtin)) } },
+                            dismissButton = { androidx.compose.material3.OutlinedButton(onClick = { pick(false) }) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.player_external)) } },
                         )
                     }
                     state.diagnosticsPreview?.let { report ->
-                        AlertDialog(onDismissRequest = session::closeDiagnostics, title = { androidx.compose.material3.Text("Diagnostics preview") }, text = { androidx.compose.material3.Text(report) }, confirmButton = { androidx.compose.material3.TextButton(onClick = session::shareDiagnostics) { androidx.compose.material3.Text("Share") } }, dismissButton = { androidx.compose.material3.TextButton(onClick = session::closeDiagnostics) { androidx.compose.material3.Text("Close") } })
+                        AlertDialog(onDismissRequest = session::closeDiagnostics, title = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.diagnostics_title)) }, text = { androidx.compose.material3.Text(report) }, confirmButton = { androidx.compose.material3.TextButton(onClick = session::shareDiagnostics) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.action_share)) } }, dismissButton = { androidx.compose.material3.TextButton(onClick = session::closeDiagnostics) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.action_close)) } })
                     }
                 }
                 }
@@ -345,7 +345,7 @@ class MainActivity : ComponentActivity() {
                 fileRepairPicker.launch(arrayOf("*/*"))
             }
             is UiEvent.OpenContent -> openContent(event)
-            is UiEvent.ShareText -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, event.text) }, "Share diagnostics"))
+            is UiEvent.ShareText -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, event.text) }, getString(R.string.share_diagnostics)))
             UiEvent.ExitApp -> finish()
         }
     }

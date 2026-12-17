@@ -54,7 +54,7 @@ fun shareMagnetUri(context: Context, uri: String): Boolean {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, uri)
     }
-    val chooser = Intent.createChooser(sendIntent, "Share magnet link")
+    val chooser = Intent.createChooser(sendIntent, context.getString(R.string.share_magnet_chooser))
     if (context !is Activity) {
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
