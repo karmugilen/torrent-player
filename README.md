@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://f-droid.org/packages/webtor.app/"><img src="https://img.shields.io/f-droid/v/webtor.app?style=flat-square&logo=f-droid" alt="F-Droid"></a>
+  <a href="https://f-droid.org/packages/webtor.app/"><img src="https://img.shields.io/badge/F--Droid-available-1976D2?style=flat-square&logo=f-droid&logoColor=white" alt="Available on F-Droid"></a>
   <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/v/release/karmugilen/torrent-player?style=flat-square&color=orange" alt="Latest release"></a>
   <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/downloads/karmugilen/torrent-player/total?style=flat-square&color=success" alt="Downloads"></a>
   <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://img.shields.io/github/stars/karmugilen/torrent-player?style=flat-square&color=yellow" alt="GitHub stars"></a>
