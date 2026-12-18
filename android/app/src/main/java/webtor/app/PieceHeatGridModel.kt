@@ -342,8 +342,7 @@ fun accessibilityPieceHeatSummary(summary: PieceHeatSummary, memoryBuffer: Boole
 
 internal fun shortFileLabel(name: String, maxLen: Int = 10): String {
     val base = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { name }
-    if (base.length <= maxLen) return base
-    return base.take(maxLen - 1) + "…"
+    return truncateGraphemes(base, maxLen)
 }
 
 const val MAX_PIECE_HEAT_CELLS = 256

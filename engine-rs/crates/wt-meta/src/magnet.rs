@@ -227,7 +227,7 @@ fn percent_decode(s: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    crate::text::decode_torrent_text(&out)
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -430,5 +430,12 @@ mod tests {
             s,
             "magnet:?xt=urn:btih:d4b197dff199aad447a9a352e31528adbbd97922&tr=http%3A%2F%2Fbt1.archive.org%3A6969%2Fannounce&tr=http%3A%2F%2Fbt2.archive.org%3A6969%2Fannounce&ws=https%3A%2F%2Farchive.org%2Fdownload%2F&ws=http%3A%2F%2Fia601600.us.archive.org%2F26%2Fitems%2F&ws=http%3A%2F%2Fia801600.us.archive.org%2F26%2Fitems%2F"
         );
+    }
+
+    #[test]
+    fn windows874_thai_display_name_in_magnet_decodes() {
+        let uri = "magnet:?xt=urn:btih:d4b197dff199aad447a9a352e31528adbbd97922&dn=%B7%B4%CA%CD%BA";
+        let m = parse_magnet(uri).unwrap();
+        assert_eq!(m.display_name, "ทดสอบ");
     }
 }

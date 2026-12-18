@@ -489,7 +489,7 @@ class DownloadStorage(private val context: Context) {
             check(entry.selected.isNotEmpty()) { "Select at least one file to download" }
             check(entry.selected.all { selected -> entry.files.any { it.index == selected } }) { "Invalid file selection" }
             // A unique directory prevents collisions across repeated downloads.
-            val group = "${safe(entry.title).take(70)}-${java.util.UUID.randomUUID().toString().take(12)}"
+            val group = "${takeGraphemes(safe(entry.title), 70)}-${java.util.UUID.randomUUID().toString().take(12)}"
             val directories = mutableMapOf<String, Uri>()
             if (tree != null) {
                 val uri = Uri.parse(tree)

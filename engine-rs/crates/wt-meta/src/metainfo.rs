@@ -495,7 +495,7 @@ pub fn choose_piece_length(total_length: i64) -> i64 {
 
 fn value_to_string_lenient(v: &Value) -> Option<String> {
     match v {
-        Value::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        Value::Bytes(b) => Some(crate::text::decode_torrent_text(b)),
         Value::Int(n) => Some(n.to_string()),
         _ => None,
     }
@@ -538,12 +538,12 @@ fn parse_nodes_lenient(v: &Value) -> Vec<String> {
         Value::List(items) => items
             .iter()
             .filter_map(|item| match item {
-                Value::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                Value::Bytes(b) => Some(crate::text::decode_torrent_text(b)),
                 Value::List(pair) if pair.len() >= 2 => {
                     let host = value_to_string_lenient(&pair[0])?;
                     let port = match &pair[1] {
                         Value::Int(n) => n.to_string(),
-                        Value::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+                        Value::Bytes(b) => crate::text::decode_torrent_text(b),
                         _ => return None,
                     };
                     Some(format!("{host}:{port}"))
@@ -657,10 +657,10 @@ fn validate_path_component(key: &[u8]) -> Result<String> {
     if bad {
         return Err(Error::MetaInfo(format!(
             "invalid file tree path component {:?}",
-            String::from_utf8_lossy(key)
+            crate::text::decode_torrent_text(key)
         )));
     }
-    Ok(String::from_utf8_lossy(key).into_owned())
+    Ok(crate::text::decode_torrent_text(key))
 }
 
 fn walk_file_tree(
@@ -882,5 +882,19 @@ mod tests {
     fn choose_piece_length_basic() {
         assert_eq!(choose_piece_length(0), 16 * 1024);
         assert!(choose_piece_length(100_000_000) >= 16 * 1024);
+    }
+
+    #[test]
+    fn windows874_thai_torrent_and_file_names_decode() {
+        // "ทดสอบ" in Windows-874: B7 B4 CA CD BA
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"d5:filesld6:lengthi100e4:pathl9:");
+        raw.extend_from_slice(&[0xB7, 0xB4, 0xCA, 0xCD, 0xBA, b'.', b'm', b'k', b'v']);
+        raw.extend_from_slice(b"eee4:name5:");
+        raw.extend_from_slice(&[0xB7, 0xB4, 0xCA, 0xCD, 0xBA]);
+        raw.extend_from_slice(b"12:piece lengthi16384e6:pieces20:01234567890123456789e");
+        let info = parse_info(&raw).unwrap();
+        assert_eq!(info.name, "ทดสอบ");
+        assert_eq!(info.files[0].path, vec!["ทดสอบ.mkv"]);
     }
 }

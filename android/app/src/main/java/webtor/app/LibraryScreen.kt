@@ -930,7 +930,7 @@ private fun SmallTorrentRowBody(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    entry.title.take(1).uppercase(),
+                    firstGrapheme(entry.title).uppercase(),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
