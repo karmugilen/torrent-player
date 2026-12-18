@@ -3,7 +3,8 @@
 </p>
 
 <p align="center">
-  <strong>Stream and download torrents on Android, with a native Rust engine built for fast seeking.</strong>
+  <strong>Stream and download torrents on your phone, tablet or Android TV, with a native Rust engine built for fast seeking.</strong><br>
+  <sub>No ads · No tracking · Open source</sub>
 </p>
 
 <p align="center">
@@ -24,6 +25,8 @@
 
 <p align="center">
   <a href="#features">Features</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
   <a href="#how-it-compares">How it compares</a> ·
   <a href="#faq">FAQ</a> ·
   <a href="#building-from-source">Build</a>
@@ -51,6 +54,7 @@
 - **Seeking that keeps up.** Jump anywhere in a video and Torrent Player fetches that spot first, sends late blocks to faster peers and pulls MP4/MKV keyframes ahead.
 - **Direct Play.** Stream from a bounded RAM cache without filling your storage. Only a small verified startup cache is kept on disk.
 - **Modern swarm.** BitTorrent 2.0, BEP 55 hole punching over IPv4 and IPv6, WebTorrent peers, DHT, PEX and LSD, all in one native Rust engine.
+- **Phone, tablet and TV.** One app for touch screens and Android TV / Google TV with a D-pad, plus desktop builds for Linux, Windows and macOS.
 - **Private by design.** No ads, no accounts, no telemetry. The GitHub APK and the F-Droid build carry the same signature.
 
 ---
@@ -65,7 +69,7 @@
 
 ### Playing
 - **Built-in video player** (since 2.4.4), included in the app:
-  - **Seek bar** shows what is buffered; dragging fetches the new spot from the torrent first, and the pop-up says if it still has to buffer.
+  - **Seek bar** shows what the player has buffered, with download progress as a number below it. Dragging fetches the new spot from the torrent first, and the pop-up says if it still has to buffer.
   - **Gestures:** swipe left for brightness and right for volume, swipe sideways to seek, double tap to skip, hold for 2x and slide to pick 0.25x–4x.
   - **Top bar:** audio and subtitle tracks, aspect ratio (Fit, Crop, Stretch, 16:9, 4:3), rotation lock, next episode, and downloaded % · peers · speed under the title.
   - **Picture-in-picture**, and library previews from frames you watched.
@@ -102,6 +106,7 @@
 - Per-torrent counts of BitTorrent v1 and v2 peers, hole-punched peers and BEP 55 activity.
 
 ### Look and feel
+- Works on phones, tablets (split-screen player) and Android TV / Google TV (Leanback launcher, D-pad navigation, overscan-safe layout).
 - Material You colors from your wallpaper on Android 12+, light or dark mode, and four themes: Aero, Antiquity, Retro and Wada.
 - Settings uses a **hub → subpages** layout with grouped cards for Playback, Appearance, Storage, Seeding, and Maintenance.
 
@@ -117,8 +122,10 @@
 
 F-Droid and GitHub builds are signed with the same key (`CN=Torrent Player`), so either one updates the other in place.
 
+Or install a downloaded APK from a computer:
+
 ```bash
-adb install -r torrent-player-2.7.0.apk
+adb install -r torrent-player-<version>.apk
 ```
 
 - Package: `webtor.app`, arm64-v8a
@@ -173,7 +180,7 @@ Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretor
 | Magnets and `.torrent` files | ✅ | ✅ | ✅ | ✅ |
 | Selective file download | ✅ | ✅ | ✅ | ✅ |
 | Stream to a player while downloading | ✅ | ✅ | ✅ | ❌ |
-| Built-in player with downloaded-parts seek bar | ✅ | ❌ | ❌ | ❌ |
+| Built-in video player | ✅ | ❌ | ❌ | ❌ |
 | Seek-first for external players | ✅ | ❌ | ❌ | ❌ |
 | Direct Play (RAM + small disk cache) | ✅ | ❌ | ❌ | ❌ |
 | Continue watching | ✅ | ❌ | ❌ | ❌ |
@@ -333,7 +340,7 @@ No. There are no ads, accounts, analytics or crash reporters. Peer country looku
 <details>
 <summary><strong>Which devices are supported?</strong></summary>
 
-Phones and tablets on Android 8.0 or newer with a 64-bit ARM processor (arm64-v8a), which covers almost every phone sold since 2017. No root needed.
+Phones, tablets and Android TV / Google TV devices on Android 8.0 or newer with a 64-bit ARM processor (arm64-v8a), which covers almost every phone sold since 2017. No root needed. Desktop builds are available for Linux, Windows and macOS.
 </details>
 
 <details>
@@ -363,7 +370,7 @@ Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player
 - **2.5.1**: AMOLED black theme (default); quieter hold-for-speed pill; Left off follows PiP.
 - **2.5.0**: YouTube-like page player with swipe to fullscreen/PiP; series episode names, Previous/Next and Up next; brightness swipe; engine picks a free port when busy.
 - **2.4.5**: Player aspect ratio button (Fit, Crop, Stretch, 16:9, 4:3) and rotation lock; video waits until its length is known before playing.
-- **2.4.4**: Built-in video player with a seek bar that shows downloaded parts, seek prefetch, gestures, hold-and-slide speed, audio and subtitle tracks, and picture-in-picture. Pick it or your own player on first play.
+- **2.4.4**: Built-in video player with seek prefetch, gestures, hold-and-slide speed, audio and subtitle tracks, and picture-in-picture. Pick it or your own player on first play.
 - **2.4.3**: Hole punching starts right away for peers behind routers and now works over IPv6. Direct Play gives back to the swarm while you watch and serves only verified video headers. Quieter Direct Play notification, and notification permission is asked when the app opens.
 - **2.4.2**: BitTorrent 2.0 (hybrid and pure v2), BEP 55 hole punching, BT1/BT2 and hole-punch counts in Connections, and a lighter app ↔ engine link.
 - **2.4.1**: `.torrent` files and download links, free space shown per volume (including SD cards), tidier settings.
