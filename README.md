@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="docs/images/banner.png" width="100%" alt="Torrent Player: ad-free downloader and player. No ads, no tracking, open source." />
+  <img src="docs/images/icon.png" width="96" height="96" alt="Torrent Player icon" />
 </p>
+
+<h1 align="center">Torrent Player</h1>
 
 <p align="center">
   <strong>Stream and download torrents on Android, with a native Rust engine built for fast seeking.</strong>
