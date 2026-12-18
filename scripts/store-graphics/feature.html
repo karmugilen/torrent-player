@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Play Store feature graphic, 1024x500 CSS px. Rendered by render.sh. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1024px; height: 500px; overflow: hidden; }
+  body {
+    font-family: "Adwaita Sans", "Noto Sans", sans-serif; color: #F4F1EA; position: relative;
+    background:
+      radial-gradient(420px 360px at 230px 250px, rgba(226,184,74,0.22), transparent 70%),
+      linear-gradient(120deg, #1B1812 0%, #0C0B09 100%);
+  }
+  img.icon {
+    position: absolute; left: 100px; top: 115px; width: 270px; height: 270px; border-radius: 64px;
+    box-shadow: 0 26px 70px rgba(0,0,0,0.65), 0 0 80px rgba(226,184,74,0.30);
+  }
+  .text { position: absolute; left: 440px; top: 128px; right: 40px; }
+  h1 { font-size: 76px; font-weight: 800; letter-spacing: -2px; line-height: 1; }
+  h2 {
+    margin-top: 18px; font-size: 36px; white-space: nowrap; font-weight: 750; letter-spacing: -0.5px;
+    background: linear-gradient(100deg, #F6E3A6 0%, #E2B84A 45%, #C8901E 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .chips { margin-top: 30px; display: flex; gap: 12px; }
+  .chip {
+    font-size: 21px; font-weight: 650; padding: 8px 18px; border-radius: 999px;
+    color: #F1D58A; background: rgba(226,184,74,0.10); border: 1.5px solid rgba(226,184,74,0.45);
+  }
+</style>
+</head>
+<body>
+<img class="icon" src="../../fastlane/metadata/android/en-US/images/icon.png">
+<div class="text">
+  <h1>Torrent Player</h1>
+  <h2>Ad-free downloader &amp; player</h2>
+  <div class="chips"><span class="chip">No ads</span><span class="chip">No tracking</span><span class="chip">Open source</span></div>
+</div>
+</body>
+</html>

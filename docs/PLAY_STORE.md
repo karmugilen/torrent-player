@@ -23,6 +23,14 @@ which `scripts/play-bundle.sh` sets; the content provider authority follows it.
 - Listing text and graphics: `fastlane/metadata/android/en-US/` (title, short
   description, icon 512 px, feature graphic 1024×500, phone screenshots). Play
   shows HTML lists poorly; paste the plain text below as the full description.
+- Graphics are generated: `scripts/store-graphics/render.sh` renders the icon from
+  `icon.svg` (vector, so it stays sharp), the feature graphic and the six framed
+  phone screenshots (2160x3840). Raw phone captures are in `docs/store-raw/`;
+  captions are in `scripts/store-graphics/screens.html`.
+- Play title (30 characters max): `Torrent Player - Ad-Free`. F-Droid keeps
+  `title.txt` ("Torrent Player"). Play's metadata policy forbids price and
+  promotional words in the title; if review rejects "Ad-Free", go back to
+  "Torrent Player" and keep "ad-free" in the short description.
 
 ## Steps only the account owner can do
 

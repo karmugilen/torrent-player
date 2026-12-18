@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- Play Store screenshot frames. Rendered by render.sh: one slide per ?n=1..6,
+     1080x1920 CSS px at device scale 2 (2160x3840 PNG, 9:16).
+     Raw phone captures live in docs/store-raw/. Use only legally shareable
+     content in captures (Big Buck Bunny, Sintel): see docs/PLAY_STORE.md. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; }
+  body {
+    font-family: "Adwaita Sans", "Noto Sans", sans-serif;
+    color: #F4F1EA;
+    background:
+      radial-gradient(900px 700px at 50% 1150px, rgba(226,184,74,0.20), transparent 70%),
+      radial-gradient(700px 500px at 85% 0px, rgba(226,184,74,0.10), transparent 70%),
+      linear-gradient(180deg, #17150F 0%, #0C0B09 100%);
+    position: relative;
+  }
+  .text { position: absolute; top: 120px; left: 90px; right: 90px; }
+  h1 { font-size: 104px; line-height: 1.04; font-weight: 800; letter-spacing: -2.5px; }
+  h1 .gold {
+    display: block;
+    background: linear-gradient(100deg, #F6E3A6 0%, #E2B84A 45%, #C8901E 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  p.sub { margin-top: 30px; font-size: 40px; line-height: 1.35; color: #B9B3A6; font-weight: 450; max-width: 880px; }
+  .chips { margin-top: 34px; display: flex; gap: 16px; flex-wrap: wrap; }
+  .chip {
+    font-size: 30px; font-weight: 650; padding: 12px 26px; border-radius: 999px;
+    color: #F1D58A; background: rgba(226,184,74,0.10); border: 2px solid rgba(226,184,74,0.45);
+  }
+  .phone {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    width: 800px; border-radius: 84px; padding: 18px;
+    background: linear-gradient(160deg, #3A352B, #14120E 40%, #2B271F);
+    box-shadow: 0 60px 140px rgba(0,0,0,0.75), 0 0 0 2px rgba(255,255,255,0.06), 0 0 120px rgba(226,184,74,0.18);
+  }
+  .phone img { display: block; width: 100%; border-radius: 68px; }
+  .hero-icon {
+    width: 210px; height: 210px; border-radius: 52px; display: block; margin-bottom: 44px;
+    box-shadow: 0 30px 80px rgba(0,0,0,0.6), 0 0 90px rgba(226,184,74,0.30);
+  }
+</style>
+</head>
+<body>
+<div class="text" id="text"></div>
+<div class="phone" id="phone"><img id="shot"></div>
+<script>
+const slides = {
+  1: { shot: 1, top: 820, icon: true,
+       h: 'Ad-Free', g: 'Torrent Player',
+       sub: 'Stream and download torrents on your phone. Nothing in the way.',
+       chips: ['No ads', 'No tracking', 'Open source'] },
+  2: { shot: 3, top: 640,
+       h: 'Watch While', g: 'Downloading',
+       sub: 'Press play in seconds. Seek anywhere and that part comes first.' },
+  3: { shot: 2, top: 640,
+       h: 'Download', g: 'Just the Files',
+       sub: 'Pick the files, episodes and subtitles you need from any torrent.' },
+  4: { shot: 4, top: 640,
+       h: 'See the Swarm', g: 'Live',
+       sub: 'Offline peer map, piece grid and hole-punching stats.' },
+  5: { shot: 5, top: 640,
+       h: 'Every Peer,', g: 'In Real Time',
+       sub: 'Client, country and speed for each connection.' },
+  6: { shot: 6, top: 640,
+       h: 'Your Player,', g: 'Your Way',
+       sub: 'Built-in mpv player or your favorite app. Direct Play keeps video in RAM.' },
+};
+const n = new URLSearchParams(location.search).get('n') || '1';
+const s = slides[n];
+const t = document.getElementById('text');
+t.innerHTML =
+  (s.icon ? '<img class="hero-icon" src="../../fastlane/metadata/android/en-US/images/icon.png">' : '') +
+  `<h1>${s.h}<span class="gold">${s.g}</span></h1><p class="sub">${s.sub}</p>` +
+  (s.chips ? '<div class="chips">' + s.chips.map(c => `<span class="chip">${c}</span>`).join('') + '</div>' : '');
+document.getElementById('shot').src = `../../docs/store-raw/${s.shot}.png`;
+document.getElementById('phone').style.top = s.top + 'px';
+</script>
+</body>
+</html>

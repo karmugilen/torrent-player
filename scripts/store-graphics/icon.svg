@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Play Store icon (512x512, full bleed; Play rounds the corners).
+     The mark is the same as android/app/icon/play-mark.svg, rendered from vector
+     so it stays sharp. Render: rsvg-convert -w 512 -h 512 icon.svg -o icon.png -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="10 10 90 90">
+  <defs>
+    <radialGradient id="bg" cx="55" cy="50" r="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2A2418"/>
+      <stop offset="0.55" stop-color="#1A1814"/>
+      <stop offset="1" stop-color="#121110"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="57" cy="55" r="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E2B84A" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#E2B84A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="22" y1="24" x2="86" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F6E3A6"/>
+      <stop offset="0.45" stop-color="#E2B84A"/>
+      <stop offset="1" stop-color="#B07A18"/>
+    </linearGradient>
+    <linearGradient id="facet" x1="40" y1="36" x2="70" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF6D2" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#C49222" stop-opacity="0.15"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="90" height="90" fill="url(#bg)"/>
+  <circle cx="57" cy="55" r="30" fill="url(#glow)"/>
+  <g transform="translate(2 1)">
+    <path d="M34 28 L34 80 L82 54 Z" fill="url(#gold)" stroke="#1A140C" stroke-width="2.4" stroke-linejoin="round"/>
+    <path d="M38 36 L38 72 L72 54 Z" fill="url(#facet)" stroke="#1A140C" stroke-width="1.1" stroke-linejoin="round"/>
+    <path d="M38 36 L72 54 L50 40 Z" fill="#FFF8DE" fill-opacity="0.55"/>
+    <path d="M78 30 L84 33 L78 40 Z" fill="#E8C45A" stroke="#1A140C" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M28 70 L33 68 L32 76 Z" fill="#D4A63A" stroke="#1A140C" stroke-width="1.2" stroke-linejoin="round"/>
+  </g>
+</svg>
