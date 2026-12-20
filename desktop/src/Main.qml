@@ -286,6 +286,8 @@ ApplicationWindow {
                 pipWindow.leave()
             else if (onPlayer && win.visibility === Window.FullScreen)
                 win.showNormal()
+            else if (stack.currentItem && stack.currentItem.isSettings && stack.currentItem.goBack())
+                { }
             else
                 stack.pop()
         }

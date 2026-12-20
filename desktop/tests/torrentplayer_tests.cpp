@@ -1360,23 +1360,29 @@ private slots:
         const QStringList enter = PipWindow::enterCommands(tiled, QSize(480, 270), QPoint(1032, 570));
         QCOMPARE(enter, QStringList({
             "hl.dsp.window.float({ action = \"set\", window = \"address:0xabc\" })",
+            "hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"hyprbars:no_bar\", value = true })",
+            "hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"decorate\", value = false })",
             "hl.dsp.window.resize({ x = 480, y = 270, relative = false, window = \"address:0xabc\" })",
             "hl.dsp.window.move({ x = 1032, y = 570, relative = false, window = \"address:0xabc\" })",
             "hl.dsp.window.pin({ action = \"set\", window = \"address:0xabc\" })"}));
         QCOMPARE(PipWindow::batch(enter.mid(0, 2)),
                  QString("hl.dispatch(hl.dsp.window.float({ action = \"set\", window = \"address:0xabc\" }))\n"
-                         "hl.dispatch(hl.dsp.window.resize({ x = 480, y = 270, relative = false, window = \"address:0xabc\" }))"));
+                         "hl.dispatch(hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"hyprbars:no_bar\", value = true }))"));
 
         PipWindow::HyprClient now = tiled;
         now.floating = true;
         now.pinned = true;
         QCOMPARE(PipWindow::leaveCommands(tiled, now),
-                 QStringList({"hl.dsp.window.pin({ action = \"unset\", window = \"address:0xabc\" })",
+                 QStringList({"hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"hyprbars:no_bar\", value = false })",
+                              "hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"decorate\", value = true })",
+                              "hl.dsp.window.pin({ action = \"unset\", window = \"address:0xabc\" })",
                               "hl.dsp.window.float({ action = \"unset\", window = \"address:0xabc\" })"}));
         // Unpinned already (by the user): do not send pin again.
         now.pinned = false;
         QCOMPARE(PipWindow::leaveCommands(tiled, now),
-                 QStringList({"hl.dsp.window.float({ action = \"unset\", window = \"address:0xabc\" })"}));
+                 QStringList({"hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"hyprbars:no_bar\", value = false })",
+                              "hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"decorate\", value = true })",
+                              "hl.dsp.window.float({ action = \"unset\", window = \"address:0xabc\" })"}));
 
         // A window that was floating and full screen goes back to its own place.
         PipWindow::HyprClient floating = tiled;
@@ -1388,7 +1394,9 @@ private slots:
         now = floating;
         now.pinned = true;
         QCOMPARE(PipWindow::leaveCommands(floating, now),
-                 QStringList({"hl.dsp.window.pin({ action = \"unset\", window = \"address:0xabc\" })",
+                 QStringList({"hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"hyprbars:no_bar\", value = false })",
+                              "hl.dsp.window.set_prop({ window = \"address:0xabc\", prop = \"decorate\", value = true })",
+                              "hl.dsp.window.pin({ action = \"unset\", window = \"address:0xabc\" })",
                               "hl.dsp.window.resize({ x = 900, y = 600, relative = false, window = \"address:0xabc\" })",
                               "hl.dsp.window.move({ x = 100, y = 80, relative = false, window = \"address:0xabc\" })"}));
         QVERIFY(PipWindow::enterCommands({}, QSize(480, 270), QPoint()).isEmpty());

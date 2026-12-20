@@ -24,6 +24,60 @@ Page {
         function onCountChanged() { page.diskTick++ }
     }
 
+    // Tablet-style hub: two panes on a wide window, drill-in on a narrow one.
+    property string category: ""
+    readonly property bool twoPane: width >= 840
+    readonly property bool showingHub: twoPane || category === ""
+    readonly property bool showingDetail: twoPane || category !== ""
+    readonly property var hubGroups: [
+        {
+            title: qsTr("Library and playback"),
+            items: [
+                { id: "playback", title: qsTr("Playback"), sub: qsTr("Video player, Direct Play and streaming") },
+                { id: "appearance", title: qsTr("Appearance"), sub: qsTr("Theme and motion") },
+                { id: "storage", title: qsTr("Storage"), sub: qsTr("Save folder and memory per torrent") }
+            ]
+        },
+        {
+            title: qsTr("Network and seeding"),
+            items: [
+                { id: "connections", title: qsTr("Connections"), sub: qsTr("Network, speed limit and peers") },
+                { id: "seeding", title: qsTr("Seeding"), sub: qsTr("Share finished downloads") }
+            ]
+        },
+        {
+            title: qsTr("System"),
+            items: [
+                { id: "maintenance", title: qsTr("Maintenance"), sub: qsTr("Cache, transfers and startup") },
+                { id: "experimental", title: qsTr("Experimental"), sub: qsTr("Anti-DPI and features in test") },
+                { id: "about", title: qsTr("About"), sub: qsTr("Privacy, source and version") }
+            ]
+        }
+    ]
+
+    function categoryTitle(id) {
+        switch (id) {
+        case "playback": return qsTr("Playback")
+        case "appearance": return qsTr("Appearance")
+        case "storage": return qsTr("Storage")
+        case "connections": return qsTr("Connections")
+        case "seeding": return qsTr("Seeding")
+        case "maintenance": return qsTr("Maintenance")
+        case "experimental": return qsTr("Experimental")
+        case "about": return qsTr("About")
+        default: return qsTr("Settings")
+        }
+    }
+    function goBack() {
+        if (!twoPane && category !== "") {
+            category = ""
+            return true
+        }
+        return false
+    }
+    onTwoPaneChanged: if (twoPane && category === "") category = "playback"
+    Component.onCompleted: if (twoPane) category = "playback"
+
     // The labels Android shows (policy.json optionLabels), translatable.
     function optionLabel(key, value) {
         switch (key) {
@@ -82,16 +136,21 @@ Page {
         }
     }
 
+    readonly property Flickable activeFlick: page.showingDetail ? settingsFlick : hubFlick
+
     // Arrows, Page Up/Down, Home and End scroll when no control has the keys.
     Keys.onPressed: (event) => {
+        const flick = page.activeFlick
+        if (!flick)
+            return
         const step = event.key === Qt.Key_Up ? -60 : event.key === Qt.Key_Down ? 60
-                   : event.key === Qt.Key_PageUp ? -settingsFlick.height * 0.9
-                   : event.key === Qt.Key_PageDown ? settingsFlick.height * 0.9
-                   : event.key === Qt.Key_Home ? -settingsFlick.contentHeight
-                   : event.key === Qt.Key_End ? settingsFlick.contentHeight : 0
+                   : event.key === Qt.Key_PageUp ? -flick.height * 0.9
+                   : event.key === Qt.Key_PageDown ? flick.height * 0.9
+                   : event.key === Qt.Key_Home ? -flick.contentHeight
+                   : event.key === Qt.Key_End ? flick.contentHeight : 0
         if (step === 0)
             return
-        settingsFlick.contentY = Math.max(0, Math.min(settingsFlick.contentHeight - settingsFlick.height, settingsFlick.contentY + step))
+        flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), flick.contentY + step))
         event.accepted = true
     }
 
@@ -111,11 +170,11 @@ Page {
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
                 ToolTip.text: qsTr("Back (Esc)")
-                onClicked: stack.pop()
+                onClicked: { if (!page.goBack()) stack.pop() }
                 FocusRing { target: backButton }
             }
             Label {
-                text: qsTr("Settings")
+                text: page.twoPane || page.category === "" ? qsTr("Settings") : page.categoryTitle(page.category)
                 font.pixelSize: win.compact ? 19 : 22
                 font.weight: Font.DemiBold
                 color: win.textColor
@@ -136,10 +195,118 @@ Page {
         }
     }
 
-    Flickable {
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Flickable {
+            id: hubFlick
+            objectName: "settingsHub"
+            visible: page.showingHub
+            Layout.preferredWidth: page.twoPane ? Math.round(parent.width * 0.38) : parent.width
+            Layout.fillWidth: !page.twoPane
+            Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            contentWidth: width
+            contentHeight: hubColumn.height + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: hubFlick.contentHeight > hubFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+            WheelScroll {
+                flickable: hubFlick
+                lineHeight: 48
+            }
+
+            ColumnLayout {
+                id: hubColumn
+                width: hubFlick.width - (win.compact ? 16 : 28)
+                x: win.compact ? 8 : 16
+                y: win.compact ? 4 : 8
+                spacing: 20
+
+                Repeater {
+                    model: page.hubGroups
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Label {
+                            text: modelData.title
+                            color: theme.accent
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            leftPadding: 4
+                            Layout.fillWidth: true
+                        }
+                        Repeater {
+                            model: modelData.items
+                            delegate: Item {
+                                id: hubItem
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: hubRow.implicitHeight + 12
+                                readonly property bool selected: page.twoPane && page.category === modelData.id
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: win.radius
+                                    color: parent.selected ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                                           : hubMouse.containsMouse ? win.surfaceHigh : "transparent"
+                                    border.color: parent.selected ? theme.accent : "transparent"
+                                }
+                                MouseArea {
+                                    id: hubMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: page.category = modelData.id
+                                }
+                                RowLayout {
+                                    id: hubRow
+                                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 12 }
+                                    spacing: 12
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.title
+                                            color: hubItem.selected ? theme.accent : win.textColor
+                                            font.pixelSize: 15
+                                            font.weight: hubItem.selected ? Font.DemiBold : Font.Normal
+                                            wrapMode: Text.Wrap
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.sub
+                                            color: win.muted
+                                            font.pixelSize: 12
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 1
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                    Label {
+                                        visible: !page.twoPane
+                                        text: "›"
+                                        color: win.muted
+                                        font.pixelSize: 22
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Flickable {
         id: settingsFlick
         objectName: "settingsFlick"
-        anchors.fill: parent
+        visible: page.showingDetail
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        opacity: visible ? 1 : 0
+        Behavior on opacity { enabled: !settings.reducedEffects; NumberAnimation { duration: 160 } }
         contentWidth: width
         contentHeight: column.height + 48
         clip: true
@@ -154,12 +321,13 @@ Page {
         ColumnLayout {
             id: column
             width: Math.min(760, settingsFlick.width - 2 * win.pageMargin)
-            x: (settingsFlick.width - width) / 2
+            x: Math.max(0, (settingsFlick.width - width) / 2)
             y: win.compact ? 4 : 8
             spacing: win.compact ? 16 : 20
 
             // ---- Video player (first, as on Android) ----
             SettingsGroup {
+                visible: page.category === "playback"
                 title: qsTr("Video player")
                 ChoiceSetting {
                     title: qsTr("Video player")
@@ -175,6 +343,7 @@ Page {
 
             // ---- Downloads ----
             SettingsGroup {
+                visible: page.category === "storage"
                 title: qsTr("Downloads")
                 SettingRow {
                     title: qsTr("Save folder")
@@ -248,6 +417,7 @@ Page {
 
             // ---- Playback ----
             SettingsGroup {
+                visible: page.category === "playback"
                 title: qsTr("Playback")
                 ChoiceSetting {
                     title: qsTr("Stop idle Direct Play")
@@ -261,6 +431,7 @@ Page {
 
             // ---- Network ----
             SettingsGroup {
+                visible: page.category === "connections"
                 title: qsTr("Network")
                 ChoiceSetting {
                     title: qsTr("Transfer on")
@@ -290,17 +461,6 @@ Page {
                     onMoved: (v) => { settings.maxPeers = Math.round(v) }
                 }
                 Divider {}
-                SwitchSetting {
-                    title: qsTr("Anti-DPI")
-                    supporting: !settings.antiDpiEnabled
-                                ? qsTr("Experimental, for networks that block torrents. Not working in this version yet.")
-                                : settings.bypassError !== "" ? qsTr("Not running: %1.").arg(settings.bypassError)
-                                : settings.bypassActive ? qsTr("On for new TCP peer connections. It does not hide your address.")
-                                : qsTr("Turning on…")
-                    checked: settings.antiDpiEnabled
-                    onToggled: (v) => { settings.antiDpiEnabled = v }
-                }
-                Divider {}
                 SettingRow {
                     title: qsTr("Incoming port")
                     supporting: deviceStatus.listenPort > 0
@@ -311,6 +471,7 @@ Page {
 
             // ---- Seeding ----
             SettingsGroup {
+                visible: page.category === "seeding"
                 title: qsTr("Seeding")
                 SwitchSetting {
                     title: qsTr("Seed finished downloads")
@@ -364,7 +525,8 @@ Page {
 
             // ---- Battery and memory ----
             SettingsGroup {
-                title: qsTr("Battery and memory")
+                visible: page.category === "playback"
+                title: qsTr("Power")
                 SwitchSetting {
                     title: qsTr("Pause on low battery")
                     supporting: deviceStatus.batteryPaused
@@ -373,7 +535,11 @@ Page {
                     checked: settings.pauseOnLowBattery
                     onToggled: (v) => { settings.pauseOnLowBattery = v }
                 }
-                Divider {}
+            }
+
+            SettingsGroup {
+                visible: page.category === "storage"
+                title: qsTr("Memory")
                 SliderSetting {
                     id: ramSetting
                     title: qsTr("Memory per torrent")
@@ -419,6 +585,7 @@ Page {
 
             // ---- Appearance ----
             SettingsGroup {
+                visible: page.category === "appearance"
                 title: qsTr("Appearance")
                 SettingRow {
                     title: qsTr("Colors")
@@ -442,6 +609,7 @@ Page {
 
             // ---- Startup (desktop) ----
             SettingsGroup {
+                visible: page.category === "maintenance"
                 title: qsTr("Startup")
                 SwitchSetting {
                     title: qsTr("Start at login")
@@ -460,6 +628,7 @@ Page {
 
             // ---- Data ----
             SettingsGroup {
+                visible: page.category === "maintenance"
                 title: qsTr("Data")
                 SettingRow {
                     title: qsTr("Cache")
@@ -522,8 +691,24 @@ Page {
                 }
             }
 
+            SettingsGroup {
+                visible: page.category === "experimental"
+                title: qsTr("Experimental")
+                SwitchSetting {
+                    title: qsTr("Anti-DPI")
+                    supporting: !settings.antiDpiEnabled
+                                ? qsTr("Experimental, for networks that block torrents. Not working in this version yet.")
+                                : settings.bypassError !== "" ? qsTr("Not running: %1.").arg(settings.bypassError)
+                                : settings.bypassActive ? qsTr("On for new TCP peer connections. It does not hide your address.")
+                                : qsTr("Turning on…")
+                    checked: settings.antiDpiEnabled
+                    onToggled: (v) => { settings.antiDpiEnabled = v }
+                }
+            }
+
             // ---- About ----
             SettingsGroup {
+                visible: page.category === "about"
                 title: qsTr("About")
                 SettingRow {
                     title: qsTr("Privacy policy")
@@ -551,6 +736,7 @@ Page {
                     supporting: Qt.application.version
                 }
             }
+        }
         }
     }
 

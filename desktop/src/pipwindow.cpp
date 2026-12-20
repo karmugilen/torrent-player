@@ -104,6 +104,9 @@ QStringList PipWindow::enterCommands(const HyprClient &client, const QSize &size
         commands << QStringLiteral("hl.dsp.window.fullscreen_state({ internal = 0, client = 0, window = %1 })").arg(win);
     if (!client.floating)
         commands << QStringLiteral("hl.dsp.window.float({ action = \"set\", window = %1 })").arg(win);
+    // Drop hyprbars / compositor chrome so PiP is video only, like Android.
+    commands << QStringLiteral("hl.dsp.window.set_prop({ window = %1, prop = \"hyprbars:no_bar\", value = true })").arg(win);
+    commands << QStringLiteral("hl.dsp.window.set_prop({ window = %1, prop = \"decorate\", value = false })").arg(win);
     commands << QStringLiteral("hl.dsp.window.resize({ x = %1, y = %2, relative = false, window = %3 })")
                     .arg(size.width())
                     .arg(size.height())
@@ -123,6 +126,8 @@ QStringList PipWindow::leaveCommands(const HyprClient &before, const HyprClient 
         return {};
     const QString win = QStringLiteral("\"address:%1\"").arg(now.address);
     QStringList commands;
+    commands << QStringLiteral("hl.dsp.window.set_prop({ window = %1, prop = \"hyprbars:no_bar\", value = false })").arg(win);
+    commands << QStringLiteral("hl.dsp.window.set_prop({ window = %1, prop = \"decorate\", value = true })").arg(win);
     if (now.pinned != before.pinned) {
         const char *action = before.pinned ? "set" : "unset";
         commands << QStringLiteral("hl.dsp.window.pin({ action = \"%1\", window = %2 })").arg(action).arg(win);
@@ -173,6 +178,7 @@ void PipWindow::enter(QWindow *window, double aspect) {
     m_geometry = window->geometry();
     m_states = window->windowStates();
     m_stayedOnTop = window->flags().testFlag(Qt::WindowStaysOnTopHint);
+    m_frameless = window->flags().testFlag(Qt::FramelessWindowHint);
     m_hyprland = onHyprland();
     const QSize size = pipSize(aspect);
 
@@ -182,6 +188,7 @@ void PipWindow::enter(QWindow *window, double aspect) {
 
     if (m_states & (Qt::WindowFullScreen | Qt::WindowMaximized))
         window->showNormal();
+    window->setFlag(Qt::FramelessWindowHint, true);
 
     if (m_hyprland) {
         const qint64 pid = QCoreApplication::applicationPid();
@@ -220,6 +227,7 @@ void PipWindow::leave() {
         window->show();
     }
     if (window) {
+        window->setFlag(Qt::FramelessWindowHint, m_frameless);
         if (m_states & Qt::WindowFullScreen)
             window->showFullScreen();
         else if (m_states & Qt::WindowMaximized)

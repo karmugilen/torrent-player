@@ -74,6 +74,7 @@ private:
     QRect m_geometry;
     Qt::WindowStates m_states;
     bool m_stayedOnTop = false;
+    bool m_frameless = false;
     bool m_hyprland = false;
     HyprClient m_before;
 };
