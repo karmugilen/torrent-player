@@ -106,6 +106,22 @@ PY
 if [ -n "${UNSIGNED_APK:-}" ]; then
     UNSIGNED="$(realpath "$UNSIGNED_APK")"
     [ -f "$UNSIGNED" ] || { echo "No $UNSIGNED" >&2; exit 1; }
+    SUMS="$(dirname "$UNSIGNED")/SHA256SUMS"
+    if [ -f "$SUMS" ]; then
+        BUILT_COMMIT="$(awk '$1 == "commit" { print $2 }' "$SUMS")"
+        [ -z "$BUILT_COMMIT" ] || [ "$BUILT_COMMIT" = "$COMMIT" ] || {
+            echo "UNSIGNED_APK was built from $BUILT_COMMIT, but releasing $COMMIT (SOURCE_DATE_EPOCH / contents would differ on F-Droid)" >&2
+            exit 1
+        }
+        WANT_SHA="$(awk -v f="$(basename "$UNSIGNED")" '$2 ~ ("(^|/)" f "$") { print $1 }' "$SUMS")"
+        if [ -n "$WANT_SHA" ]; then
+            GOT_SHA="$(sha256sum "$UNSIGNED" | cut -d' ' -f1)"
+            [ "$GOT_SHA" = "$WANT_SHA" ] || {
+                echo "UNSIGNED_APK sha256 $GOT_SHA does not match $SUMS ($WANT_SHA)" >&2
+                exit 1
+            }
+        fi
+    fi
     echo "Using unsigned APK $UNSIGNED (built elsewhere)"
 else
     # On CI runners the host user is not the image's vagrant user (uid 1000),
