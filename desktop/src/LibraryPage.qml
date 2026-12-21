@@ -79,7 +79,7 @@ Page {
             Layout.fillWidth: true
             Layout.margins: win.height < 400 ? 8 : win.pageMargin
             Layout.bottomMargin: win.height < 400 ? 4 : (narrow ? 8 : 12)
-            columns: narrow ? 4 : 7
+            columns: narrow ? 5 : 7
             columnSpacing: narrow ? 4 : 16
             rowSpacing: 4
 
@@ -152,20 +152,28 @@ Page {
             }
             ToolButton {
                 Layout.row: 0; Layout.column: header.narrow ? 3 : 6
-                text: header.narrow ? "⋮" : "⚙"
+                visible: header.narrow
+                text: "⋮"
                 font.pixelSize: 18
                 ToolTip.visible: hovered
-                ToolTip.text: header.narrow ? qsTr("More") : qsTr("Settings")
-                onClicked: header.narrow ? moreMenu.popup() : win.openSettings()
+                ToolTip.text: qsTr("More")
+                onClicked: moreMenu.popup()
                 Menu {
                     id: moreMenu
                     Material.roundedScale: theme.radius
                     MenuItem { text: qsTr("Open file"); onTriggered: picker.open("torrent") }
                     MenuItem { text: qsTr("Pause all"); enabled: library.activeCount > 0; onTriggered: library.pauseAll() }
                     MenuItem { text: qsTr("Resume all"); onTriggered: library.resumeAll() }
-                    MenuSeparator {}
-                    MenuItem { text: qsTr("Settings"); onTriggered: win.openSettings() }
                 }
+            }
+            ToolButton {
+                Layout.row: 0; Layout.column: header.narrow ? 4 : 6
+                text: "⚙"
+                font.pixelSize: 18
+                Accessible.name: qsTr("Settings")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Settings")
+                onClicked: win.openSettings()
             }
         }
 
@@ -278,8 +286,8 @@ Page {
             focus: true
             model: libraryProxy
             keyNavigationEnabled: true
-            // One column on a narrow window; on a huge one, cards stay near 300-420 px.
-            readonly property int columns: Math.max(1, Math.floor(width / 300))
+            // One column on a narrow window; tablet-wide windows get more columns like Android.
+            readonly property int columns: Math.max(1, Math.floor(width / (win.compact ? 300 : 260)))
             cellWidth: Math.floor(width / columns)
             // Short windows drop the poster (pictureHeight 0) so the name stays visible.
             readonly property bool useRow: win.height < 360 || height < 160

@@ -20,6 +20,10 @@ Page {
     // Layout: all actions in the top bar when there is room, else in a menu; the
     // content keeps to a readable width on a big screen.
     readonly property bool wideBar: width >= 820
+    // Landscape-tablet split: video on the left, files on the right while playing.
+    readonly property bool tabletSplit: width >= 900
+    readonly property bool splitPlaying: tabletSplit && win.inlineMedia
+        && win.inlineMedia.key === torrentKey && !!win.inlineMedia.url
     readonly property int bodyWidth: Math.min(width - 2 * win.pageMargin, 1280)
     readonly property int bodyX: Math.round((width - bodyWidth) / 2)
     readonly property bool searching: files.headerItem !== null && files.headerItem.searchFocused
@@ -207,7 +211,7 @@ Page {
                         readonly property bool inlinePlaying: win.inlineMedia
                             && win.inlineMedia.key === page.torrentKey
                             && !!win.inlineMedia.url
-                        readonly property bool stacked: inlinePlaying || page.bodyWidth < 640
+                        readonly property bool stacked: (inlinePlaying && !page.tabletSplit) || page.bodyWidth < 640
                         Layout.fillWidth: true
                         Layout.topMargin: win.compact ? 8 : 24
                         Layout.bottomMargin: win.compact ? 12 : 24
@@ -221,7 +225,10 @@ Page {
                             Layout.fillWidth: summaryGrid.inlinePlaying
                             // Idle: compact poster. Playing: wide YouTube-like stage in this page.
                             readonly property int pictureWidth: summaryGrid.inlinePlaying
-                                ? page.bodyWidth
+                                ? (page.tabletSplit
+                                    ? Math.max(320, Math.min(Math.round(page.bodyWidth * 0.58),
+                                        Math.round(Math.max(240, page.height * 0.7) * 16 / 9)))
+                                    : page.bodyWidth)
                                 : (summaryGrid.stacked
                                     ? Math.max(160, Math.min(page.bodyWidth, 480, Math.round(page.height * 0.45 * 16 / 9)))
                                     : 320)
@@ -229,6 +236,8 @@ Page {
                                 const ideal = Math.round(pictureWidth * 9 / 16)
                                 if (!summaryGrid.inlinePlaying)
                                     return ideal
+                                if (page.tabletSplit)
+                                    return Math.min(ideal, Math.max(220, Math.round(page.height * 0.72)))
                                 // Cap so files/map still fit under the stage.
                                 return Math.min(ideal, Math.max(200, Math.round(page.height * 0.55)))
                             }
