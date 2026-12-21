@@ -395,3 +395,46 @@ internal fun playbackStatsLine(ui: UiState): String {
     }
     return parts.joinToString("\n")
 }
+
+/** Take at most [maxGraphemes] user-perceived characters without splitting combining marks (e.g. Thai vowels/tone marks), optionally capped at [maxUtf8Bytes]. */
+fun takeGraphemes(text: String, maxGraphemes: Int, maxUtf8Bytes: Int = Int.MAX_VALUE): String {
+    if (maxGraphemes <= 0 || maxUtf8Bytes <= 0 || text.isEmpty()) return ""
+    val iter = java.text.BreakIterator.getCharacterInstance(Locale.ROOT)
+    iter.setText(text)
+    var end = iter.first()
+    var count = 0
+    var utf8Bytes = 0
+    while (count < maxGraphemes) {
+        val next = iter.next()
+        if (next == java.text.BreakIterator.DONE) return text.substring(0, end)
+        val clusterBytes = text.substring(end, next).toByteArray(Charsets.UTF_8).size
+        if (utf8Bytes + clusterBytes > maxUtf8Bytes) break
+        utf8Bytes += clusterBytes
+        end = next
+        count++
+    }
+    return text.substring(0, end)
+}
+
+/** First user-perceived character (grapheme cluster), preserving Thai combining marks. */
+fun firstGrapheme(text: String): String = takeGraphemes(text, 1)
+
+/** Truncate [text] to at most [maxGraphemes] user-perceived characters, appending [ellipsis] when shortened. */
+fun truncateGraphemes(text: String, maxGraphemes: Int, ellipsis: String = "…"): String {
+    if (maxGraphemes <= 0 || text.isEmpty()) return ""
+    val iter = java.text.BreakIterator.getCharacterInstance(Locale.ROOT)
+    iter.setText(text)
+    var count = 0
+    var pos = iter.first()
+    var cutAt = 0
+    while (true) {
+        val next = iter.next()
+        if (next == java.text.BreakIterator.DONE) return text
+        count++
+        pos = next
+        if (count == maxGraphemes - 1) cutAt = pos
+        if (count > maxGraphemes) {
+            return if (maxGraphemes == 1) ellipsis else text.substring(0, cutAt) + ellipsis
+        }
+    }
+}

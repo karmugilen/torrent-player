@@ -6,6 +6,7 @@ pub mod error;
 pub mod magnet;
 pub mod merkle;
 pub mod metainfo;
+mod text;
 
 pub use error::{Error, Result};
 pub use magnet::{magnet_uri, parse_magnet};

@@ -489,7 +489,8 @@ class DownloadStorage(private val context: Context) {
             check(entry.selected.isNotEmpty()) { "Select at least one file to download" }
             check(entry.selected.all { selected -> entry.files.any { it.index == selected } }) { "Invalid file selection" }
             // A unique directory prevents collisions across repeated downloads.
-            val group = "${safe(entry.title).take(70)}-${java.util.UUID.randomUUID().toString().take(12)}"
+            // Cap UTF-8 bytes as well as graphemes so multi-codepoint clusters (e.g. Thai) stay under the 255-byte filesystem limit.
+            val group = "${takeGraphemes(safe(entry.title), 70, maxUtf8Bytes = 200)}-${java.util.UUID.randomUUID().toString().take(12)}"
             val directories = mutableMapOf<String, Uri>()
             if (tree != null) {
                 val uri = Uri.parse(tree)
