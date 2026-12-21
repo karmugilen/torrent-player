@@ -258,6 +258,11 @@
     <string name="settings_when_to_seed">When to seed</string>
     <string name="settings_wifi_only">Only on Wi-Fi</string>
     <string name="settings_charging_only">Only while charging</string>
+    <string name="settings_group_backup">Backup &amp; restore</string>
+    <string name="settings_export">Export settings</string>
+    <string name="settings_export_sub">Save settings and library magnet links to a JSON file.</string>
+    <string name="settings_import">Import settings</string>
+    <string name="settings_import_sub">Load settings and magnet links from a JSON backup file.</string>
     <string name="settings_group_routine">Routine</string>
     <string name="settings_clear_cache">Clear cache</string>
     <string name="settings_clear_cache_sub">%1$s of previews and engine caches. Saved downloads are kept.</string>

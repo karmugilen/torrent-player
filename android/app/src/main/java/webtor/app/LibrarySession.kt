@@ -763,6 +763,139 @@ class LibrarySession(
     fun requestClearAll() = _ui.update { it.copy(clearAllConfirm = true) }
     fun dismissClearAll() = _ui.update { it.copy(clearAllConfirm = false) }
     fun pickTorrent() { _events.trySend(UiEvent.PickTorrent) }
+    fun clearNotice() = _ui.update { it.copy(message = null, error = null) }
+
+    fun requestExportSettings() {
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        _events.trySend(UiEvent.ExportSettings("webtor-settings-$date.json"))
+    }
+
+    fun requestImportSettings() {
+        _events.trySend(UiEvent.ImportSettings)
+    }
+
+    fun exportSettingsBackup(uri: android.net.Uri) {
+        scope.launchCommand {
+            try {
+                val backup = readSettingsBackupFromContext(app, _ui.value)
+                val json = encodeSettingsBackup(backup)
+                withContext(io) {
+                    val stream = app.contentResolver.openOutputStream(uri, "wt")
+                        ?: app.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Could not open the chosen file for writing.")
+                    stream.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+                val magnetCount = backup.magnets.size
+                val summary = if (magnetCount == 0) {
+                    "Settings exported."
+                } else {
+                    "Exported settings and $magnetCount ${if (magnetCount == 1) "magnet" else "magnets"}."
+                }
+                _ui.update { it.copy(message = summary, error = null) }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _ui.update { it.copy(error = "Export failed: ${readableError(t)}", message = null) }
+            }
+        }
+    }
+
+    fun importSettingsBackup(uri: android.net.Uri) {
+        scope.launchCommand {
+            try {
+                val raw = withContext(io) {
+                    val stream = app.contentResolver.openInputStream(uri)
+                        ?: throw SettingsBackupException("Could not open the chosen file.")
+                    stream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > SETTINGS_BACKUP_MAX_BYTES) {
+                                throw SettingsBackupException("Backup file is too large.")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray().toString(Charsets.UTF_8)
+                    }
+                }
+                // Parse and validate the full backup before touching any live settings or library state.
+                val backup = decodeSettingsBackup(raw)
+                val s = backup.settings
+
+                writeSettingsBackupToPrefs(app, backup)
+                val (mergedLibrary, addedMagnets) = mergeImportedMagnets(_ui.value.library, backup.magnets)
+                if (addedMagnets > 0) {
+                    withContext(io) { storage.save(mergedLibrary) }
+                }
+
+                val batteryPaused = s.pauseOnLowBattery &&
+                    batteryPercent in 0..Policy.settings.pauseOnLowBattery.batteryPercent &&
+                    !batteryCharging
+                _ui.update {
+                    it.copy(
+                        library = mergedLibrary,
+                        maxPeers = s.maxPeers,
+                        ramCacheMiB = s.ramCacheMiB,
+                        ramCacheAuto = s.ramCacheAuto,
+                        seedingEnabled = s.seedingEnabled,
+                        seedRatioMilli = s.seedRatioMilli,
+                        seedTimeMinutes = s.seedTimeMinutes,
+                        seedUploadKiB = s.seedUploadKiB,
+                        seedWiFiOnly = s.seedWiFiOnly,
+                        seedChargingOnly = s.seedChargingOnly,
+                        darkTheme = s.darkTheme,
+                        appTheme = s.appTheme,
+                        homeLayout = s.homeLayout,
+                        dynamicColors = s.dynamicColors,
+                        reducedEffects = s.reducedEffects,
+                        directPlayDefault = s.directPlayDefault,
+                        playbackMethod = s.playbackMethod,
+                        antiDpiEnabled = s.antiDpiEnabled,
+                        dnsMode = s.dnsMode,
+                        dnsCustom = if (s.dnsMode.needsCustom) s.dnsCustom else "",
+                        networkPolicy = s.networkPolicy,
+                        idleDropMinutes = s.idleDropMinutes,
+                        pauseOnLowBattery = s.pauseOnLowBattery,
+                        batteryPaused = batteryPaused,
+                        downloadRateKiB = s.downloadRateKiB,
+                        error = null,
+                    )
+                }
+
+                updateNetworkState(networkSnapshot, s.networkPolicy)
+                if (_ui.value.engineReady) {
+                    runCatching { withContext(io) { client.setMaxPeers(s.maxPeers) } }
+                    runCatching { withContext(io) { client.setDownloadRateBytesSec(s.downloadRateKiB.toLong() * 1024L) } }
+                    runCatching { withContext(io) { client.setIdleDropMinutes(s.idleDropMinutes) } }
+                    runCatching {
+                        if (s.ramCacheAuto) refreshAutoRamCache()
+                        else withContext(io) { client.setRamCacheMiB(s.ramCacheMiB) }
+                    }
+                    applySeedingSettings(force = true)
+                    applyTrackerDns(s.dnsMode, s.dnsCustom, persist = false)
+                    setAntiDpi(s.antiDpiEnabled)
+                }
+
+                val summary = when {
+                    addedMagnets > 0 -> "Imported settings and $addedMagnets ${if (addedMagnets == 1) "magnet" else "magnets"}."
+                    backup.magnets.isNotEmpty() -> "Imported settings (magnets already in library)."
+                    else -> "Settings imported."
+                }
+                _ui.update { it.copy(message = summary, error = null) }
+            } catch (e: SettingsBackupException) {
+                _ui.update { it.copy(error = e.message ?: "Invalid backup file.", message = null) }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _ui.update { it.copy(error = "Import failed: ${readableError(t)}", message = null) }
+            }
+        }
+    }
     fun exportDiagnostics() {
         _ui.update { it.copy(diagnosticsPreview = buildDiagnosticsReport(it.library, BuildConfig.VERSION_NAME)) }
         scope.launch {

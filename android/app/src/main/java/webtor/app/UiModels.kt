@@ -123,6 +123,8 @@ fun transferAllowed(policy: TransferNetworkPolicy, connected: Boolean, wifi: Boo
 sealed class UiEvent {
     data object PickTorrent : UiEvent()
     data object PickFolder : UiEvent()
+    data class ExportSettings(val suggestedFileName: String) : UiEvent()
+    data object ImportSettings : UiEvent()
     data class PickFileForRepair(val entryKey: String, val fileIndex: Int) : UiEvent()
     data class OpenContent(val uri: String, val mime: String, val name: String,
         val playlist: List<PlaybackItem> = emptyList(), val subtitles: List<PlaybackItem> = emptyList(),

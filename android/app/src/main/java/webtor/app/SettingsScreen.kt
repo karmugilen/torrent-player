@@ -49,12 +49,15 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -125,8 +128,19 @@ fun SettingsScreen(
     onPauseOnLowBattery: (Boolean) -> Unit = {},
     onHomeLayout: (HomeLayout) -> Unit = {},
     onTrackerDns: (TrackerDnsMode, String) -> Unit = { _, _ -> },
+    onExportSettings: () -> Unit = {},
+    onImportSettings: () -> Unit = {},
+    onDismissNotice: () -> Unit = {},
 ) {
     var openCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val noticeText = state.error ?: state.message
+    LaunchedEffect(noticeText) {
+        if (!noticeText.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(noticeText)
+            onDismissNotice()
+        }
+    }
     val handleBack: () -> Unit = {
         if (openCategory != null) openCategory = null else onBack()
     }
@@ -142,6 +156,7 @@ fun SettingsScreen(
 
     Scaffold(
         containerColor = colors.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
@@ -275,6 +290,12 @@ fun SettingsScreen(
                         }
                     }
                     SettingsCategory.Maintenance -> {
+                        item(key = "maintenance_backup") {
+                            MaintenanceBackupSection(
+                                onExport = onExportSettings,
+                                onImport = onImportSettings,
+                            )
+                        }
                         item(key = "maintenance_routine") {
                             MaintenanceRoutineSection(
                                 state = state,
@@ -818,6 +839,26 @@ private fun SeedingConditionsSection(
         SwitchSetting(stringResource(R.string.settings_wifi_only), null, state.seedWiFiOnly, onSeedWiFi)
         GroupDivider()
         SwitchSetting(stringResource(R.string.settings_charging_only), null, state.seedChargingOnly, onSeedCharging)
+    }
+}
+
+@Composable
+private fun MaintenanceBackupSection(
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+) {
+    SettingsGroup(stringResource(R.string.settings_group_backup)) {
+        SettingRow(
+            title = stringResource(R.string.settings_export),
+            supporting = stringResource(R.string.settings_export_sub),
+            onClick = onExport,
+        )
+        GroupDivider()
+        SettingRow(
+            title = stringResource(R.string.settings_import),
+            supporting = stringResource(R.string.settings_import_sub),
+            onClick = onImport,
+        )
     }
 }
 

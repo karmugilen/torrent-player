@@ -77,6 +77,12 @@ class MainActivity : ComponentActivity() {
         uri?.let(session::openTorrent)
     }
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let { (application as WebtorApp).session.persistFolder(it) } }
+    private val exportSettingsPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let(session::exportSettingsBackup)
+    }
+    private val importSettingsPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(session::importSettingsBackup)
+    }
     private var pendingRepairTarget: Pair<String, Int>? = null
     private val fileRepairPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { pickedUri ->
@@ -189,6 +195,9 @@ class MainActivity : ComponentActivity() {
                                 onDownloadRateKiB = session::setDownloadRateKiB,
                                 onPauseOnLowBattery = session::setPauseOnLowBattery,
                                 onHomeLayout = session::setHomeLayout,
+                                onExportSettings = session::requestExportSettings,
+                                onImportSettings = session::requestImportSettings,
+                                onDismissNotice = session::clearNotice,
                             )
                             Screen.Files -> {
                                 val entry = state.library.find { it.key == state.openTorrentKey }
@@ -340,6 +349,8 @@ class MainActivity : ComponentActivity() {
         when (event) {
             UiEvent.PickTorrent -> pickTorrentFile()
             UiEvent.PickFolder -> folderPicker.launch(null)
+            is UiEvent.ExportSettings -> launchExportSettings(event.suggestedFileName)
+            UiEvent.ImportSettings -> launchImportSettings()
             is UiEvent.PickFileForRepair -> {
                 pendingRepairTarget = Pair(event.entryKey, event.fileIndex)
                 fileRepairPicker.launch(arrayOf("*/*"))
@@ -393,6 +404,26 @@ class MainActivity : ComponentActivity() {
             session.showError("No file picker is available on this device.")
         } catch (_: SecurityException) {
             session.showError("The file picker could not be opened. Try sharing the torrent from your Files app.")
+        }
+    }
+
+    private fun launchExportSettings(suggestedFileName: String) {
+        try {
+            exportSettingsPicker.launch(suggestedFileName)
+        } catch (_: ActivityNotFoundException) {
+            session.showError("No file picker is available on this device.")
+        } catch (_: SecurityException) {
+            session.showError("Could not open the file picker to save settings.")
+        }
+    }
+
+    private fun launchImportSettings() {
+        try {
+            importSettingsPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+        } catch (_: ActivityNotFoundException) {
+            session.showError("No file picker is available on this device.")
+        } catch (_: SecurityException) {
+            session.showError("Could not open the file picker to import settings.")
         }
     }
 
