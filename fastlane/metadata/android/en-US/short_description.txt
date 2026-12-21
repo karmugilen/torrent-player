@@ -1,1 +1,1 @@
-Stream and download torrents directly on Android with external media players.
+Stream and download torrents. Watch while it downloads. No tracking.
