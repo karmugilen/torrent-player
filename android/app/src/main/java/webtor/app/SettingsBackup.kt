@@ -32,6 +32,7 @@ data class BackupSettings(
     val darkTheme: Boolean = Policy.settings.darkTheme.default,
     val appTheme: AppTheme = AppTheme.valueOf(Policy.settings.appTheme.default),
     val homeLayout: HomeLayout = HomeLayout.Big,
+    val noLibrary: Boolean = false,
     val dynamicColors: Boolean = Policy.settings.dynamicColors.default,
     val reducedEffects: Boolean = Policy.settings.reducedEffects.default,
     val directPlayDefault: Boolean = Policy.settings.directPlayDefault.default,
@@ -72,6 +73,7 @@ fun encodeSettingsBackup(backup: SettingsBackup): String {
         put("darkTheme", s.darkTheme)
         put("appTheme", s.appTheme.name)
         put("homeLayout", s.homeLayout.name)
+        put("noLibrary", s.noLibrary)
         put("dynamicColors", s.dynamicColors)
         put("reducedEffects", s.reducedEffects)
         put("directPlayDefault", s.directPlayDefault)
@@ -189,6 +191,7 @@ fun decodeSettingsBackup(raw: String): SettingsBackup {
             .let { name -> AppTheme.entries.firstOrNull { it.name == name } ?: defaults.appTheme },
         homeLayout = settingsObj.strictOptString("homeLayout", defaults.homeLayout.name)
             .let { name -> HomeLayout.entries.firstOrNull { it.name == name } ?: defaults.homeLayout },
+        noLibrary = settingsObj.strictOptBoolean("noLibrary", defaults.noLibrary),
         dynamicColors = settingsObj.strictOptBoolean("dynamicColors", defaults.dynamicColors),
         reducedEffects = settingsObj.strictOptBoolean("reducedEffects", defaults.reducedEffects),
         directPlayDefault = settingsObj.strictOptBoolean("directPlayDefault", defaults.directPlayDefault),
@@ -351,6 +354,7 @@ fun readSettingsBackupFromContext(
             darkTheme = ui.darkTheme,
             appTheme = ui.appTheme,
             homeLayout = ui.homeLayout,
+            noLibrary = ui.noLibrary,
             dynamicColors = ui.dynamicColors,
             reducedEffects = ui.reducedEffects,
             directPlayDefault = ui.directPlayDefault,
@@ -368,7 +372,7 @@ fun readSettingsBackupFromContext(
             forceTvMode = TvMode.isForced(context),
         ),
         trackPrefs = trackPrefsMap,
-        magnets = exportMagnetsFromLibrary(ui.library),
+        magnets = if (ui.noLibrary) emptyList() else exportMagnetsFromLibrary(ui.library),
     )
 }
 
@@ -388,6 +392,7 @@ fun writeSettingsBackupToPrefs(context: Context, backup: SettingsBackup) {
         .putBoolean("darkTheme", s.darkTheme)
         .putString("appTheme", s.appTheme.name)
         .putString("homeLayout", s.homeLayout.name)
+        .putBoolean("noLibrary", s.noLibrary)
         .putBoolean("dynamicColors", s.dynamicColors)
         .putBoolean("reducedEffects", s.reducedEffects)
         .putBoolean("directPlayDefault", s.directPlayDefault)

@@ -155,25 +155,32 @@ class LibrarySession(
         refreshStorageStats()
         scope.launch {
             try {
-                val loaded = withContext(io) { storage.load() }.map {
-                    val staysPaused = it.paused || serviceSuppressed || it.directPlay
-                    it.copy(
-                        engineId = null,
-                        paused = staysPaused,
-                        lifecycleState = when {
-                            it.complete -> EntryLifecycleState.COMPLETED
-                            staysPaused -> EntryLifecycleState.PAUSED
-                            else -> EntryLifecycleState.PREPARING
-                        },
-                    )
-                }
                 // Unsaved settings follow UiState defaults, so a new install has one source of truth.
                 val defaults = UiState()
+                val noLibrary = settings.getBoolean("noLibrary", defaults.noLibrary)
+                val loaded = if (noLibrary) {
+                    withContext(io) { storage.clearSavedLibrary() }
+                    emptyList()
+                } else {
+                    withContext(io) { storage.load() }.map {
+                        val staysPaused = it.paused || serviceSuppressed || it.directPlay
+                        it.copy(
+                            engineId = null,
+                            paused = staysPaused,
+                            lifecycleState = when {
+                                it.complete -> EntryLifecycleState.COMPLETED
+                                staysPaused -> EntryLifecycleState.PAUSED
+                                else -> EntryLifecycleState.PREPARING
+                            },
+                        )
+                    }
+                }
                 val pauseOnLowBattery = settings.getBoolean("pauseOnLowBattery", defaults.pauseOnLowBattery)
                 _ui.update {
                     it.copy(
                         library = loaded,
-                        loadWarning = storage.loadWarning,
+                        loadWarning = if (noLibrary) null else storage.loadWarning,
+                        noLibrary = noLibrary,
                         maxPeers = settings.getInt("maxPeers", defaults.maxPeers).coerceIn(Policy.settings.maxPeers.min, Policy.settings.maxPeers.max),
                         ramCacheMiB = settings.getInt("ramCacheMiB", defaults.ramCacheMiB).coerceIn(RAM_CACHE_STEPS_MIB.first(), RAM_CACHE_STEPS_MIB.last()),
                         ramCacheAuto = settings.getBoolean("ramCacheAuto", !settings.contains("ramCacheMiB")),
@@ -829,9 +836,15 @@ class LibrarySession(
                 val s = backup.settings
 
                 writeSettingsBackupToPrefs(app, backup)
-                val (mergedLibrary, addedMagnets) = mergeImportedMagnets(_ui.value.library, backup.magnets)
-                if (addedMagnets > 0) {
-                    withContext(io) { storage.save(mergedLibrary) }
+                val (nextLibrary, addedMagnets) = if (s.noLibrary) {
+                    withContext(io) { storage.clearSavedLibrary() }
+                    Pair(_ui.value.library.filter { it.engineId != null }, 0)
+                } else {
+                    val merged = mergeImportedMagnets(_ui.value.library, backup.magnets)
+                    if (merged.second > 0) {
+                        withContext(io) { storage.save(merged.first) }
+                    }
+                    merged
                 }
 
                 val batteryPaused = s.pauseOnLowBattery &&
@@ -839,7 +852,7 @@ class LibrarySession(
                     !batteryCharging
                 _ui.update {
                     it.copy(
-                        library = mergedLibrary,
+                        library = nextLibrary,
                         maxPeers = s.maxPeers,
                         ramCacheMiB = s.ramCacheMiB,
                         ramCacheAuto = s.ramCacheAuto,
@@ -852,6 +865,7 @@ class LibrarySession(
                         darkTheme = s.darkTheme,
                         appTheme = s.appTheme,
                         homeLayout = s.homeLayout,
+                        noLibrary = s.noLibrary,
                         dynamicColors = s.dynamicColors,
                         reducedEffects = s.reducedEffects,
                         directPlayDefault = s.directPlayDefault,
@@ -1092,6 +1106,35 @@ class LibrarySession(
     fun setDirectPlayDefault(enabled: Boolean) {
         settings.edit().putBoolean("directPlayDefault", enabled).apply()
         _ui.update { it.copy(directPlayDefault = enabled) }
+    }
+
+    fun setNoLibrary(enabled: Boolean) {
+        settings.edit().putBoolean("noLibrary", enabled).apply()
+        _ui.update { it.copy(noLibrary = enabled) }
+        scope.launchCommand {
+            if (enabled) {
+                val removed = _ui.value.library.filter { it.engineId == null }
+                val removedKeys = removed.mapTo(hashSetOf()) { it.key }
+                withContext(io) {
+                    storage.clearSavedLibrary()
+                    removed.forEach { entry ->
+                        if (entry.directPlay) storage.deleteStartupCache(entry.key)
+                        (app as? WebtorApp)?.thumbnails?.invalidate(entry)
+                    }
+                }
+                _ui.update { state ->
+                    val openRemoved = state.openTorrentKey != null && state.openTorrentKey in removedKeys
+                    state.copy(
+                        library = state.library.filter { it.key !in removedKeys },
+                        screen = if (openRemoved && state.screen == Screen.Files) Screen.Library else state.screen,
+                        openTorrentKey = if (openRemoved) null else state.openTorrentKey,
+                    )
+                }
+                refreshStorageStats()
+            } else {
+                persist()
+            }
+        }
     }
 
     fun setPlaybackMethod(method: PlaybackMethod) {
@@ -1528,17 +1571,32 @@ class LibrarySession(
                 return@launchCommand
             }
 
-            patch(current.key) {
-                if (it.generation == nextGen) {
-                    it.copy(
-                        engineId = null,
-                        paused = true,
-                        status = null,
-                        lifecycleState = if (it.complete) EntryLifecycleState.COMPLETED else EntryLifecycleState.STOPPED,
+            if (_ui.value.noLibrary) {
+                withContext(io) {
+                    if (current.directPlay) storage.deleteStartupCache(current.key)
+                    (app as? WebtorApp)?.thumbnails?.invalidate(current)
+                }
+                _ui.update { state ->
+                    state.copy(
+                        library = state.library.filter { it.key != current.key },
+                        screen = if (state.openTorrentKey == current.key && state.screen == Screen.Files) Screen.Library else state.screen,
+                        openTorrentKey = state.openTorrentKey.takeUnless { it == current.key },
                     )
-                } else it
+                }
+                refreshStorageStats()
+            } else {
+                patch(current.key) {
+                    if (it.generation == nextGen) {
+                        it.copy(
+                            engineId = null,
+                            paused = true,
+                            status = null,
+                            lifecycleState = if (it.complete) EntryLifecycleState.COMPLETED else EntryLifecycleState.STOPPED,
+                        )
+                    } else it
+                }
+                persist()
             }
-            persist()
             syncService(force = true)
         }
     }
@@ -1587,21 +1645,29 @@ class LibrarySession(
     fun pauseDirectPlayAfterPlayer(key: String) {
         scope.launch {
             val stillDirect = { e: DownloadEntry? -> e != null && e.directPlay && !e.paused && e.engineId != null && !e.isDeleting }
-            val deadline = android.os.SystemClock.elapsedRealtime() + 10 * 60_000L
-            while (android.os.SystemClock.elapsedRealtime() < deadline) {
-                val entry = _ui.value.library.find { it.key == key }
-                if (!stillDirect(entry) || PlayerActivity.playing(key)) return@launch
-                val video = firstPreviewVideo(entry!!) ?: break
-                val state = runCatching { withContext(io) { client.previewState(entry.engineId!!, video.index) } }.getOrNull()
-                // Wait for every planned frame, so the card can swipe all 3.
-                val allFrames = state != null && state.keyframesPlanned > 0 && state.keyframesUs.size >= state.keyframesPlanned
-                if (state == null || allFrames || state.noKeyframeIndex) break
-                delay(3_000)
+            if (!_ui.value.noLibrary) {
+                val deadline = android.os.SystemClock.elapsedRealtime() + 10 * 60_000L
+                while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    val entry = _ui.value.library.find { it.key == key }
+                    if (!stillDirect(entry) || PlayerActivity.playing(key)) return@launch
+                    val video = firstPreviewVideo(entry!!) ?: break
+                    val state = runCatching { withContext(io) { client.previewState(entry.engineId!!, video.index) } }.getOrNull()
+                    // Wait for every planned frame, so the card can swipe all 3.
+                    val allFrames = state != null && state.keyframesPlanned > 0 && state.keyframesUs.size >= state.keyframesPlanned
+                    if (state == null || allFrames || state.noKeyframeIndex) break
+                    delay(3_000)
+                }
             }
             scope.launchCommand {
                 val entry = _ui.value.library.find { it.key == key } ?: return@launchCommand
                 // Played again while the picture loaded: that player owns it now.
-                if (stillDirect(entry) && !PlayerActivity.playing(key)) pause(entry)
+                if (stillDirect(entry) && !PlayerActivity.playing(key)) {
+                    if (_ui.value.noLibrary && _ui.value.openTorrentKey != key) {
+                        drop(entry)
+                    } else {
+                        pause(entry)
+                    }
+                }
             }
         }
     }
@@ -2144,19 +2210,37 @@ class LibrarySession(
                         patch(target.key) { it.copy(lifecycleState = target.lifecycleState, error = readableError(t)) }
                     }
                 }
-                _ui.update { state ->
-                    state.copy(
-                        library = state.library.map { entry ->
-                            if (entry.key in stopped) {
-                                entry.copy(
-                                    engineId = null,
-                                    paused = true,
-                                    status = null,
-                                    lifecycleState = if (entry.complete) EntryLifecycleState.COMPLETED else EntryLifecycleState.STOPPED,
-                                )
-                            } else entry
-                        },
-                    )
+                if (_ui.value.noLibrary) {
+                    val stoppedEntries = targets.filter { it.key in stopped }
+                    withContext(io) {
+                        stoppedEntries.forEach { entry ->
+                            if (entry.directPlay) storage.deleteStartupCache(entry.key)
+                            (app as? WebtorApp)?.thumbnails?.invalidate(entry)
+                        }
+                    }
+                    _ui.update { state ->
+                        val openRemoved = state.openTorrentKey != null && state.openTorrentKey in stopped
+                        state.copy(
+                            library = state.library.filter { it.key !in stopped },
+                            screen = if (openRemoved && state.screen == Screen.Files) Screen.Library else state.screen,
+                            openTorrentKey = if (openRemoved) null else state.openTorrentKey,
+                        )
+                    }
+                } else {
+                    _ui.update { state ->
+                        state.copy(
+                            library = state.library.map { entry ->
+                                if (entry.key in stopped) {
+                                    entry.copy(
+                                        engineId = null,
+                                        paused = true,
+                                        status = null,
+                                        lifecycleState = if (entry.complete) EntryLifecycleState.COMPLETED else EntryLifecycleState.STOPPED,
+                                    )
+                                } else entry
+                            },
+                        )
+                    }
                 }
                 persist()
                 if (stopped.size != targets.size) {
@@ -2234,19 +2318,37 @@ class LibrarySession(
                     }
                 }
 
-                _ui.update { state ->
-                    state.copy(
-                        library = state.library.map { entry ->
-                            if (entry.key in stopped) {
-                                entry.copy(
-                                    engineId = null,
-                                    paused = true,
-                                    status = null,
-                                    lifecycleState = if (entry.complete) EntryLifecycleState.COMPLETED else EntryLifecycleState.STOPPED,
-                                )
-                            } else entry
-                        },
-                    )
+                if (_ui.value.noLibrary) {
+                    val stoppedEntries = allLive.filter { it.key in stopped }
+                    withContext(io) {
+                        stoppedEntries.forEach { entry ->
+                            if (entry.directPlay) storage.deleteStartupCache(entry.key)
+                            (app as? WebtorApp)?.thumbnails?.invalidate(entry)
+                        }
+                    }
+                    _ui.update { state ->
+                        val openRemoved = state.openTorrentKey != null && state.openTorrentKey in stopped
+                        state.copy(
+                            library = state.library.filter { it.key !in stopped },
+                            screen = if (openRemoved && state.screen == Screen.Files) Screen.Library else state.screen,
+                            openTorrentKey = if (openRemoved) null else state.openTorrentKey,
+                        )
+                    }
+                } else {
+                    _ui.update { state ->
+                        state.copy(
+                            library = state.library.map { entry ->
+                                if (entry.key in stopped) {
+                                    entry.copy(
+                                        engineId = null,
+                                        paused = true,
+                                        status = null,
+                                        lifecycleState = if (entry.complete) EntryLifecycleState.COMPLETED else EntryLifecycleState.STOPPED,
+                                    )
+                                } else entry
+                            },
+                        )
+                    }
                 }
                 persist()
                 if (failed) {
@@ -3112,6 +3214,7 @@ class LibrarySession(
     }
 
     private suspend fun persist() {
+        if (_ui.value.noLibrary) return
         persistenceMutex.withLock {
             val snapshot = _ui.value.library
             try {

@@ -58,6 +58,7 @@ data class UiState(
     val darkTheme: Boolean = Policy.settings.darkTheme.default,
     val appTheme: AppTheme = AppTheme.valueOf(Policy.settings.appTheme.default),
     val homeLayout: HomeLayout = HomeLayout.Big,
+    val noLibrary: Boolean = false,
     val dynamicColors: Boolean = Policy.settings.dynamicColors.default,
     val reducedEffects: Boolean = Policy.settings.reducedEffects.default,
     val directPlayDefault: Boolean = Policy.settings.directPlayDefault.default,

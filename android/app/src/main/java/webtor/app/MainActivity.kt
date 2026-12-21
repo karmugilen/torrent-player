@@ -195,6 +195,7 @@ class MainActivity : ComponentActivity() {
                                 onDownloadRateKiB = session::setDownloadRateKiB,
                                 onPauseOnLowBattery = session::setPauseOnLowBattery,
                                 onHomeLayout = session::setHomeLayout,
+                                onNoLibrary = session::setNoLibrary,
                                 onExportSettings = session::requestExportSettings,
                                 onImportSettings = session::requestImportSettings,
                                 onDismissNotice = session::clearNotice,

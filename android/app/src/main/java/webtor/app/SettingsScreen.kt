@@ -127,6 +127,7 @@ fun SettingsScreen(
     onDownloadRateKiB: (Int) -> Unit = {},
     onPauseOnLowBattery: (Boolean) -> Unit = {},
     onHomeLayout: (HomeLayout) -> Unit = {},
+    onNoLibrary: (Boolean) -> Unit = {},
     onTrackerDns: (TrackerDnsMode, String) -> Unit = { _, _ -> },
     onExportSettings: () -> Unit = {},
     onImportSettings: () -> Unit = {},
@@ -209,10 +210,12 @@ fun SettingsScreen(
                         }
                     }
                     SettingsCategory.Appearance -> {
-                        if (!isTv) item(key = "appearance_library") {
+                        item(key = "appearance_library") {
                             AppearanceLibrarySection(
                                 state = state,
+                                isTv = isTv,
                                 onHomeLayout = onHomeLayout,
+                                onNoLibrary = onNoLibrary,
                             )
                         }
                         item(key = "appearance_theme") {
@@ -545,19 +548,30 @@ private fun PlaybackPowerSection(
 @Composable
 private fun AppearanceLibrarySection(
     state: UiState,
+    isTv: Boolean,
     onHomeLayout: (HomeLayout) -> Unit,
+    onNoLibrary: (Boolean) -> Unit,
 ) {
     SettingsGroup(stringResource(R.string.settings_group_library)) {
-        ChoiceSetting(
-            title = stringResource(R.string.settings_home_layout),
-            supporting = when (state.homeLayout) {
-                HomeLayout.Big -> stringResource(R.string.settings_home_big_sub)
-                HomeLayout.Small -> stringResource(R.string.settings_home_small_sub)
-            },
-            options = listOf(HomeLayout.Big to stringResource(R.string.layout_big), HomeLayout.Small to stringResource(R.string.layout_small)),
-            selected = state.homeLayout,
-            onSelect = onHomeLayout,
-            segmented = true,
+        if (!isTv) {
+            ChoiceSetting(
+                title = stringResource(R.string.settings_home_layout),
+                supporting = when (state.homeLayout) {
+                    HomeLayout.Big -> stringResource(R.string.settings_home_big_sub)
+                    HomeLayout.Small -> stringResource(R.string.settings_home_small_sub)
+                },
+                options = listOf(HomeLayout.Big to stringResource(R.string.layout_big), HomeLayout.Small to stringResource(R.string.layout_small)),
+                selected = state.homeLayout,
+                onSelect = onHomeLayout,
+                segmented = true,
+            )
+            GroupDivider()
+        }
+        SwitchSetting(
+            title = stringResource(R.string.settings_no_library),
+            supporting = stringResource(R.string.settings_no_library_sub),
+            checked = state.noLibrary,
+            onCheckedChange = onNoLibrary,
         )
     }
 }

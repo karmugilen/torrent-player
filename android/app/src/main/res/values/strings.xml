@@ -198,6 +198,8 @@
     <string name="settings_home_small_sub">Denser rows with thumbnail, title, and status.</string>
     <string name="layout_big">Big</string>
     <string name="layout_small">Small</string>
+    <string name="settings_no_library">No library</string>
+    <string name="settings_no_library_sub">Don\'t keep previous streams or downloads. Active transfers stay visible until stopped or closed.</string>
     <string name="settings_group_theme">Theme</string>
     <string name="settings_dark_mode">Dark mode</string>
     <string name="settings_wallpaper_colors">Wallpaper colors</string>

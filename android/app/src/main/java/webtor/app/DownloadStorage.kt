@@ -372,6 +372,21 @@ class DownloadStorage(private val context: Context) {
         }
     }
 
+    @Synchronized
+    fun clearSavedLibrary() {
+        prefs.edit().putString("library", "[]").commit()
+        runCatching {
+            snapshotsDir.listFiles { _, name ->
+                (name.startsWith("snapshot-") && name.endsWith(".json")) || name == "snapshot.tmp"
+            }?.forEach { it.delete() }
+        }
+        runCatching {
+            metaDir.listFiles { _, name ->
+                name.endsWith(".json") || name.endsWith(".tmp")
+            }?.forEach { it.delete() }
+        }
+    }
+
     fun exportJson(): String = prefs.getString("library", "[]") ?: "[]"
 
     fun importJson(raw: String): List<DownloadEntry> {

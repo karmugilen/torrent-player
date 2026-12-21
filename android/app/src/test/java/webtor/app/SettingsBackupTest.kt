@@ -29,6 +29,7 @@ class SettingsBackupTest {
                 darkTheme = false,
                 appTheme = AppTheme.RETRO,
                 homeLayout = HomeLayout.Small,
+                noLibrary = true,
                 dynamicColors = false,
                 reducedEffects = true,
                 directPlayDefault = false,
@@ -82,6 +83,7 @@ class SettingsBackupTest {
         assertEquals(defaults.appTheme, decoded.settings.appTheme)
         assertEquals(defaults.ramCacheAuto, decoded.settings.ramCacheAuto)
         assertEquals(defaults.seedingEnabled, decoded.settings.seedingEnabled)
+        assertFalse(decoded.settings.noLibrary)
         assertTrue(decoded.magnets.isEmpty())
         assertTrue(decoded.trackPrefs.isEmpty())
     }
