@@ -72,7 +72,8 @@
   - **Seek bar** shows what the player has buffered, with download progress as a number below it. Dragging fetches the new spot from the torrent first, and the pop-up says if it still has to buffer.
   - **Gestures:** swipe left for brightness and right for volume, swipe sideways to seek, double tap to skip, hold for 2x and slide to pick 0.25x–4x.
   - **Top bar:** audio and subtitle tracks, aspect ratio (Fit, Crop, Stretch, 16:9, 4:3), rotation lock, next episode, and downloaded % · peers · speed under the title.
-  - **Picture-in-picture**, and library previews from frames you watched.
+  - **Picture-in-picture**, library previews from frames you watched, and automatic bookmark saves every 20 seconds (10 seconds in PiP).
+  - **Audio focus & media controls:** pauses automatically on calls or unplugged headphones/Bluetooth, responds to headset and lock-screen controls, and matches the display refresh rate seamlessly on Android 11+.
   - A new video waits until its length is known before it starts, so the end time always shows.
   - Built from source on mpv and FFmpeg as LGPL libraries; versions and licenses in [NOTICE.md](NOTICE.md).
 - **Or your own player:** choose on the first play, change any time in Settings → Playback → *Video player*.
@@ -88,6 +89,7 @@
 - Pick Download or Direct Play as the default, and choose either one when adding a torrent.
 - RAM cache is set automatically (64–512 MiB, based on available memory) or by hand from 16 MiB to 1 GiB.
 - Peer connection limit from 8 to 500 (default 55).
+- **No library mode** (Settings) to keep no saved history, tombstones, or per-torrent track preferences on disk, plus **JSON export/import** for settings and library magnet links.
 - No “All files access” permission is needed.
 
 ### Sharing back
@@ -125,11 +127,16 @@ F-Droid and GitHub builds are signed with the same key (`CN=Torrent Player`), so
 Or install a downloaded APK from a computer:
 
 ```bash
-adb install -r torrent-player-<version>.apk
+adb install -r torrent-player-<version>-universal.apk
 ```
 
-- Package: `webtor.app`, arm64-v8a
-- Requires Android 8.0 (API 26) or newer; targets Android 16 (API 36) with 16 KB page support.
+GitHub releases attach three Android APKs:
+- `torrent-player-<version>-universal.apk` — works on both 64-bit and 32-bit ARM phones and TVs (easiest choice if unsure)
+- `torrent-player-<version>.apk` — 64-bit (`arm64-v8a`), smaller download for modern phones and TVs (matches F-Droid byte for byte)
+- `torrent-player-<version>-armeabi-v7a.apk` — 32-bit (`armeabi-v7a`), smaller download for older Android 8/9 TV boxes and phones
+
+- Package: `webtor.app`, `arm64-v8a` and `armeabi-v7a`
+- Requires Android 8.0 (API 26) or newer; targets Android 16 (API 36) with 16 KB page support on 64-bit.
 
 ### Install on your computer
 
@@ -276,7 +283,7 @@ More detail: [Direct Play](docs/DIRECT_PLAY.md) · [Signing](docs/SIGNING.md) ·
 
 **You need**
 - Linux and Git
-- Rust **1.99.1** via rustup, with target `aarch64-linux-android` and `~/.cargo/bin` on `PATH`
+- Rust **1.99.1** via rustup, with target `aarch64-linux-android` (and optionally `armv7-linux-androideabi` for 32-bit ARM builds) and `~/.cargo/bin` on `PATH`
 - Android SDK (platforms 34 and 36, build-tools 34+) and NDK **28.2.13676358**
 - Java 21
 - For the built-in player: meson, ninja, pkg-config, autoconf, automake and libtool
@@ -292,7 +299,7 @@ JAVA_HOME=/usr/lib/jvm/java-21-openjdk \
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Gradle builds the Rust engine (`engine-rs/build-android.sh`) and the player libraries (`android/mpv/build.sh`, about 3 minutes the first time; it clones mpv, FFmpeg and their dependencies at pinned tags) and packages them for you. No Go, Node.js or JavaScript toolchain is needed.
+Gradle builds the Rust engine (`engine-rs/build-android.sh`) and the player libraries (`android/mpv/build.sh`, about 3 minutes the first time; it clones mpv, FFmpeg and their dependencies at pinned tags) and packages them for you. Pass `-Pwebtor.abis=armeabi-v7a` or `-Pwebtor.abis=arm64-v8a,armeabi-v7a` to build 32-bit ARM or universal APKs. No Go, Node.js or JavaScript toolchain is needed.
 
 **Tests**
 
@@ -340,7 +347,7 @@ No. There are no ads, accounts, analytics or crash reporters. Peer country looku
 <details>
 <summary><strong>Which devices are supported?</strong></summary>
 
-Phones, tablets and Android TV / Google TV devices on Android 8.0 or newer with a 64-bit ARM processor (arm64-v8a), which covers almost every phone sold since 2017. No root needed. Desktop builds are available for Linux, Windows and macOS.
+Phones, tablets and Android TV / Google TV devices on Android 8.0 or newer with either a 64-bit (`arm64-v8a`) or 32-bit (`armeabi-v7a`) ARM processor — covering modern phones as well as older Android 8/9 TV boxes. No root needed. Desktop builds are available for Linux, Windows and macOS.
 </details>
 
 <details>
@@ -363,6 +370,9 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 
 Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player/releases).
 
+- **2.8.4**: Full 32-bit ARM (`armeabi-v7a`) support for older Android 8/9 TV boxes and devices (NEON-accelerated built-in player + 64-bit file offsets for >2 GB torrents), plus `universal` and `armeabi-v7a` GitHub APKs and dual-ABI Google Play bundles.
+- **2.8.3**: Non-blocking player teardown, audio focus / headphone unplug / Bluetooth & lock-screen MediaSession controls, seamless refresh-rate matching (Android 11+), automatic 20-second bookmark saves, No library mode, JSON settings & magnet backup, Thai torrent/file name decoding, and lower battery use.
+- **2.8.2**: Re-release of 2.8.1 for F-Droid reproducible build verification.
 - **2.8.1**: Thai subtitles in the built-in player (bundled Roboto + Noto Sans Thai font, ASS Thai fonts, Windows-874 / TIS-620 conversion). Thanks to attajak.
 - **2.8.0**: Android TV / Google TV (Leanback, D-pad, overscan-safe layout), tablet split-screen player, optional Tracker DNS, Wi-Fi-only seeding on by default.
 - **2.7.0**: Settings hub → subpages with grouped Playback / Appearance / Storage / Seeding. New installs seed **2× for 3 hours** (∞ and Forever available); Wi‑Fi-only seeding defaults off; unlimited upload while downloading. Details: Delete near the player, tap a video row to play; Big/Small home. **Desktop:** smooth touchpad scrolling, swarm map, library filters, PiP, engine restart and download notifications (Linux / Windows / macOS).
