@@ -113,17 +113,25 @@ FEAT="$(git diff "v$OLD_NAME" -- android/app/src/main/AndroidManifest.xml | grep
 $FEAT"
 echo "bundle OK: $AAB (arm64-v8a + armeabi-v7a), release key, 16 KB pages, no new features"
 
-# ---- 4b. Standalone armeabi-v7a APK for GitHub Releases ----------------------
-step "4b/8 armeabi-v7a APK"
+# ---- 4b. Standalone armeabi-v7a + universal APKs for GitHub Releases ---------
+step "4b/8 armeabi-v7a and universal APKs"
+BT="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/* | sort -V | tail -1)"
 ( cd android && ./gradlew -q --no-configuration-cache :app:assembleRelease -Pwebtor.abis=armeabi-v7a ) >>"$LOG" 2>&1 ||
     fail "armeabi-v7a APK build failed, see $LOG"
 APK_ARMV7="artifacts/torrent-player-$NAME-armeabi-v7a.apk"
 cp android/app/build/outputs/apk/release/app-release.apk "$APK_ARMV7"
-BT="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/* | sort -V | tail -1)"
 SIG_ARMV7="$("$BT/apksigner" verify --print-certs "$APK_ARMV7" 2>/dev/null | sed -n 's/.*SHA-256 digest: //p' | head -1 | tr 'A-F' 'a-f')"
 [ "$SIG_ARMV7" = "$SIGNER" ] || fail "$APK_ARMV7 is signed with $SIG_ARMV7, expected the release key $SIGNER"
 APK_ARMV7_SHA="$(sha256sum "$APK_ARMV7" | cut -d' ' -f1)"
-echo "armv7 APK OK: $APK_ARMV7, release key"
+( cd android && ./gradlew -q --no-configuration-cache :app:assembleRelease -Pwebtor.abis=arm64-v8a,armeabi-v7a ) >>"$LOG" 2>&1 ||
+    fail "universal APK build failed, see $LOG"
+APK_UNIV="artifacts/torrent-player-$NAME-universal.apk"
+cp android/app/build/outputs/apk/release/app-release.apk "$APK_UNIV"
+SIG_UNIV="$("$BT/apksigner" verify --print-certs "$APK_UNIV" 2>/dev/null | sed -n 's/.*SHA-256 digest: //p' | head -1 | tr 'A-F' 'a-f')"
+[ "$SIG_UNIV" = "$SIGNER" ] || fail "$APK_UNIV is signed with $SIG_UNIV, expected the release key $SIGNER"
+"$BT/zipalign" -c -P 16 4 "$APK_UNIV" >/dev/null || fail "$APK_UNIV is not 16 KB aligned"
+APK_UNIV_SHA="$(sha256sum "$APK_UNIV" | cut -d' ' -f1)"
+echo "extra APKs OK: $APK_ARMV7, $APK_UNIV, release key"
 
 if [ $DRY = 1 ]; then
     step "dry run done: tests and Play bundle OK; nothing committed, pushed or published"
@@ -147,16 +155,16 @@ fi
 grep -E '^(Signed|recipe|Build took|GitHub release|No fdroiddata)' "$LOG" | tail -5
 APK_SHA="$(sha256sum "artifacts/torrent-player-$NAME.apk" | cut -d' ' -f1)"
 
-# ---- 7. Long GitHub notes + armeabi-v7a APK ------------------------------------
-step "7/8 GitHub notes and armeabi-v7a APK"
-gh release upload "v$NAME" "$APK_ARMV7" -R "$REPO" --clobber >/dev/null
-echo "uploaded $(basename "$APK_ARMV7")"
+# ---- 7. Long GitHub notes + armeabi-v7a & universal APKs ---------------------
+step "7/8 GitHub notes and extra APKs"
+gh release upload "v$NAME" "$APK_ARMV7" "$APK_UNIV" -R "$REPO" --clobber >/dev/null
+echo "uploaded $(basename "$APK_ARMV7") and $(basename "$APK_UNIV")"
 if [ -f "$LONG" ]; then
-    { cat "$LONG"; printf '\n\n---\nSHA-256 (`arm64-v8a`): `%s`\nSHA-256 (`armeabi-v7a`): `%s`\n' "$APK_SHA" "$APK_ARMV7_SHA"; } >"/tmp/ship-notes-$NAME.md"
+    { cat "$LONG"; printf '\n\n---\nSHA-256 (`arm64-v8a`): `%s`\nSHA-256 (`armeabi-v7a`): `%s`\nSHA-256 (`universal`): `%s`\n' "$APK_SHA" "$APK_ARMV7_SHA" "$APK_UNIV_SHA"; } >"/tmp/ship-notes-$NAME.md"
     gh release edit "v$NAME" -R "$REPO" --notes-file "/tmp/ship-notes-$NAME.md" >/dev/null
     echo "long notes from $LONG"
 else
-    { cat "$NOTES"; printf '\n\n---\nSHA-256 (`arm64-v8a`): `%s`\nSHA-256 (`armeabi-v7a`): `%s`\n' "$APK_SHA" "$APK_ARMV7_SHA"; } >"/tmp/ship-notes-$NAME.md"
+    { cat "$NOTES"; printf '\n\n---\nSHA-256 (`arm64-v8a`): `%s`\nSHA-256 (`armeabi-v7a`): `%s`\nSHA-256 (`universal`): `%s`\n' "$APK_SHA" "$APK_ARMV7_SHA" "$APK_UNIV_SHA"; } >"/tmp/ship-notes-$NAME.md"
     gh release edit "v$NAME" -R "$REPO" --notes-file "/tmp/ship-notes-$NAME.md" >/dev/null
     echo "short notes only (write $LONG next time for the detailed style)"
 fi
