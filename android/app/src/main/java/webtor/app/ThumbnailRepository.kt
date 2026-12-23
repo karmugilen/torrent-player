@@ -353,6 +353,8 @@ class ThumbnailRepository(
             val startMs = SystemClock.elapsedRealtime()
 
             val dataSource = object : MediaDataSource() {
+                private var scratch = ByteArray(0)
+
                 override fun getSize(): Long = if (video.length > 0L) video.length else -1L
 
                 override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
@@ -364,10 +366,10 @@ class ThumbnailRepository(
                     }
                     val toRead = minOf(size, 1024 * 1024)
                     if (toRead <= 0) return -1
-                    val temp = ByteArray(toRead)
-                    val read = host.readPreview(handle, position, toRead, temp)
+                    if (scratch.size < toRead) scratch = ByteArray(toRead)
+                    val read = host.readPreview(handle, position, toRead, scratch)
                     if (read <= 0) return -1
-                    System.arraycopy(temp, 0, buffer, offset, read)
+                    System.arraycopy(scratch, 0, buffer, offset, read)
                     return read
                 }
 
@@ -760,8 +762,10 @@ class ThumbnailRepository(
 
     private fun trimCache() {
         val limit = 50L * 1024 * 1024
-        var total = cache.listFiles()?.sumOf { it.length() } ?: return
-        cache.listFiles()?.sortedBy { it.lastModified() }?.forEach { file ->
+        val files = cache.listFiles() ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= limit) return
+        files.sortedBy { it.lastModified() }.forEach { file ->
             if (total <= limit) return
             total -= file.length()
             file.delete()

@@ -90,4 +90,8 @@ object TrackPrefs {
         val raw = if (pref.off) "off" else listOf(pref.lang.orEmpty(), pref.title.orEmpty(), if (pref.external) "1" else "0").joinToString("\u0001")
         prefs(context).edit().putString("$torrent:$type", raw).apply()
     }
+
+    fun clear(context: Context) {
+        prefs(context).edit().clear().apply()
+    }
 }

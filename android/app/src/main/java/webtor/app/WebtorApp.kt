@@ -2,7 +2,10 @@ package webtor.app
 
 import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 import webtor.core.EngineClient
 import android.net.ConnectivityManager
 import android.util.Log
@@ -21,6 +24,7 @@ class WebtorApp : Application() {
         private set
 
     @Volatile private var activityRef: WeakReference<Activity>? = null
+    private val liveActivities = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Activity, Boolean>()))
 
     fun setCurrentActivity(activity: Activity) {
         activityRef = WeakReference(activity)
@@ -32,8 +36,31 @@ class WebtorApp : Application() {
 
     fun currentActivity(): Activity? = activityRef?.get()
 
+    fun finishAllActivities() {
+        val snapshot = synchronized(liveActivities) { liveActivities.toList() }
+        snapshot.forEach { act ->
+            if (!act.isFinishing && !act.isDestroyed) {
+                act.runOnUiThread { runCatching { act.finish() } }
+            }
+        }
+        currentActivity()?.let { act ->
+            if (!act.isFinishing && !act.isDestroyed) {
+                act.runOnUiThread { runCatching { act.finish() } }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) { liveActivities.add(activity) }
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) { liveActivities.remove(activity) }
+        })
         engine = EngineHost(this)
         engineClient = EngineClient(engine)
         session = LibrarySession(this, engineClient, engine)

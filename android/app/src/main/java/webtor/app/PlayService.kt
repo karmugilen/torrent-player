@@ -49,6 +49,11 @@ class PlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) {
+            // START_STICKY restart after process death: never hold WakeLock/WifiLock blindly;
+            // let the session decide whether transfers are actually active.
+            holdLocks = false
+        }
         applyExtras(intent)
         return when (intent?.action) {
             ACTION_REFRESH -> {
@@ -66,7 +71,11 @@ class PlayService : Service() {
             }
             else -> {
                 val current = notification(commandInProgress = false)
-                if (showForeground(current)) START_STICKY else START_NOT_STICKY
+                val ok = showForeground(current)
+                if (intent == null) {
+                    (application as? WebtorApp)?.session?.refreshTransferNotification()
+                }
+                if (ok) START_STICKY else START_NOT_STICKY
             }
         }
     }
@@ -93,13 +102,14 @@ class PlayService : Service() {
     }
 
     private fun holdTransferLocks() {
-        if (wakeLock == null) {
-            wakeLock = runCatching {
-                getSystemService(PowerManager::class.java)
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "webtor:transfers")
-                    .apply { setReferenceCounted(false); acquire() }
-            }.getOrNull()
-        }
+        val wl = wakeLock ?: runCatching {
+            getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "webtor:transfers")
+                .apply { setReferenceCounted(false) }
+        }.getOrNull().also { wakeLock = it }
+        // Bounded 15-minute timeout renewed on periodic notification refreshes so a stuck
+        // service can never drain the battery overnight.
+        runCatching { wl?.acquire(WAKELOCK_TIMEOUT_MS) }
         if (wifiLock == null) {
             wifiLock = runCatching {
                 @Suppress("DEPRECATION")
@@ -294,6 +304,7 @@ class PlayService : Service() {
         private const val REQUEST_OPEN = 0
         private const val REQUEST_STOP = 3
         private const val REQUEST_REFRESH = 4
+        private const val WAKELOCK_TIMEOUT_MS = 15L * 60L * 1000L
 
         fun start(
             ctx: Context,

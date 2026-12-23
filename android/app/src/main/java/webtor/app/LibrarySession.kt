@@ -159,7 +159,10 @@ class LibrarySession(
                 val defaults = UiState()
                 val noLibrary = settings.getBoolean("noLibrary", defaults.noLibrary)
                 val loaded = if (noLibrary) {
-                    withContext(io) { storage.clearSavedLibrary() }
+                    withContext(io) {
+                        storage.clearSavedLibrary()
+                        TrackPrefs.clear(app)
+                    }
                     emptyList()
                 } else {
                     withContext(io) { storage.load() }.map {
@@ -1117,6 +1120,7 @@ class LibrarySession(
                 val removedKeys = removed.mapTo(hashSetOf()) { it.key }
                 withContext(io) {
                     storage.clearSavedLibrary()
+                    TrackPrefs.clear(app)
                     removed.forEach { entry ->
                         if (entry.directPlay) storage.deleteStartupCache(entry.key)
                         (app as? WebtorApp)?.thumbnails?.invalidate(entry)
@@ -1417,13 +1421,13 @@ class LibrarySession(
                         engineRemoved = true
                     }
                     if (eraseFiles) {
-                        withContext(io) {
-                            storage.deleteFiles(current.files)
-                            if (current.directPlay) storage.deleteStartupCache(current.key)
-                        }
+                        withContext(io) { storage.deleteFiles(current.files) }
+                    }
+                    if (current.directPlay) {
+                        withContext(io) { storage.deleteStartupCache(current.key) }
                     }
                     withContext(io) { (app as? WebtorApp)?.thumbnails?.invalidate(current) }
-                    withContext(io) { storage.retireTorrent(current.key, targetGen) }
+                    withContext(io) { storage.retireTorrent(current.key, targetGen, writeTombstone = !_ui.value.noLibrary) }
                     _ui.update { state ->
                         val latest = state.library.find { it.key == current.key }
                         if (latest?.generation == targetGen) {
@@ -1902,10 +1906,13 @@ class LibrarySession(
                 torrentInfoHash(target)?.let { hash ->
                     withContext(io) { runCatching { client.forgetPeerHints(hash) } }
                 }
+                if (target.directPlay) {
+                    withContext(io) { storage.deleteStartupCache(target.key) }
+                }
                 withContext(io) { (app as? WebtorApp)?.thumbnails?.invalidate(target) }
                 // Before the entry leaves the list: a re-add from then on takes a newer
                 // generation, which a later tombstone would wrongly erase on restart.
-                withContext(io) { storage.retireTorrent(target.key, nextGen) }
+                withContext(io) { storage.retireTorrent(target.key, nextGen, writeTombstone = !_ui.value.noLibrary) }
                 _ui.update { state ->
                     state.copy(library = state.library.filter { it.key != target.key },
                         screen = if (state.openTorrentKey == target.key) Screen.Library else state.screen,
@@ -1974,7 +1981,7 @@ class LibrarySession(
                 withContext(io) { (app as? WebtorApp)?.thumbnails?.invalidate(target) }
                 // Before the entry leaves the list: a re-add from then on takes a newer
                 // generation, which a later tombstone would wrongly erase on restart.
-                withContext(io) { storage.retireTorrent(target.key, nextGen) }
+                withContext(io) { storage.retireTorrent(target.key, nextGen, writeTombstone = !_ui.value.noLibrary) }
                 _ui.update { state ->
                     state.copy(library = state.library.filter { it.key != target.key },
                         screen = if (state.openTorrentKey == target.key) Screen.Library else state.screen,
@@ -2363,7 +2370,7 @@ class LibrarySession(
                 }
                 PlayService.stop(app)
                 shutdownComplete = true
-                (app as? WebtorApp)?.currentActivity()?.finish()
+                (app as? WebtorApp)?.finishAllActivities()
                 onFinished?.invoke()
             }
         }

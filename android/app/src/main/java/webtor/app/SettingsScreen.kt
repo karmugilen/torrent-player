@@ -764,6 +764,7 @@ private fun ConnectionsSection(
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
         ) {
+            var peersDraft by remember(state.maxPeers) { mutableStateOf(state.maxPeers.toFloat()) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(stringResource(R.string.settings_peers_per_torrent), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
@@ -773,12 +774,15 @@ private fun ConnectionsSection(
                         color = colors.onSurfaceVariant,
                     )
                 }
-                ValueBadge("${state.maxPeers}")
+                ValueBadge("${peersDraft.toInt()}")
             }
             Slider(
-                value = state.maxPeers.toFloat(),
-                onValueChange = { onMaxPeers(it.toInt()) },
-                onValueChangeFinished = onMaxPeersCommit,
+                value = peersDraft,
+                onValueChange = { peersDraft = it },
+                onValueChangeFinished = {
+                    onMaxPeers(peersDraft.toInt())
+                    onMaxPeersCommit()
+                },
                 valueRange = 8f..500f,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1163,6 +1167,6 @@ private fun ValueBadge(text: String) {
     )
 }
 
-private const val PRIVACY_POLICY_URL = "https://github.com/karmugilen/torrent-player/blob/v2.4.0/PRIVACY.md"
+private const val PRIVACY_POLICY_URL = "https://github.com/karmugilen/torrent-player/blob/v2.8.3/PRIVACY.md"
 private const val SOURCE_CODE_URL = "https://github.com/karmugilen/torrent-player"
-private const val NOTICES_URL = "https://github.com/karmugilen/torrent-player/blob/v2.4.4/NOTICE.md"
+private const val NOTICES_URL = "https://github.com/karmugilen/torrent-player/blob/v2.8.3/NOTICE.md"

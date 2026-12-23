@@ -1088,8 +1088,9 @@ fun VideoPreviewPager(
             state = pager,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
+            val pageBitmap = remember(ready[page]) { ready[page].asImageBitmap() }
             Image(
-                ready[page].asImageBitmap(),
+                pageBitmap,
                 contentDescription = stringResource(R.string.library_cd_preview, entry.title, page + 1, ready.size),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

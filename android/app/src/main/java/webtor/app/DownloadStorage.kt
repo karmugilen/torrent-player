@@ -239,11 +239,13 @@ class DownloadStorage(private val context: Context) {
     private val metaDir get() = File(context.filesDir, "torrent_meta").apply { mkdirs() }
 
     @Synchronized
-    fun retireTorrent(key: String, generation: Long = 0L) {
+    fun retireTorrent(key: String, generation: Long = 0L, writeTombstone: Boolean = true) {
         if (key.isBlank()) return
-        val current = loadTombstoneMap().toMutableMap()
-        current[key] = maxOf(current[key] ?: 0L, generation)
-        writeTombstones(current)
+        if (writeTombstone) {
+            val current = loadTombstoneMap().toMutableMap()
+            current[key] = maxOf(current[key] ?: 0L, generation)
+            writeTombstones(current)
+        }
         val metaFile = File(metaDir, "$key.json")
         if (metaFile.exists()) {
             metaFile.delete()
@@ -377,7 +379,10 @@ class DownloadStorage(private val context: Context) {
         prefs.edit().putString("library", "[]").commit()
         runCatching {
             snapshotsDir.listFiles { _, name ->
-                (name.startsWith("snapshot-") && name.endsWith(".json")) || name == "snapshot.tmp"
+                (name.startsWith("snapshot-") && name.endsWith(".json")) ||
+                    name == "snapshot.tmp" ||
+                    name == "tombstones.txt" ||
+                    name == "tombstones.tmp"
             }?.forEach { it.delete() }
         }
         runCatching {

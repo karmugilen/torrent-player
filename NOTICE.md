@@ -23,7 +23,7 @@ shared library (`lib/arm64-v8a/*.so`) that can be replaced.
 | HarfBuzz (static, in `libmpv.so`) | 10.0.1 | MIT ("Old MIT") | https://github.com/harfbuzz/harfbuzz |
 | dav1d (static, in `libavcodec.so`) | 1.4.3 | BSD-2-Clause | https://code.videolan.org/videolan/dav1d |
 | JNI wrapper (`libplayer.so`, `dev.jdtech.mpv.MPVLib`) | libmpv-android 0.4.1 | MIT | https://github.com/jarnedemeulemeester/libmpv-android, license in [android/mpv/LICENSE.libmpv-android](android/mpv/LICENSE.libmpv-android) |
-| LLVM libc++ (`libc++_shared.so`) | Android NDK r26b | Apache-2.0 WITH LLVM-exception | https://github.com/llvm/llvm-project |
+| LLVM libc++ (`libc++_shared.so`) | Android NDK r28c (28.2.13676358) | Apache-2.0 WITH LLVM-exception | https://github.com/llvm/llvm-project |
 
 The LGPL libraries are unmodified. To rebuild them, or to build the app with modified versions, run
 `android/mpv/build.sh` (it fetches the tags above into `android/mpv/deps/`, or uses what is already there) and

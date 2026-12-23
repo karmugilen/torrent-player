@@ -1,6 +1,6 @@
 # Privacy policy: Torrent Player
 
-Last updated: 2026-10-26
+Last updated: 2026-12-23
 
 Torrent Player (`torrentplayer.app` on Google Play, `webtor.app` on F-Droid
 and GitHub) is a free, open-source BitTorrent client for Android. This policy
@@ -16,8 +16,12 @@ telemetry, and it sends nothing to the developer. There is no developer server.
 
 Your torrent list, settings, playback positions, downloaded files, caches
 (peer addresses, DHT contacts, video previews) are stored only on your device. Android's backup
-covers only the app's settings file. Uninstalling the app deletes its private
-data; files you saved to a shared folder stay where you put them.
+covers only the app's settings file. If you enable **No library** in Settings,
+the app keeps no saved stream/download history or per-torrent track preferences
+on disk. If you use **Export settings**, the app writes your settings (and, when
+No library is off, your library magnet links) to a JSON file you choose in
+Android's file picker. Uninstalling the app deletes its private data; files you
+saved to a shared folder stay where you put them.
 
 ## Network connections the app makes
 

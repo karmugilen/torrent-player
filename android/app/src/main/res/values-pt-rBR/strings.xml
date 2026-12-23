@@ -356,4 +356,13 @@
     <string name="notif_restoring">Restaurando downloads…</string>
     <string name="notif_pausing">Pausando download…</string>
     <string name="notif_pausing_all">Pausando downloads…</string>
+
+    <!-- Backup & privacy -->
+    <string name="settings_group_backup">Backup e restauração</string>
+    <string name="settings_export">Exportar configurações</string>
+    <string name="settings_export_sub">Salve as configurações e os links magnet da biblioteca em um arquivo JSON.</string>
+    <string name="settings_import">Importar configurações</string>
+    <string name="settings_import_sub">Carregue configurações e links magnet de um arquivo de backup JSON.</string>
+    <string name="settings_no_library">Sem biblioteca</string>
+    <string name="settings_no_library_sub">Não manter transmissões ou downloads anteriores. Transferências ativas continuam visíveis até parar ou fechar.</string>
 </resources>

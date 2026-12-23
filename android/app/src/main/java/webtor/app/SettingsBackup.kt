@@ -371,7 +371,7 @@ fun readSettingsBackupFromContext(
             playerAspect = PlayerAspect.load(context),
             forceTvMode = TvMode.isForced(context),
         ),
-        trackPrefs = trackPrefsMap,
+        trackPrefs = if (ui.noLibrary) emptyMap() else trackPrefsMap,
         magnets = if (ui.noLibrary) emptyList() else exportMagnetsFromLibrary(ui.library),
     )
 }
@@ -411,7 +411,9 @@ fun writeSettingsBackupToPrefs(context: Context, backup: SettingsBackup) {
 
     TvMode.setForced(context, s.forceTvMode)
 
-    if (backup.trackPrefs.isNotEmpty()) {
+    if (s.noLibrary) {
+        TrackPrefs.clear(context)
+    } else if (backup.trackPrefs.isNotEmpty()) {
         val tpEditor = context.getSharedPreferences("trackPrefs", Context.MODE_PRIVATE).edit()
         backup.trackPrefs.forEach { (k, v) -> tpEditor.putString(k, v) }
         tpEditor.apply()
