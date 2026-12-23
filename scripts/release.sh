@@ -59,8 +59,17 @@ fi
 { cat "$NOTES"; printf '\n\n---\nSHA-256 `%s`\n' "$SHA"; } >"$WORK/notes.md"
 gh release create "$TAG" "$APK" -R "$REPO" --target "$COMMIT" --title "Torrent Player $NAME" \
     --notes-file "$WORK/notes.md" --latest
-curl -sfL --retry 6 --retry-delay 5 --retry-all-errors "https://github.com/$REPO/releases/download/$TAG/$(basename "$APK")" |
-    sha256sum | grep -q "^$SHA" || fail "uploaded APK does not match $SHA"
+# Download to a file, not a pipe: when curl retries a dropped download it can
+# only restart a file, so a pipe gets the partial copy plus the full one and the
+# checksum is wrong (stopped 2.8.3 and 2.8.4 although the uploads were fine).
+UPLOADED="$WORK/uploaded.apk"
+rm -f "$UPLOADED"
+curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors -o "$UPLOADED" \
+    "https://github.com/$REPO/releases/download/$TAG/$(basename "$APK")" ||
+    fail "could not download the uploaded APK to check it (the release is published)"
+GOT="$(sha256sum "$UPLOADED" | cut -d' ' -f1)"
+rm -f "$UPLOADED"
+[ "$GOT" = "$SHA" ] || fail "uploaded APK is $GOT, expected $SHA"
 echo "GitHub release $TAG: OK"
 
 # 5. fdroiddata MR only when the build block changed.
