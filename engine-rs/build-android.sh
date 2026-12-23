@@ -19,6 +19,11 @@ case "$ABI" in
         RUST_TARGET=aarch64-linux-android
         CARGO_TARGET_PREFIX=CARGO_TARGET_AARCH64_LINUX_ANDROID
         ;;
+    armeabi-v7a)
+        CLANG_TRIPLE=armv7a-linux-androideabi26
+        RUST_TARGET=armv7-linux-androideabi
+        CARGO_TARGET_PREFIX=CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI
+        ;;
     x86_64)
         CLANG_TRIPLE=x86_64-linux-android26
         RUST_TARGET=x86_64-linux-android
@@ -66,10 +71,12 @@ rustup target add "$RUST_TARGET" >/dev/null 2>&1 || true
 export ANDROID_NDK_HOME="$NDK"
 export WEBTOR_APP_VERSION="$VERSION"
 export APP_VERSION="$VERSION"
-# 16 KB page alignment required by Google Play for Android 15+ devices.
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
+# 16 KB page alignment required by Google Play for Android 15+ 64-bit devices.
+if [ "$ABI" != "armeabi-v7a" ]; then
+    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
+fi
 # Keep build paths out of libengine.so so release builds are reproducible.
-RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$ROOT=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$ROOT=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 
 # Linker / C toolchain for crates with C code (e.g. ring).
 export "${CARGO_TARGET_PREFIX}_LINKER=$CC"

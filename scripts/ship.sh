@@ -93,21 +93,36 @@ echo "tests OK ($(printf '%s\n' "$FAILED" | sed '/^$/d' | wc -l) known failures,
 
 # ---- 4. Google Play bundle, checked before anything goes public ---------------
 step "4/8 Play bundle"
-( cd android && ./gradlew -q --no-configuration-cache clean :app:bundleRelease -Pwebtor.applicationId=$PLAY_PACKAGE ) >>"$LOG" 2>&1 ||
+( cd android && ./gradlew -q --no-configuration-cache clean :app:bundleRelease -Pwebtor.applicationId=$PLAY_PACKAGE -Pwebtor.abis=arm64-v8a,armeabi-v7a ) >>"$LOG" 2>&1 ||
     fail "bundle build failed, see $LOG"
 AAB="artifacts/torrent-player-$NAME.aab"
+mkdir -p artifacts
 cp android/app/build/outputs/bundle/release/app-release.aab "$AAB"
 SIG="$(keytool -printcert -jarfile "$AAB" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')"
 [ "$SIG" = "$SIGNER" ] || fail "$AAB is signed with $SIG, expected the release key $SIGNER"
 T="$(mktemp -d)"; unzip -q "$AAB" 'base/lib/*' -d "$T"
-for so in "$T"/base/lib/*/*.so; do
+[ -f "$T/base/lib/arm64-v8a/libengine.so" ] && [ -f "$T/base/lib/armeabi-v7a/libengine.so" ] ||
+    fail "bundle missing arm64-v8a or armeabi-v7a native libraries"
+for so in "$T"/base/lib/arm64-v8a/*.so "$T"/base/lib/x86_64/*.so; do
+    [ -f "$so" ] || continue
     readelf -lW "$so" | awk '/LOAD/{print $NF}' | grep -qvE '^0x(4000|10000)$' && fail "$(basename "$so") is not 16 KB aligned"
 done
 rm -rf "$T"
 FEAT="$(git diff "v$OLD_NAME" -- android/app/src/main/AndroidManifest.xml | grep -E '^\+.*<uses-(feature|permission)' | grep -v 'android:required="false"' || true)"
 [ -z "$FEAT" ] || fail "new manifest features or permissions (Play may drop devices); check, then rerun:
 $FEAT"
-echo "bundle OK: $AAB, release key, 16 KB pages, no new features"
+echo "bundle OK: $AAB (arm64-v8a + armeabi-v7a), release key, 16 KB pages, no new features"
+
+# ---- 4b. Standalone armeabi-v7a APK for GitHub Releases ----------------------
+step "4b/8 armeabi-v7a APK"
+( cd android && ./gradlew -q --no-configuration-cache :app:assembleRelease -Pwebtor.abis=armeabi-v7a ) >>"$LOG" 2>&1 ||
+    fail "armeabi-v7a APK build failed, see $LOG"
+APK_ARMV7="artifacts/torrent-player-$NAME-armeabi-v7a.apk"
+cp android/app/build/outputs/apk/release/app-release.apk "$APK_ARMV7"
+SIG_ARMV7="$(keytool -printcert -jarfile "$APK_ARMV7" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')"
+[ "$SIG_ARMV7" = "$SIGNER" ] || fail "$APK_ARMV7 is signed with $SIG_ARMV7, expected the release key $SIGNER"
+APK_ARMV7_SHA="$(sha256sum "$APK_ARMV7" | cut -d' ' -f1)"
+echo "armv7 APK OK: $APK_ARMV7, release key"
 
 if [ $DRY = 1 ]; then
     step "dry run done: tests and Play bundle OK; nothing committed, pushed or published"
@@ -131,13 +146,17 @@ fi
 grep -E '^(Signed|recipe|Build took|GitHub release|No fdroiddata)' "$LOG" | tail -5
 APK_SHA="$(sha256sum "artifacts/torrent-player-$NAME.apk" | cut -d' ' -f1)"
 
-# ---- 7. Long GitHub notes -------------------------------------------------------
-step "7/8 GitHub notes"
+# ---- 7. Long GitHub notes + armeabi-v7a APK ------------------------------------
+step "7/8 GitHub notes and armeabi-v7a APK"
+gh release upload "v$NAME" "$APK_ARMV7" -R "$REPO" --clobber >/dev/null
+echo "uploaded $(basename "$APK_ARMV7")"
 if [ -f "$LONG" ]; then
-    { cat "$LONG"; printf '\n\n---\nSHA-256 `%s`\n' "$APK_SHA"; } >"/tmp/ship-notes-$NAME.md"
+    { cat "$LONG"; printf '\n\n---\nSHA-256 (`arm64-v8a`): `%s`\nSHA-256 (`armeabi-v7a`): `%s`\n' "$APK_SHA" "$APK_ARMV7_SHA"; } >"/tmp/ship-notes-$NAME.md"
     gh release edit "v$NAME" -R "$REPO" --notes-file "/tmp/ship-notes-$NAME.md" >/dev/null
     echo "long notes from $LONG"
 else
+    { cat "$NOTES"; printf '\n\n---\nSHA-256 (`arm64-v8a`): `%s`\nSHA-256 (`armeabi-v7a`): `%s`\n' "$APK_SHA" "$APK_ARMV7_SHA"; } >"/tmp/ship-notes-$NAME.md"
+    gh release edit "v$NAME" -R "$REPO" --notes-file "/tmp/ship-notes-$NAME.md" >/dev/null
     echo "short notes only (write $LONG next time for the detailed style)"
 fi
 

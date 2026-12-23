@@ -13,10 +13,11 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+ABI="${MPV_ABI:-arm64-v8a}"
 DEPS="$HERE/deps"
-WORK="$HERE/build/arm64-v8a"
+WORK="$HERE/build/$ABI"
 PREFIX="$WORK/prefix"
-OUT="$HERE/../app/src/main/jniLibs/arm64-v8a"
+OUT="$HERE/../app/src/main/jniLibs/$ABI"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_HOME:-}/ndk/28.2.13676358}}"
 [ -d "$NDK" ] || { echo "Android NDK not found; set ANDROID_NDK_HOME" >&2; exit 1; }
 
@@ -34,15 +35,46 @@ LIBS=(libavcodec.so libavdevice.so libavfilter.so libavformat.so libavutil.so
       libswresample.so libswscale.so libmpv.so libplayer.so libc++_shared.so)
 
 API=26
-TRIPLE=aarch64-linux-android
+case "$ABI" in
+    arm64-v8a)
+        TRIPLE=aarch64-linux-android
+        CLANG_TRIPLE=aarch64-linux-android
+        SYSROOT_TRIPLE=aarch64-linux-android
+        MESON_CPU_FAMILY=aarch64
+        MESON_CPU=aarch64
+        FFMPEG_ARCH=aarch64
+        FFMPEG_CPU=armv8-a
+        FFMPEG_EXTRA=()
+        DAV1D_EXTRA=(-Dstack_alignment=16)
+        PAGE_LDFLAGS="-Wl,-z,max-page-size=16384"
+        MESON_LINK_ARGS="['-Wl,-z,max-page-size=16384']"
+        ;;
+    armeabi-v7a)
+        TRIPLE=arm-linux-androideabi
+        CLANG_TRIPLE=armv7a-linux-androideabi
+        SYSROOT_TRIPLE=arm-linux-androideabi
+        MESON_CPU_FAMILY=arm
+        MESON_CPU=armv7-a
+        FFMPEG_ARCH=arm
+        FFMPEG_CPU=armv7-a
+        FFMPEG_EXTRA=(--enable-neon)
+        DAV1D_EXTRA=()
+        PAGE_LDFLAGS=""
+        MESON_LINK_ARGS="[]"
+        ;;
+    *)
+        echo "Unsupported MPV_ABI $ABI" >&2
+        exit 1
+        ;;
+esac
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 export PATH="$TOOLCHAIN/bin:$PATH"
-CC="$TRIPLE$API-clang"
-CXX="$TRIPLE$API-clang++"
+CC="$CLANG_TRIPLE$API-clang"
+CXX="$CLANG_TRIPLE$API-clang++"
 CORES="${CORES:-$(nproc)}"
 
 # Skip the build when nothing that affects it changed and the outputs exist.
-STAMP_KEY="$(cat "$0" "$HERE"/wrapper/* | sha256sum | cut -d' ' -f1) $(basename "$NDK")"
+STAMP_KEY="$(cat "$0" "$HERE"/wrapper/* | sha256sum | cut -d' ' -f1) $(basename "$NDK") $ABI"
 complete() { for l in "${LIBS[@]}"; do [ -f "$OUT/$l" ] || return 1; done; }
 if [ -f "$WORK/stamp" ] && [ "$(cat "$WORK/stamp")" = "$STAMP_KEY" ] && complete; then
     echo "Player libraries up to date"
@@ -74,15 +106,15 @@ export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 unset PKG_CONFIG_PATH
 # Same paths for every build, so F-Droid's rebuild matches byte for byte.
 export SOURCE_DATE_EPOCH=0
-LDFLAGS_COMMON="-Wl,-O1,--icf=safe -Wl,-z,max-page-size=16384"
+LDFLAGS_COMMON="-Wl,-O1,--icf=safe ${PAGE_LDFLAGS}"
 
 cat >"$WORK/cross.txt" <<EOF
 [built-in options]
 buildtype = 'release'
 default_library = 'static'
 wrap_mode = 'nodownload'
-c_link_args = ['-Wl,-z,max-page-size=16384']
-cpp_link_args = ['-Wl,-z,max-page-size=16384']
+c_link_args = ${MESON_LINK_ARGS}
+cpp_link_args = ${MESON_LINK_ARGS}
 [binaries]
 c = '$CC'
 cpp = '$CXX'
@@ -92,14 +124,14 @@ strip = 'llvm-strip'
 pkg-config = 'pkg-config'
 [host_machine]
 system = 'android'
-cpu_family = 'aarch64'
-cpu = 'aarch64'
+cpu_family = '$MESON_CPU_FAMILY'
+cpu = '$MESON_CPU'
 endian = 'little'
 EOF
 
 meson_build() { # name [options...]
     local name=$1; shift
-    echo "Building $name"
+    echo "Building $name ($ABI)"
     (cd "$DEPS/$name" &&
         env -u CC -u CXX meson setup "$WORK/$name" --cross-file "$WORK/cross.txt" "$@" >"$WORK/$name.log" 2>&1 &&
         ninja -C "$WORK/$name" -j"$CORES" >>"$WORK/$name.log" 2>&1 &&
@@ -107,13 +139,14 @@ meson_build() { # name [options...]
         { tail -40 "$WORK/$name.log"; echo "$name failed; log: $WORK/$name.log" >&2; exit 1; }
 }
 
-meson_build dav1d -Denable_tests=false -Denable_tools=false -Db_lto=true -Dstack_alignment=16
+meson_build dav1d -Denable_tests=false -Denable_tools=false -Db_lto=true "${DAV1D_EXTRA[@]}"
 
-echo "Building ffmpeg"
+echo "Building ffmpeg ($ABI)"
 mkdir -p "$WORK/ffmpeg"
 (cd "$WORK/ffmpeg" && "$DEPS/ffmpeg/configure" \
     --target-os=android --enable-cross-compile --cross-prefix=$TRIPLE- --cc="$CC" \
-    --arch=aarch64 --cpu=armv8-a --pkg-config=pkg-config --nm=llvm-nm \
+    --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm --strip=llvm-strip \
+    --arch=$FFMPEG_ARCH --cpu=$FFMPEG_CPU "${FFMPEG_EXTRA[@]}" --pkg-config=pkg-config \
     --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib $LDFLAGS_COMMON" \
     --enable-jni --enable-mediacodec --enable-libdav1d --disable-vulkan \
     --disable-static --enable-shared \
@@ -155,7 +188,7 @@ echo "Building libplayer (JNI wrapper)"
 for l in "${LIBS[@]}"; do
     case "$l" in
         libplayer.so) src="$WORK/libplayer.so" ;;
-        libc++_shared.so) src="$TOOLCHAIN/sysroot/usr/lib/$TRIPLE/libc++_shared.so" ;;
+        libc++_shared.so) src="$TOOLCHAIN/sysroot/usr/lib/$SYSROOT_TRIPLE/libc++_shared.so" ;;
         *) src="$PREFIX/lib/$l" ;;
     esac
     cp -L "$src" "$OUT/$l"

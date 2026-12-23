@@ -10,7 +10,16 @@ use crate::sys::RawFd;
 pub fn seek_data(fd: RawFd, offset: i64) -> Result<Option<i64>, Error> {
     #[cfg(unix)]
     {
-        let pos = unsafe { libc::lseek(fd, offset, libc::SEEK_DATA) };
+        let pos: i64 = unsafe {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                libc::lseek64(fd, offset, libc::SEEK_DATA)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                libc::lseek(fd, offset, libc::SEEK_DATA)
+            }
+        };
         if pos >= 0 {
             return Ok(Some(pos));
         }
@@ -39,7 +48,16 @@ pub fn seek_data(fd: RawFd, offset: i64) -> Result<Option<i64>, Error> {
 pub fn seek_hole(fd: RawFd, offset: i64) -> Result<Option<i64>, Error> {
     #[cfg(unix)]
     {
-        let pos = unsafe { libc::lseek(fd, offset, libc::SEEK_HOLE) };
+        let pos: i64 = unsafe {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                libc::lseek64(fd, offset, libc::SEEK_HOLE)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                libc::lseek(fd, offset, libc::SEEK_HOLE)
+            }
+        };
         if pos >= 0 {
             return Ok(Some(pos));
         }
@@ -72,7 +90,7 @@ pub fn punch_hole(fd: RawFd, offset: i64, length: i64) -> Result<bool, Error> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let res = unsafe {
-            libc::fallocate(
+            libc::fallocate64(
                 fd,
                 libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
                 offset,
@@ -104,11 +122,22 @@ pub fn file_occupied_bytes(file: &File) -> Result<i64, Error> {
         use std::os::unix::io::AsRawFd;
         let fd = file.as_raw_fd();
         unsafe {
-            let mut st: libc::stat = std::mem::zeroed();
-            if libc::fstat(fd, &mut st) != 0 {
-                return Err(Error::last_os_error());
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let mut st: libc::stat64 = std::mem::zeroed();
+                if libc::fstat64(fd, &mut st) != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok((st.st_blocks as i64) * 512)
             }
-            Ok((st.st_blocks as i64) * 512)
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let mut st: libc::stat = std::mem::zeroed();
+                if libc::fstat(fd, &mut st) != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok((st.st_blocks as i64) * 512)
+            }
         }
     }
     #[cfg(windows)]

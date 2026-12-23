@@ -30,12 +30,24 @@ pub fn pread_all(fd: RawFd, offset: i64, buf: &mut [u8]) -> Result<(), Error> {
         let mut done = 0;
         while done < buf.len() {
             let n = unsafe {
-                libc::pread(
-                    fd,
-                    buf[done..].as_mut_ptr() as *mut libc::c_void,
-                    buf.len() - done,
-                    offset,
-                )
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                {
+                    libc::pread64(
+                        fd,
+                        buf[done..].as_mut_ptr() as *mut libc::c_void,
+                        buf.len() - done,
+                        offset,
+                    )
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                {
+                    libc::pread(
+                        fd,
+                        buf[done..].as_mut_ptr() as *mut libc::c_void,
+                        buf.len() - done,
+                        offset,
+                    )
+                }
             };
             if n < 0 {
                 let err = Error::last_os_error();

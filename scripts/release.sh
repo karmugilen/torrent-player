@@ -59,7 +59,7 @@ fi
 { cat "$NOTES"; printf '\n\n---\nSHA-256 `%s`\n' "$SHA"; } >"$WORK/notes.md"
 gh release create "$TAG" "$APK" -R "$REPO" --target "$COMMIT" --title "Torrent Player $NAME" \
     --notes-file "$WORK/notes.md" --latest
-curl -sfL "https://github.com/$REPO/releases/download/$TAG/$(basename "$APK")" |
+curl -sfL --retry 6 --retry-delay 5 --retry-all-errors "https://github.com/$REPO/releases/download/$TAG/$(basename "$APK")" |
     sha256sum | grep -q "^$SHA" || fail "uploaded APK does not match $SHA"
 echo "GitHub release $TAG: OK"
 

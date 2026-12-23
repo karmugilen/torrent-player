@@ -12,6 +12,12 @@ val rustEngineSources = fileTree(repoRoot.resolve("engine-rs")) {
     exclude("**/target/**", "**/tests/**")
 }
 
+// -Pwebtor.abis=arm64-v8a (default, F-Droid reproducible), armeabi-v7a, or arm64-v8a,armeabi-v7a (Play bundle).
+val targetAbis = providers.gradleProperty("webtor.abis").orElse("arm64-v8a").get()
+    .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+val includeArm64 = "arm64-v8a" in targetAbis
+val includeArmv7 = "armeabi-v7a" in targetAbis
+
 val buildRustEngine by tasks.registering(Exec::class) {
     group = "build"
     description = "Compile Rust torrent engine into libengine.so for arm64-v8a"
@@ -19,6 +25,16 @@ val buildRustEngine by tasks.registering(Exec::class) {
     commandLine("bash", repoRoot.resolve("engine-rs/build-android.sh").absolutePath)
     inputs.files(rustEngineSources)
     outputs.file(file("src/main/jniLibs/arm64-v8a/libengine.so"))
+}
+
+val buildRustEngineArmv7 by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Compile Rust torrent engine into libengine.so for armeabi-v7a"
+    workingDir(repoRoot)
+    environment("ENGINE_ABI", "armeabi-v7a")
+    commandLine("bash", repoRoot.resolve("engine-rs/build-android.sh").absolutePath)
+    inputs.files(rustEngineSources)
+    outputs.file(file("src/main/jniLibs/armeabi-v7a/libengine.so"))
 }
 
 // -Pwebtor.emulator=true also packages an x86_64 engine for the emulator.
@@ -49,12 +65,22 @@ val buildPlayerLibs by tasks.registering(Exec::class) {
     outputs.files(playerLibs.map { file("src/main/jniLibs/arm64-v8a/$it") })
 }
 
+val buildPlayerLibsArmv7 by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Build the built-in player's native libraries from source for armeabi-v7a"
+    workingDir(repoRoot)
+    environment("MPV_ABI", "armeabi-v7a")
+    commandLine("bash", repoRoot.resolve("android/mpv/build.sh").absolutePath)
+    inputs.files(fileTree(repoRoot.resolve("android/mpv")) { include("build.sh", "wrapper/**") })
+    outputs.files(playerLibs.map { file("src/main/jniLibs/armeabi-v7a/$it") })
+}
+
 // Everything in jniLibs is packaged, so a library left by an older multi-engine
 // build would ship in the APK.
 val cleanOtherEngineLibs by tasks.registering(Delete::class) {
     group = "build"
     description = "Remove native libraries of engines the app no longer ships"
-    listOf("arm64-v8a", "x86_64").forEach { abi ->
+    listOf("arm64-v8a", "armeabi-v7a", "x86_64").forEach { abi ->
         listOf("libengine_go.so", "libengine_go.h", "libengine_rust.so", "libengine_rqbit.so", "libengine.h").forEach { name ->
             delete(file("src/main/jniLibs/$abi/$name"))
         }
@@ -134,7 +160,9 @@ androidComponents {
 }
 
 tasks.named("preBuild") {
-    dependsOn(buildRustEngine, buildPlayerLibs, cleanOtherEngineLibs)
+    dependsOn(cleanOtherEngineLibs)
+    if (includeArm64) dependsOn(buildRustEngine, buildPlayerLibs)
+    if (includeArmv7) dependsOn(buildRustEngineArmv7, buildPlayerLibsArmv7)
     if (emulatorAbi) dependsOn(buildRustEngineEmulator)
 }
 
@@ -153,7 +181,7 @@ android {
         versionName = "2.8.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters.add("arm64-v8a")
+            targetAbis.forEach { abiFilters.add(it) }
             if (emulatorAbi) abiFilters.add("x86_64")
         }
     }
@@ -223,7 +251,16 @@ buildRustEngine.configure {
     environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
 }
+buildRustEngineArmv7.configure {
+    inputs.property("versionName", android.defaultConfig.versionName)
+    environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+}
 buildPlayerLibs.configure {
+    environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+}
+buildPlayerLibsArmv7.configure {
     environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
 }
