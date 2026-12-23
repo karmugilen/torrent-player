@@ -1,0 +1,1 @@
+Added 32-bit ARM (armeabi-v7a) support for older Android 8/9 TV boxes and devices. Google Play delivers the right build automatically, and a dedicated armeabi-v7a APK is now attached on GitHub Releases alongside the default arm64-v8a APK.
