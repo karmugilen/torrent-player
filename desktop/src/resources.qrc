@@ -6,6 +6,13 @@
         <file alias="AccentButton.qml">AccentButton.qml</file>
         <file alias="LibraryPage.qml">LibraryPage.qml</file>
         <file alias="TorrentCard.qml">TorrentCard.qml</file>
+        <file alias="Sidebar.qml">Sidebar.qml</file>
+        <file alias="SidebarItem.qml">SidebarItem.qml</file>
+        <file alias="ContinueWatching.qml">ContinueWatching.qml</file>
+        <file alias="Poster.qml">Poster.qml</file>
+        <file alias="RoundedFrame.qml">RoundedFrame.qml</file>
+        <file alias="PictureButton.qml">PictureButton.qml</file>
+        <file alias="AppDialog.qml">AppDialog.qml</file>
         <file alias="TorrentPage.qml">TorrentPage.qml</file>
         <file alias="InlinePlayerChrome.qml">InlinePlayerChrome.qml</file>
         <file alias="PlayerPage.qml">PlayerPage.qml</file>

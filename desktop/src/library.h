@@ -28,6 +28,8 @@ class Library : public QAbstractListModel {
     Q_PROPERTY(double downloadSpeed READ downloadSpeed NOTIFY revisionChanged)
     Q_PROPERTY(double uploadSpeed READ uploadSpeed NOTIFY revisionChanged)
     Q_PROPERTY(int activeCount READ activeCount NOTIFY revisionChanged)
+    // Videos started and not finished, newest first (the home screen's Continue watching row).
+    Q_PROPERTY(QVariantList continueWatching READ continueWatching NOTIFY continueWatchingChanged)
     Q_PROPERTY(QString saveDirectory READ saveDirectory WRITE setSaveDirectory NOTIFY saveDirectoryChanged)
 
 public:
@@ -108,6 +110,7 @@ public:
     double downloadSpeed() const;
     double uploadSpeed() const;
     int activeCount() const;
+    QVariantList continueWatching() const { return m_continueWatching; }
     QString saveDirectory() const { return m_saveDirectory; }
 
     bool contains(const QString &key) const;
@@ -173,6 +176,10 @@ public:
     static QList<int> playlist(const Entry &entry, int fileIndex);
     // The entry's files as the series rules see them.
     static QList<Series::File> seriesFiles(const Entry &entry);
+    // Continue watching: for each torrent the video watched last among those started and not
+    // finished, newest first, at most `limit`. Maps with key, fileIndex, name, torrentName, thumbnail (URL),
+    // positionMs, durationMs, leftMs (-1 when the length is unknown), progress (0..1) and watchedAt.
+    static QVariantList continueWatchingItems(const QList<Entry> &entries, int limit = 12);
     // Should the engine's idle signal drop this Direct Play torrent (shouldDropIdleDirectPlay).
     static bool shouldDropIdle(const Entry &entry, int idleMinutes, bool playing);
     // Torrents running now: not paused, without error, unfinished or seeding (at least 1).
@@ -205,6 +212,7 @@ public:
 signals:
     void countChanged();
     void revisionChanged();
+    void continueWatchingChanged();
     void saveDirectoryChanged();
     // Everything the player needs to open a file.
     void playReady(const QVariantMap &media);
@@ -217,6 +225,7 @@ signals:
 private:
     void load();
     void save();
+    void refreshContinueWatching();
     void restoreAll();
     void attach(Entry &entry);
     void configure(const QString &key);
@@ -245,6 +254,7 @@ private:
     QString m_saveDirectory;
     QList<Entry> m_entries;
     QTimer m_poll;
+    QVariantList m_continueWatching;
     int m_revision = 0;
     int m_streamPort = 0;
     QString m_playingKey;

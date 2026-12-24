@@ -9,12 +9,41 @@ LibraryProxyModel::LibraryProxyModel(QObject *parent) : QSortFilterProxyModel(pa
     setFilterCaseSensitivity(Qt::CaseInsensitive);
     setDynamicSortFilter(true);
     applySort();
+    // One poll changes every row in turn: count once after all of them.
+    m_countTimer.setSingleShot(true);
+    m_countTimer.setInterval(0);
+    connect(&m_countTimer, &QTimer::timeout, this, &LibraryProxyModel::refreshCounts);
+}
+
+void LibraryProxyModel::setSourceModel(QAbstractItemModel *model) {
+    if (sourceModel())
+        disconnect(sourceModel(), nullptr, &m_countTimer, nullptr);
+    QSortFilterProxyModel::setSourceModel(model);
+    if (model) {
+        const auto later = qOverload<>(&QTimer::start);
+        connect(model, &QAbstractItemModel::dataChanged, &m_countTimer, later);
+        connect(model, &QAbstractItemModel::rowsInserted, &m_countTimer, later);
+        connect(model, &QAbstractItemModel::rowsRemoved, &m_countTimer, later);
+        connect(model, &QAbstractItemModel::modelReset, &m_countTimer, later);
+    }
+    refreshCounts();
+}
+
+void LibraryProxyModel::refreshCounts() {
+    QVariantMap counts;
+    for (const char *kind : {"all", "active", "ready", "attention"})
+        counts.insert(QLatin1String(kind), countFor(QLatin1String(kind)));
+    if (counts == m_counts)
+        return;
+    m_counts = counts;
+    emit countsChanged();
 }
 
 void LibraryProxyModel::setNameFilter(const QString &text) {
     if (m_nameFilter == text)
         return;
     m_nameFilter = text;
+    refreshCounts();
     // beginFilterChange/endFilterChange landed in Qt 6.10; CI and Arch still build with 6.8.
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();

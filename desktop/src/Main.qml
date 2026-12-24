@@ -30,10 +30,20 @@ ApplicationWindow {
     readonly property int smallRadius: Math.min(4, theme.radius)
     // Picture-in-picture (PipWindow); null-safe, as the app tears down.
     readonly property bool inPip: pipWindow ? pipWindow.active : false
+    readonly property bool rtl: Qt.application.layoutDirection === Qt.RightToLeft
+    // The sidebar: full on a wide window, icons only on a middling one, none on a narrow
+    // one (the library then has its own header) or while the player has the window.
+    readonly property bool sidebarShown: width >= 600 && !onPlayer && !inPip && visibility !== Window.FullScreen
+    readonly property bool sidebarExpanded: sidebarShown && width >= 900
+    // Speeds and free space need the height; without them the library header shows the speeds.
+    readonly property bool sidebarStats: sidebarExpanded && height >= 460
+    readonly property int contentWidth: width - (sidebarShown ? sidebar.width : 0)
+    // The library's filter: all, active, ready or attention.
+    property string libraryFilter: "all"
     // Below this the pages switch to their one-column, icon-button layouts.
-    readonly property bool compact: width < 600
+    readonly property bool compact: contentWidth < 600
     // Side margin of page content: tight on a small window, roomier on a big one.
-    readonly property int pageMargin: width < 600 ? 12 : 24
+    readonly property int pageMargin: compact ? 12 : 24
     // Dialog width: the preferred one, or the window less 16 px a side.
     function dialogWidth(preferred) { return Math.min(preferred, win.width - 32) }
 
@@ -73,6 +83,10 @@ ApplicationWindow {
     }
     function goHome() {
         stack.pop(null)
+    }
+    function showLibrary(filter) {
+        libraryFilter = filter
+        goHome()
     }
     function confirmRemove(key) {
         deleteDialog.ask(key)
@@ -309,9 +323,22 @@ ApplicationWindow {
 
         StackView {
             id: stack
-            anchors.fill: parent
-            initialItem: LibraryPage {}
+            anchors { left: sidebar.visible ? sidebar.right : parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
+            initialItem: LibraryPage { id: libraryPage }
             Component.onCompleted: win.applyMotion()
+        }
+
+        // Over the pages, which slide under it.
+        Sidebar {
+            id: sidebar
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+            width: win.sidebarExpanded ? 220 : 64
+            visible: win.sidebarShown
+            expanded: win.sidebarExpanded
+            showStats: win.sidebarStats
+            counts: libraryPage.counts
+            currentItem: stack.currentItem && stack.currentItem.isSettings ? "settings" : win.libraryFilter
+            onFilterChosen: (filter) => win.showLibrary(filter)
         }
 
         // Drop a .torrent file or a magnet link anywhere to add it.
@@ -344,7 +371,7 @@ ApplicationWindow {
 
         // The engine is the app; when it isn't running, say so up front.
         Rectangle {
-            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            anchors { left: stack.left; right: stack.right; bottom: parent.bottom }
             height: engineBanner.implicitHeight + 24
             visible: engine.error !== "" && !onPlayer && !win.inPip
             color: "#2a1215"
@@ -363,13 +390,12 @@ ApplicationWindow {
 
         Rectangle {
             id: toastBox
-            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: win.height < 400 ? 12 : 32 }
+            anchors { horizontalCenter: stack.horizontalCenter; bottom: parent.bottom; bottomMargin: win.height < 400 ? 12 : 32 }
             visible: opacity > 0 && !win.inPip
-            width: Math.min(toastLabel.implicitWidth + 40, parent.width - 32)
+            width: Math.min(toastLabel.implicitWidth + 40, stack.width - 32)
             height: toastLabel.implicitHeight + 24
             radius: win.radius
             color: win.surfaceHigh
-            border.color: win.line
             opacity: 0
             Behavior on opacity { enabled: !settings.reducedEffects; NumberAnimation { duration: 180 } }
             Label {
@@ -397,18 +423,9 @@ ApplicationWindow {
     AddDialog { id: addDialog }
     DeleteDialog { id: deleteDialog }
 
-    Dialog {
+    AppDialog {
         id: quitDialog
-        anchors.centerIn: parent
-        modal: true
-        // Material dims a dark app with a light veil.
-        Overlay.modal: Rectangle { color: "#a6000000" }
         title: qsTr("Quit Torrent Player?")
-        width: win.dialogWidth(480)
-        height: Math.min(implicitHeight, win.height - 32)
-        padding: win.compact ? 16 : 24
-        Material.roundedScale: theme.radius
-        background: Rectangle { color: win.surface; radius: win.radius; border.color: win.line }
         // As the content item it takes the dialog's width, so its wrapped height
         // doesn't feed back into the dialog's size.
         contentItem: Flickable {
@@ -429,9 +446,16 @@ ApplicationWindow {
                 text: qsTr("%n downloads stop while Torrent Player is closed. They continue the next time you open it.", "", library.activeCount)
             }
         }
-        footer: DialogButtonBox {
-            Button { text: qsTr("Cancel"); flat: true; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-            Button { text: qsTr("Quit"); flat: true; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+        footer: Item {
+            implicitHeight: quitButtons.implicitHeight + 16
+            Flow {
+                id: quitButtons
+                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 16; rightMargin: 16 }
+                layoutDirection: Qt.RightToLeft
+                spacing: 4
+                AccentButton { text: qsTr("Quit"); onClicked: quitDialog.accept() }
+                Button { text: qsTr("Cancel"); flat: true; onClicked: quitDialog.reject() }
+            }
         }
         onAccepted: { win.quitConfirmed = true; if (pipWindow) pipWindow.leave(); Qt.quit() }
     }

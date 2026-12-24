@@ -3,25 +3,13 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-Dialog {
+AppDialog {
     id: dialog
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: win.dialogWidth(760)
+    preferredWidth: 760
     height: adder.state === "choose" ? Math.min(680, win.height - 32) : Math.min(implicitHeight, win.height - 32)
-    modal: true
-    // Material dims a dark app with a light veil.
-    Overlay.modal: Rectangle { color: "#a6000000" }
-    padding: narrow ? 16 : 24
-    // Narrow: button rows wrap and the rarer buttons go under the main ones.
-    readonly property bool narrow: width < 560
-    Material.roundedScale: theme.radius
-    background: Rectangle {
-        color: win.surface
-        radius: win.radius
-        border.color: win.line
-    }
-    closePolicy: Popup.CloseOnEscape
+    title: adder.state === "choose" ? qsTr("Choose files")
+           : adder.state === "error" ? qsTr("Could not add")
+           : qsTr("Add download")
 
     function openWith(text) {
         input.text = text
@@ -68,18 +56,6 @@ Dialog {
         onActivated: dialog.continueOrConfirm()
     }
 
-    header: Label {
-        padding: dialog.narrow ? 16 : 24
-        bottomPadding: 0
-        elide: Text.ElideRight
-        text: adder.state === "choose" ? qsTr("Choose files")
-              : adder.state === "error" ? qsTr("Could not add")
-              : qsTr("Add download")
-        font.pixelSize: 20
-        font.weight: Font.DemiBold
-        color: win.textColor
-    }
-
     // Scrolls when the window is too short for it.
     contentItem: Flickable {
         id: addFlick
@@ -97,7 +73,7 @@ Dialog {
             id: content
             width: addFlick.width
             height: Math.max(addFlick.height, implicitHeight)
-            spacing: 14
+            spacing: 16
 
             // ------------------------------------------------ the link
             ColumnLayout {
@@ -123,11 +99,10 @@ Dialog {
                     visible: adder.state === "error" && adder.error !== ""
                     radius: win.smallRadius
                     color: "#2a1215"
-                    border.color: win.danger
-                    implicitHeight: errorLabel.implicitHeight + 16
+                    implicitHeight: errorLabel.implicitHeight + 24
                     Label {
                         id: errorLabel
-                        anchors { fill: parent; margins: 8 }
+                        anchors { fill: parent; margins: 12 }
                         text: adder.error
                         color: win.danger
                         wrapMode: Text.Wrap
@@ -214,7 +189,7 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: adder.state === "choose"
-                spacing: 10
+                spacing: 12
 
                 Label {
                     Layout.fillWidth: true
@@ -252,13 +227,12 @@ Dialog {
                     Layout.fillHeight: true
                     Layout.minimumHeight: Math.min(160, Math.max(72, Math.min(240, win.height * 0.35)))
                     radius: win.radius
-                    color: win.surface
-                    border.color: win.line
+                    color: "#0e0e10"
                     clip: true
                     ListView {
                         id: fileList
                         anchors.fill: parent
-                        anchors.margins: 1
+                        anchors.margins: Math.min(8, win.radius / 2)
                         clip: true
                         focus: true
                         // A count model keeps the scroll position when a tick changes the list.
