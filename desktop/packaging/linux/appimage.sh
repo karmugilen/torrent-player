@@ -1,7 +1,8 @@
 #!/bin/sh
 # Packs desktop/build/torrentplayer and desktop/build/engine-host into
 # <outdir>/TorrentPlayer-<version>-linux-x86_64.AppImage with linuxdeploy and
-# linuxdeploy-plugin-qt (downloaded to $LINUXDEPLOY_DIR, default /tmp/linuxdeploy).
+# linuxdeploy-plugin-qt (downloaded to $LINUXDEPLOY_DIR, default /tmp/linuxdeploy),
+# plus the .zsync file next to it that lets AppImage updaters fetch only what changed.
 #
 #   desktop/packaging/linux/appimage.sh 2.6.0 dist
 #
@@ -64,6 +65,10 @@ export EXTRA_PLATFORM_PLUGINS="$extra"
 
 export QML_SOURCES_PATHS="$ROOT/desktop/src"
 export LDAI_OUTPUT="$NAME"
+# Written into the AppImage: where updaters (AppImageUpdate, AppManager, AM) find the
+# newest .zsync. Both files must be on the same GitHub release, under these names.
+UPDATE_INFO="gh-releases-zsync|karmugilen|torrent-player|latest|TorrentPlayer-*-linux-x86_64.AppImage.zsync"
+export LDAI_UPDATE_INFORMATION="$UPDATE_INFO"
 export LINUXDEPLOY_OUTPUT_VERSION="$VERSION"
 # The tools are AppImages themselves; extract-and-run avoids needing FUSE.
 export APPIMAGE_EXTRACT_AND_RUN=1
@@ -72,7 +77,7 @@ export PATH="$TOOLS:$PATH"
 mkdir -p "$OUT"
 OUT="$(CDPATH='' cd -- "$OUT" && pwd)"
 cd "$OUT"
-rm -f "$NAME"
+rm -f "$NAME" "$NAME.zsync"
 "$TOOLS/linuxdeploy-x86_64.AppImage" --appdir "$APPDIR" \
   -e "$BUILD/torrentplayer" \
   -d "$PKG/torrentplayer.desktop" \
@@ -80,4 +85,6 @@ rm -f "$NAME"
   --custom-apprun "$ROOT/desktop/packaging/linux/AppRun" \
   --plugin qt --output appimage
 [ -s "$OUT/$NAME" ] || { echo "appimage: linuxdeploy did not write $NAME" >&2; exit 1; }
+[ -s "$OUT/$NAME.zsync" ] || { echo "appimage: no $NAME.zsync was written; is zsyncmake there?" >&2; exit 1; }
+grep -aqF "$UPDATE_INFO" "$OUT/$NAME" || { echo "appimage: $NAME has no update information" >&2; exit 1; }
 echo "Built $OUT/$NAME"

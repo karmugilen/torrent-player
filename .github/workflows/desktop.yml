@@ -110,7 +110,11 @@ jobs:
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "dist/TorrentPlayer-$VERSION-linux-x86_64.AppImage" -R "$GITHUB_REPOSITORY" --clobber
+        run: |
+          gh release upload "$TAG" \
+            "dist/TorrentPlayer-$VERSION-linux-x86_64.AppImage" \
+            "dist/TorrentPlayer-$VERSION-linux-x86_64.AppImage.zsync" \
+            -R "$GITHUB_REPOSITORY" --clobber
 
   arch:
     needs: prepare
@@ -249,6 +253,7 @@ jobs:
           missing=""
           for f in \
             "TorrentPlayer-$VERSION-linux-x86_64.AppImage" \
+            "TorrentPlayer-$VERSION-linux-x86_64.AppImage.zsync" \
             "torrentplayer-$VERSION-1-x86_64.pkg.tar.zst" \
             "TorrentPlayer-$VERSION-windows-x64-setup.exe" \
             "TorrentPlayer-$VERSION-windows-x64-portable.zip" \

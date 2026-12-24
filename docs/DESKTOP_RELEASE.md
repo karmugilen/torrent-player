@@ -35,6 +35,7 @@ gh run watch -R karmugilen/torrent-player "$(gh run list -R karmugilen/torrent-p
 | File | Built on | Notes |
 |---|---|---|
 | `TorrentPlayer-V-linux-x86_64.AppImage` | ubuntu-22.04, Qt 6.8 (aqt), libmpv from Ubuntu | linuxdeploy + plugin-qt; runs on glibc 2.35+ |
+| `TorrentPlayer-V-linux-x86_64.AppImage.zsync` | same | Lets AppImage updaters download only the changed parts; keep it on the same release as the AppImage |
 | `torrentplayer-V-1-x86_64.pkg.tar.zst` | `archlinux:base-devel` container | `desktop/pkgbuild/PKGBUILD`, `pacman -U` it |
 | `TorrentPlayer-V-windows-x64-setup.exe` | windows-2022, MSVC, Qt 6.8 | Inno Setup, per-user, no admin; `/VERYSILENT /SUPPRESSMSGBOXES` |
 | `TorrentPlayer-V-windows-x64-portable.zip` | same | unzip and run `TorrentPlayer\torrentplayer.exe` |
