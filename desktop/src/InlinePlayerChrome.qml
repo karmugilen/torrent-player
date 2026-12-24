@@ -3,10 +3,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
-import QtQuick.Shapes
 import TorrentPlayer
 
-// Compact YouTube-style overlay for the details-page poster (~320×180).
+// Compact overlay for the details-page poster (~320×180).
 // Parent supplies the MpvPlayer and PlayerStats; this draws chrome only.
 Item {
     id: chrome
@@ -24,53 +23,13 @@ Item {
 
     signal expandRequested
 
-    readonly property var icons: ({
-        play: "M8 5v14l11-7z",
-        pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
-        volume: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
-        volumeLow: "M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z",
-        muted: "M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z",
-        expand: "M21 11V3h-8l3.29 3.29-10 10L3 13v8h8l-3.29-3.29 10-10z"
-    })
-
-    component Icon: Shape {
-        id: icon
-        property string path
-        property color color: "white"
-        property real size: 24
-        implicitWidth: size
-        implicitHeight: size
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeColor: "transparent"
-            strokeWidth: 0
-            fillColor: icon.color
-            scale: Qt.size(icon.size / 24, icon.size / 24)
-            PathSvg { path: icon.path }
-        }
-    }
-
-    component IconButton: ToolButton {
-        id: button
-        property string iconPath
-        property string tip
-        property real iconSize: 20
-        focusPolicy: Qt.NoFocus
-        padding: 4
-        implicitWidth: iconSize + 2 * padding + 2
-        implicitHeight: iconSize + 2 * padding + 2
-        contentItem: Item {
-            Icon {
-                anchors.centerIn: parent
-                path: button.iconPath
-                size: button.iconSize
-                color: button.enabled ? "white" : Qt.rgba(1, 1, 1, 0.35)
-            }
-        }
-        ToolTip.text: tip
-        ToolTip.visible: hovered && tip !== ""
-        ToolTip.delay: 600
-        Accessible.name: tip
+    readonly property var torrent: library.revision >= 0 && media.key ? library.details(media.key) : ({})
+    readonly property string waitingText: {
+        const speed = torrent.downloadSpeed || 0
+        if (seekSpinning) return qsTr("Loading %1").arg(fmt.clock(pendingSeekMs))
+        const what = player.loaded ? qsTr("Buffering") : qsTr("Opening")
+        if ((torrent.progress || 0) >= 1) return what
+        return what + " · " + (speed > 0 ? fmt.speed(speed) : (torrent.peers || 0) > 0 ? qsTr("No data yet") : qsTr("Looking for peers"))
     }
 
     PlaybackControl {
@@ -176,56 +135,106 @@ Item {
         onWheel: (wheel) => chrome.wheelVolume(wheel)
     }
 
-    // Buffering / opening spinner.
+    // Buffering or opening: one line in the top corner, off the middle of the picture.
     Rectangle {
-        anchors.centerIn: parent
+        anchors { left: parent.left; top: parent.top; margins: 8 }
         visible: chrome.showWaiting
         z: 3
-        width: 48
-        height: 48
-        radius: 24
-        color: Qt.rgba(0, 0, 0, 0.55)
-        BusyIndicator {
-            anchors.centerIn: parent
-            width: 28
-            height: 28
-            running: parent.visible
+        width: Math.min(waitingRow.implicitWidth + 20, parent.width - 16)
+        height: 32
+        radius: win.radius
+        color: Qt.alpha(win.surface, 0.85)
+        RowLayout {
+            id: waitingRow
+            anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+            spacing: 8
+            BusyIndicator { Layout.preferredWidth: 16; Layout.preferredHeight: 16; padding: 0; running: visible }
+            Label {
+                Layout.fillWidth: true
+                text: chrome.waitingText
+                color: win.textColor
+                font.pixelSize: 12
+                font.features: { "tnum": 1 }
+                elide: Text.ElideRight
+            }
         }
     }
 
-    // Center play/pause (YouTube-style big button).
-    IconButton {
+    // It didn't play: one line and one thing to do.
+    Rectangle {
+        anchors.fill: parent
+        visible: player.errorString !== ""
+        z: 4
+        color: Qt.alpha(win.surface, 0.94)
+        MouseArea { anchors.fill: parent; hoverEnabled: true }
+        ColumnLayout {
+            anchors.centerIn: parent
+            width: parent.width - 32
+            spacing: 8
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: /loading failed/i.test(player.errorString) ? qsTr("The video didn't open") : qsTr("The built-in player can't play this file")
+                color: win.textColor
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: player.errorString
+                color: win.muted
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+            AccentButton {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Open in mpv")
+                onClicked: if (!library.openInMpv(chrome.media.url, player.position, chrome.media.title || "")) win.toast(qsTr("mpv is not installed"))
+            }
+        }
+    }
+
+    // Play or pause in the middle.
+    PlayerButton {
         anchors.centerIn: parent
         z: 2
-        visible: chrome.controlsVisible && !chrome.showWaiting
         opacity: chrome.controlsVisible ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 160 } }
-        iconPath: player.paused ? chrome.icons.play : chrome.icons.pause
+        visible: opacity > 0 && player.loaded
+        Behavior on opacity { enabled: !settings.reducedEffects; NumberAnimation { duration: 160 } }
+        iconName: player.paused ? "play" : "pause"
+        implicitHeight: 56
         iconSize: 36
-        padding: 10
         tip: player.paused ? qsTr("Play") : qsTr("Pause")
         onClicked: chrome.togglePlay()
         background: Rectangle {
-            radius: width / 2
-            color: Qt.rgba(0, 0, 0, parent.hovered || parent.pressed ? 0.65 : 0.45)
+            radius: win.radius
+            color: Qt.rgba(0, 0, 0, parent.hovered || parent.pressed ? 0.6 : 0.4)
         }
     }
 
-    // Bottom chrome: seek + time + mute + expand.
+    // Bottom chrome: seek bar, then play, times, sound and the full player.
     Rectangle {
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: Math.min(parent.height * 0.6, bottomBar.height * 1.8)
+        opacity: bottomBar.opacity
+        visible: opacity > 0
+        gradient: Gradient {
+            GradientStop { position: 0; color: "transparent" }
+            GradientStop { position: 0.5; color: Qt.rgba(0, 0, 0, 0.4) }
+            GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.8) }
+        }
+    }
+    Item {
         id: bottomBar
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         z: 2
-        height: barColumn.implicitHeight + 10
+        height: barColumn.implicitHeight + 4
         opacity: chrome.controlsVisible ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 180 } }
-        gradient: Gradient {
-            GradientStop { position: 0; color: "transparent" }
-            GradientStop { position: 0.35; color: Qt.rgba(0, 0, 0, 0.45) }
-            GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.85) }
-        }
-        HoverHandler { id: barHover }
+        Behavior on opacity { enabled: !settings.reducedEffects; NumberAnimation { duration: 160 } }
+        HoverHandler { id: barHover; onHoveredChanged: if (!hovered) hideTimer.restart() }
         MouseArea {
             anchors.fill: parent
             // Eat clicks so they do not toggle play; wheel still changes volume.
@@ -243,7 +252,9 @@ Item {
             Item {
                 id: seekBar
                 Layout.fillWidth: true
-                Layout.preferredHeight: 16
+                Layout.preferredHeight: 20
+                Layout.leftMargin: 6
+                Layout.rightMargin: 6
                 property bool dragging: false
                 property real originMs: 0
                 property real targetMs: 0
@@ -256,49 +267,39 @@ Item {
                     chrome.showControls()
                 }
 
-                Rectangle {
-                    id: track
-                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
-                    height: seekArea.containsMouse || seekBar.dragging ? 5 : 3
-                    radius: height / 2
-                    color: Qt.rgba(1, 1, 1, 0.2)
-                    Behavior on height { NumberAnimation { duration: 80 } }
-                    Repeater {
-                        model: playback.readyRanges
-                        delegate: Rectangle {
-                            x: modelData.from * track.width
-                            width: Math.max(1, (modelData.to - modelData.from) * track.width)
-                            height: track.height
-                            radius: track.radius
-                            color: Qt.rgba(1, 1, 1, 0.32)
-                        }
-                    }
-                    Rectangle {
-                        x: Math.min(track.width, player.position / seekBar.span * track.width)
-                        width: Math.max(0, Math.min(track.width - x, (player.cacheEndMs - player.position) / seekBar.span * track.width))
-                        height: track.height
-                        radius: track.radius
-                        color: Qt.rgba(1, 1, 1, 0.55)
-                    }
-                    Rectangle {
-                        width: Math.min(1, chrome.displayMs / seekBar.span) * track.width
-                        height: track.height
-                        radius: track.radius
-                        color: theme.accent
-                    }
+                PlayerTrack {
+                    anchors.fill: parent
+                    thick: 5
+                    duration: player.duration
+                    position: player.position
+                    shownMs: chrome.displayMs
+                    cacheEnd: player.cacheEndMs
+                    ranges: playback.readyRanges
+                    active: seekArea.containsMouse || seekBar.dragging
                 }
+                // The time under the mouse, or where a drag will land.
                 Rectangle {
-                    width: seekArea.containsMouse || seekBar.dragging ? 12 : 9
-                    height: width
-                    radius: width / 2
-                    color: "white"
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: Math.min(1, chrome.displayMs / seekBar.span) * seekBar.width - width / 2
-                    visible: player.duration > 0
+                    readonly property real atMs: seekBar.dragging ? seekBar.targetMs : seekBar.msAt(seekArea.mouseX)
+                    visible: player.duration > 0 && (seekArea.containsMouse || seekBar.dragging)
+                    x: Math.max(0, Math.min(seekBar.width - width, atMs / seekBar.span * seekBar.width - width / 2))
+                    y: -height - 8
+                    width: hoverTime.implicitWidth + 16
+                    height: hoverTime.implicitHeight + 8
+                    radius: win.radius
+                    color: win.surface
+                    Label {
+                        id: hoverTime
+                        anchors.centerIn: parent
+                        text: fmt.clock(parent.atMs)
+                        color: win.textColor
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        font.features: { "tnum": 1 }
+                    }
                 }
                 MouseArea {
                     id: seekArea
-                    anchors.fill: parent
+                    anchors { fill: parent; topMargin: -8; bottomMargin: -4 }   // 32 px to aim at
                     hoverEnabled: true
                     enabled: player.duration > 0
                     cursorShape: Qt.PointingHandCursor
@@ -322,46 +323,40 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 2
-                IconButton {
-                    iconPath: player.paused ? chrome.icons.play : chrome.icons.pause
-                    iconSize: 18
+                spacing: 0
+                PlayerButton {
+                    implicitHeight: 32
+                    iconSize: 20
+                    iconName: player.paused ? "play" : "pause"
                     tip: player.paused ? qsTr("Play") : qsTr("Pause")
                     onClicked: chrome.togglePlay()
                 }
-                Label {
-                    text: fmt.clock(chrome.displayMs)
-                    color: "white"
-                    font.pixelSize: 11
-                    font.features: { "tnum": 1 }
-                }
-                Label {
-                    text: "/"
-                    color: Qt.rgba(1, 1, 1, 0.45)
-                    font.pixelSize: 11
-                }
-                Label {
-                    text: fmt.clock(player.duration)
-                    color: Qt.rgba(1, 1, 1, 0.7)
-                    font.pixelSize: 11
-                    font.features: { "tnum": 1 }
-                }
-                Label {
-                    visible: text !== ""
-                    text: stats ? stats.buffered(player.position, player.cacheEndMs) : ""
-                    color: Qt.rgba(1, 1, 1, 0.45)
-                    font.pixelSize: 10
+                Row {
                     Layout.leftMargin: 4
+                    LayoutMirroring.enabled: false
+                    Label { text: fmt.clock(chrome.displayMs); color: "white"; font.pixelSize: 12; font.features: { "tnum": 1 } }
+                    Label { text: " / " + fmt.clock(player.duration); color: Qt.rgba(1, 1, 1, 0.7); font.pixelSize: 12; font.features: { "tnum": 1 } }
                 }
-                Item { Layout.fillWidth: true }
-                IconButton {
-                    iconPath: player.muted || player.volume === 0 ? chrome.icons.muted
-                              : player.volume < 0.5 ? chrome.icons.volumeLow : chrome.icons.volume
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    text: stats ? stats.buffered(player.position, player.cacheEndMs) : ""
+                    color: Qt.rgba(1, 1, 1, 0.55)
+                    font.pixelSize: 12
+                    font.features: { "tnum": 1 }
+                    elide: Text.ElideRight
+                }
+                PlayerButton {
+                    implicitHeight: 32
+                    iconSize: 20
+                    iconName: player.muted || player.volume === 0 ? "muted" : player.volume < 0.5 ? "volumeLow" : "volume"
                     tip: player.muted ? qsTr("Sound on") : qsTr("Mute")
                     onClicked: chrome.toggleMute()
                 }
-                IconButton {
-                    iconPath: chrome.icons.expand
+                PlayerButton {
+                    implicitHeight: 32
+                    iconSize: 20
+                    iconName: "expand"
                     tip: qsTr("Full player")
                     onClicked: chrome.expandRequested()
                 }

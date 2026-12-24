@@ -9,6 +9,10 @@
         <file alias="TorrentPage.qml">TorrentPage.qml</file>
         <file alias="InlinePlayerChrome.qml">InlinePlayerChrome.qml</file>
         <file alias="PlayerPage.qml">PlayerPage.qml</file>
+        <file alias="PlayerButton.qml">PlayerButton.qml</file>
+        <file alias="PlayerPanel.qml">PlayerPanel.qml</file>
+        <file alias="PlayerStepRow.qml">PlayerStepRow.qml</file>
+        <file alias="PlayerTrack.qml">PlayerTrack.qml</file>
         <file alias="AddDialog.qml">AddDialog.qml</file>
         <file alias="DeleteDialog.qml">DeleteDialog.qml</file>
         <file alias="HelpOverlay.qml">HelpOverlay.qml</file>
