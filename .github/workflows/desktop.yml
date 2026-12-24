@@ -358,6 +358,9 @@ jobs:
           - runner: macos-15-intel
             arch: x64
     runs-on: ${{ matrix.runner }}
+    # Homebrew has no ready-made packages for Intel Macs any more: there it compiles for hours,
+    # and the checksums wait for this job.
+    timeout-minutes: 45
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
