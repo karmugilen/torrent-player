@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: readme-stats
-  cancel-in-progress: true
+  cancel-in-progress: false # each run adds to the published history
 
 jobs:
   chart:
@@ -34,7 +34,7 @@ jobs:
       - name: Draw the chart
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/readme-graphics/stars.py site/stars.svg
+        run: python3 scripts/readme-graphics/stars.py site
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

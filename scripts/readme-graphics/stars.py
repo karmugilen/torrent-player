@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 """Draws the animated star chart shown in the README.
 
-Run: GH_TOKEN=... python3 scripts/readme-graphics/stars.py OUT.svg
-     python3 scripts/readme-graphics/stars.py OUT.svg --data data.json
+Run: python3 scripts/readme-graphics/stars.py OUTDIR
+     python3 scripts/readme-graphics/stars.py OUTDIR --offline   (seed data only)
 
-.github/workflows/readme-stats.yml runs this after each new star and once a day,
-and publishes the result with GitHub Pages. It uses only the standard library;
-letter shapes come from glyphs.json, which build.py writes ("build.py glyphs").
-Only star dates are read, never who starred.
+Writes OUTDIR/stars.svg and OUTDIR/stars.json. .github/workflows/readme-stats.yml
+runs this after each new star and once a day, and publishes both with GitHub
+Pages. It uses only the standard library; letter shapes come from glyphs.json,
+which build.py writes ("build.py glyphs").
+
+GitHub gives star dates only to signed-in people, not to a workflow token, so the
+history is kept here: stars-seed.json holds the days up to 24 December 2026, and
+every run adds today's public total to the stars.json that was published before.
 """
 import json
 import os
 import random
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+PUBLISHED = "https://karmugilen.github.io/torrent-player/stars.json"
 REPO = os.environ.get("GITHUB_REPOSITORY", "karmugilen/torrent-player")
 GLYPHS = json.loads(Path(__file__).with_name("glyphs.json").read_text())
 INK, MUTED, ROSE, AMBER, BASE, GRID = "#FFF7F0", "#AFA3C7", "#FF6F91", "#FFC68A", "#0D0819", "#2A1F42"
@@ -25,29 +31,42 @@ W, H = 960, 540
 LEFT, RIGHT, TOP, BOTTOM = 84, 876, 196, 456  # plot area
 
 
-def api(path):
-    """Every item of a paged GitHub list."""
-    items, page = [], 1
-    while True:
-        req = urllib.request.Request(
-            f"https://api.github.com/repos/{REPO}/{path}?per_page=100&page={page}",
-            headers={"Accept": "application/vnd.github.star+json", "User-Agent": "readme-stats"},
-        )
-        if os.environ.get("GH_TOKEN"):
-            req.add_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
-        for attempt in range(4):
-            try:
-                with urllib.request.urlopen(req, timeout=30) as res:
-                    batch = json.load(res)
-                break
-            except OSError:
-                if attempt == 3:
-                    raise
-                time.sleep(5 * (attempt + 1))
-        items += batch
-        if len(batch) < 100:
-            return items
+def fetch(url):
+    headers = {"User-Agent": "readme-stats", "Cache-Control": "no-cache"}
+    if url.startswith("https://api.github.com/") and os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as res:
+                return json.load(res)
+        except urllib.error.HTTPError as err:
+            if err.code < 500 or attempt == 3:
+                raise
+        except OSError:
+            if attempt == 3:
+                raise
+        time.sleep(5 * (attempt + 1))
+
+
+def downloads_total():
+    total, page = 0, 1
+    while batch := fetch(f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"):
+        total += sum(a["download_count"] for r in batch for a in r["assets"])
         page += 1
+    return total
+
+
+def history():
+    """Star total at the end of each day, as {"2026-12-24": 91}."""
+    days = json.loads(Path(__file__).with_name("stars-seed.json").read_text())
+    try:
+        days |= fetch(PUBLISHED)
+    except urllib.error.HTTPError as err:
+        # Only "not published yet" is fine. Anything else must stop the run,
+        # or it would publish a history with days missing.
+        if err.code != 404:
+            raise
+    return days
 
 
 def text(s, x, y, size, fill=INK, weight="500", anchor="start", track=0.0):
@@ -86,13 +105,12 @@ def smooth(points):
     return d
 
 
-def chart(dates, downloads, now):
-    dates = sorted(dates)
-    total = len(dates)
-    start = dates[0] if dates else now - timedelta(days=1)
+def chart(days, downloads, now):
+    totals = sorted((datetime.fromisoformat(d).replace(tzinfo=timezone.utc), n) for d, n in days.items())
+    total, start = totals[-1][1], totals[0][0]
     span = max((now - start).total_seconds(), 86400)
     step = nice_step(max(total, 4))
-    top = max(total * 1.08, step)
+    top = max(max(n for _, n in totals) * 1.08, step)
     px = lambda t: LEFT + (RIGHT - LEFT) * (t - start).total_seconds() / span
     py = lambda v: BOTTOM - (BOTTOM - TOP) * v / top
 
@@ -101,7 +119,7 @@ def chart(dates, downloads, now):
     points = []
     for i in range(count + 1):
         t = start + timedelta(seconds=span * i / count)
-        points.append((px(t), py(0 if i == 0 else sum(d <= t for d in dates))))
+        points.append((px(t), py(0 if i == 0 else [n for d, n in totals if d <= t][-1])))
     line = smooth(points)
     ex, ey = points[-1]
 
@@ -178,17 +196,16 @@ def chart(dates, downloads, now):
 
 
 def main():
-    out = Path(sys.argv[1])
-    if "--data" in sys.argv:
-        data = json.loads(Path(sys.argv[sys.argv.index("--data") + 1]).read_text())
-        stars, downloads = data["stars"], data["downloads"]
+    out, now = Path(sys.argv[1]), datetime.now(timezone.utc)
+    if "--offline" in sys.argv:
+        days, downloads = json.loads(Path(__file__).with_name("stars-seed.json").read_text()), 0
     else:
-        stars = [s["starred_at"] for s in api("stargazers")]
-        downloads = sum(a["download_count"] for r in api("releases") for a in r["assets"])
-    dates = [datetime.fromisoformat(s.replace("Z", "+00:00")) for s in stars]
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(chart(dates, downloads, datetime.now(timezone.utc)))
-    print(f"{out}: {len(dates)} stars, {downloads} downloads")
+        days, downloads = history(), downloads_total()
+        days[f"{now:%Y-%m-%d}"] = fetch(f"https://api.github.com/repos/{REPO}")["stargazers_count"]
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "stars.json").write_text(json.dumps(dict(sorted(days.items())), indent=0) + "\n")
+    (out / "stars.svg").write_text(chart(days, downloads, now))
+    print(f"{days[max(days)]} stars, {downloads} downloads, {len(days)} days of history")
 
 
 if __name__ == "__main__":
