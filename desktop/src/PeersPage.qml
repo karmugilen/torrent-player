@@ -12,27 +12,33 @@ Page {
     // library.entry(key).id (engine ids are UUIDs), then the info-hash key.
     readonly property string engineId: (info && info.engineId) ? info.engineId : ""
     readonly property string pageTitle: info.name ? qsTr("Peers · %1").arg(info.name) : qsTr("Peers")
-    readonly property color accentColor: theme.accent
     // Narrow windows drop the less useful columns; a huge one keeps content readable.
-    readonly property int bodyWidth: Math.min(width - 32, 1400)
+    readonly property int bodyWidth: Math.min(width - 2 * win.pageMargin, 1280)
     readonly property bool showFlags: bodyWidth >= 640
     readonly property bool showAddress: bodyWidth >= 520
     readonly property bool showHave: bodyWidth >= 400
+    readonly property int countryWidth: bodyWidth >= 900 ? 160 : 72
+    readonly property int addressWidth: bodyWidth < 700 ? 130 : 200
+    readonly property int rowHeight: 40
+    // Full country names where there is room for them.
+    readonly property var countryNames: {
+        const names = {}
+        if (bodyWidth >= 900)
+            for (const c of swarm.countries) names[c.code] = c.name
+        return names
+    }
+    // A child binding like `engine: engine` finds the child's own empty property.
+    readonly property var ctxEngine: engine
+    readonly property var ctxLibrary: library
     background: Rectangle { color: "#0e0e10" }
 
     TorrentConnections {
         id: swarm
-        engine: engine
-        library: library
+        engine: page.ctxEngine
+        library: page.ctxLibrary
         torrentKey: page.torrentKey
         engineId: page.engineId
         active: page.StackView.status === StackView.Active && page.visible
-    }
-
-    function sortMarker(role) {
-        if (swarm.sortRole !== role)
-            return ""
-        return swarm.sortAscending ? " ↑" : " ↓"
     }
 
     readonly property bool scrollKeys: page.StackView.status === StackView.Active && !win.dialogOpen
@@ -61,34 +67,21 @@ Page {
                 Layout.fillWidth: true
                 spacing: 2
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     text: page.pageTitle
                     elide: Text.ElideMiddle
-                    font.pixelSize: win.compact ? 17 : 20
+                    font.pixelSize: win.compact ? 18 : 22
                     font.weight: Font.DemiBold
                     color: win.textColor
                 }
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
-                    text: swarm.status
+                    text: swarm.peerCount > 0 ? qsTr("%n peers", "", swarm.peerCount) : swarm.status
                     color: win.muted
-                    font.pixelSize: 13
+                    font.pixelSize: 12
                     elide: Text.ElideRight
-                }
-            }
-            Rectangle {
-                radius: win.smallRadius
-                color: swarm.peerCount > 0 ? Qt.rgba(page.accentColor.r, page.accentColor.g, page.accentColor.b, 0.12) : "#1a1a1e"
-                implicitWidth: liveLabel.implicitWidth + 16
-                implicitHeight: liveLabel.implicitHeight + 10
-                Label {
-                    id: liveLabel
-                    anchors.centerIn: parent
-                    text: swarm.peerCount > 0 ? qsTr("LIVE") : qsTr("IDLE")
-                    color: swarm.peerCount > 0 ? theme.accent : win.muted
-                    font.family: "monospace"
-                    font.pixelSize: 11
-                    font.letterSpacing: 1
                 }
             }
         }
@@ -98,176 +91,168 @@ Page {
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: width
-            contentHeight: body.implicitHeight
+            contentHeight: body.implicitHeight + win.pageMargin
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
             WheelScroll {
                 id: peersScroller
                 flickable: flick
-                lineHeight: 40
+                lineHeight: page.rowHeight
             }
 
             ColumnLayout {
                 id: body
                 x: Math.round((flick.width - width) / 2)
-                width: page.bodyWidth + 32
-                spacing: 12
+                y: 8
+                width: page.bodyWidth
+                spacing: 16
 
-                WorldMap {
-                    id: map
-                    // 2:1 like the projection, and no taller than most of the window.
-                    readonly property int mapWidth: Math.round(Math.min(page.bodyWidth, Math.max(280, flick.height * 0.7) * 2))
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: mapWidth
-                    Layout.preferredHeight: Math.round(mapWidth / 2)
-                    countries: swarm.countries
-                    accent: theme.accent
-                    land: "#2a2a2f"
-                    background: "#111114"
-                    grid: "#3a3a42"
-                }
-
-                Label {
+                Rectangle {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    text: map.summary
-                    color: win.muted
-                    font.pixelSize: 13
-                    wrapMode: Text.Wrap
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    text: qsTr("Country estimates · tap a marker")
-                    color: win.muted
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 12
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    text: qsTr("IP Geolocation by DB-IP · offline data, Oct 2026")
-                    color: theme.accent
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 12
+                    radius: win.radius
+                    color: win.surface
+                    implicitHeight: mapPanel.implicitHeight + 2 * mapPanel.anchors.margins
+                    PeerMapPanel {
+                        id: mapPanel
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: win.compact ? 12 : 16 }
+                        countries: swarm.countries
+                        // Leaves the first connections in view under the map.
+                        maxMapHeight: Math.max(140, Math.round(flick.height * 0.55))
+                    }
                 }
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    Layout.bottomMargin: 16
                     radius: win.radius
                     color: win.surface
-                    border.color: win.line
-                    implicitHeight: headerRow.implicitHeight + peerList.contentHeight + 16
+                    implicitHeight: table.implicitHeight + 16
 
                     ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 8
+                        id: table
+                        anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 8; leftMargin: win.compact ? 12 : 16; rightMargin: win.compact ? 12 : 16 }
                         spacing: 0
 
                         RowLayout {
-                            id: headerRow
                             Layout.fillWidth: true
-                            spacing: 0
+                            spacing: 12
                             Repeater {
                                 model: [
-                                    { role: "country", label: qsTr("CC"), width: 44 },
+                                    { role: "country", label: qsTr("Country"), width: page.countryWidth },
                                     { role: "client", label: qsTr("Client"), width: 0, fill: true },
-                                    { role: "flags", label: qsTr("Flags"), width: 110, shown: page.showFlags },
-                                    { role: "downloadRate", label: qsTr("Down"), width: 88 },
-                                    { role: "progress", label: qsTr("Have"), width: 64, shown: page.showHave },
-                                    { role: "displayAddress", label: qsTr("Address"), width: page.bodyWidth < 700 ? 130 : 180, shown: page.showAddress }
+                                    { role: "transport", label: qsTr("Connection"), width: 120, shown: page.showFlags },
+                                    { role: "displayAddress", label: qsTr("Address"), width: page.addressWidth, shown: page.showAddress },
+                                    { role: "progress", label: qsTr("Have"), width: 56, shown: page.showHave, number: true },
+                                    { role: "downloadRate", label: qsTr("Down"), width: 80, number: true }
                                 ]
                                 delegate: AbstractButton {
+                                    id: heading
+                                    readonly property bool sorted: swarm.sortRole === modelData.role
                                     visible: modelData.shown !== false
                                     Layout.preferredWidth: modelData.width || 0
                                     Layout.fillWidth: !!modelData.fill
-                                    Layout.preferredHeight: 32
+                                    Layout.preferredHeight: 36
+                                    Accessible.name: modelData.label
                                     onClicked: swarm.toggleSort(modelData.role)
-                                    contentItem: Label {
-                                        text: modelData.label + page.sortMarker(modelData.role)
-                                        color: win.muted
-                                        font.pixelSize: 12
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                        verticalAlignment: Text.AlignVCenter
+                                    contentItem: Item {
+                                        Row {
+                                            height: parent.height
+                                            anchors.right: modelData.number ? parent.right : undefined
+                                            anchors.left: modelData.number ? undefined : parent.left
+                                            Label {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: Math.min(implicitWidth, heading.width - (heading.sorted ? 16 : 0))
+                                                text: modelData.label
+                                                color: heading.sorted || heading.hovered ? win.textColor : win.muted
+                                                font.pixelSize: 12
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                            }
+                                            AppIcon {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                visible: heading.sorted
+                                                name: "expandMore"
+                                                size: 16
+                                                width: 16; height: 16
+                                                color: win.textColor
+                                                rotation: swarm.sortAscending ? 180 : 0
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; height: 1; color: win.line }
-
                         ListView {
                             id: peerList
                             Layout.fillWidth: true
-                            implicitHeight: contentHeight
+                            // From the count, so the page keeps its height (and its place) while the list refreshes.
+                            Layout.preferredHeight: swarm.peerCount * page.rowHeight
                             interactive: false
                             clip: true
                             model: swarm.peers
-                            delegate: Rectangle {
+                            delegate: Item {
+                                id: peerRow
                                 width: peerList.width
-                                height: 40
-                                color: index % 2 ? "#141417" : "transparent"
+                                height: page.rowHeight
+                                Rectangle { width: parent.width; height: 1; color: win.line }
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 4
-                                    anchors.rightMargin: 4
-                                    spacing: 0
+                                    spacing: 12
                                     Label {
-                                        Layout.preferredWidth: 44
-                                        text: model.country || "—"
+                                        horizontalAlignment: Text.AlignLeft
+                                        Layout.preferredWidth: page.countryWidth
+                                        text: page.countryNames[model.country] || model.country || "—"
                                         color: win.muted
-                                        font.pixelSize: 12
-                                        font.family: "monospace"
-                                        elide: Text.ElideRight
-                                    }
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: model.client
-                                        color: win.textColor
                                         font.pixelSize: 13
                                         elide: Text.ElideRight
                                     }
                                     Label {
-                                        visible: page.showFlags
-                                        Layout.preferredWidth: 110
-                                        text: model.flags
-                                        color: win.muted
-                                        font.pixelSize: 12
+                                        horizontalAlignment: Text.AlignLeft
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 0
+                                        text: model.client
+                                        color: win.textColor
+                                        font.pixelSize: 14
                                         elide: Text.ElideRight
                                     }
                                     Label {
-                                        Layout.preferredWidth: 88
-                                        text: model.downloadRate >= 0 ? fmt.speed(model.downloadRate) : "—"
+                                        horizontalAlignment: Text.AlignLeft
+                                        visible: page.showFlags
+                                        Layout.preferredWidth: 120
+                                        text: model.holePunched ? qsTr("%1, hole-punched").arg(model.transport) : model.transport
                                         color: win.muted
-                                        font.pixelSize: 12
-                                        font.family: "monospace"
+                                        font.pixelSize: 13
                                         elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        horizontalAlignment: Text.AlignLeft
+                                        visible: page.showAddress
+                                        Layout.preferredWidth: page.addressWidth
+                                        text: model.displayAddress
+                                        color: win.muted
+                                        font.pixelSize: 13
+                                        font.features: { "tnum": 1 }
+                                        elide: Text.ElideMiddle
                                     }
                                     Label {
                                         visible: page.showHave
-                                        Layout.preferredWidth: 64
+                                        Layout.preferredWidth: 56
+                                        horizontalAlignment: Text.AlignRight
                                         text: model.progress >= 0 ? fmt.percent(model.progress) : "—"
                                         color: win.muted
-                                        font.pixelSize: 12
-                                        font.family: "monospace"
+                                        font.pixelSize: 13
+                                        font.features: { "tnum": 1 }
                                         elide: Text.ElideRight
                                     }
                                     Label {
-                                        visible: page.showAddress
-                                        Layout.preferredWidth: page.bodyWidth < 700 ? 130 : 180
-                                        text: model.displayAddress
-                                        color: win.muted
-                                        font.pixelSize: 12
-                                        font.family: "monospace"
-                                        elide: Text.ElideMiddle
+                                        Layout.preferredWidth: 80
+                                        horizontalAlignment: Text.AlignRight
+                                        text: model.downloadRate >= 0 ? fmt.speed(model.downloadRate) : "—"
+                                        color: model.downloadRate > 0 ? win.textColor : win.muted
+                                        font.pixelSize: 13
+                                        font.features: { "tnum": 1 }
+                                        elide: Text.ElideRight
                                     }
                                 }
                             }
@@ -275,11 +260,13 @@ Page {
 
                         Label {
                             Layout.fillWidth: true
-                            Layout.margins: 12
+                            Layout.margins: 24
                             visible: swarm.peerCount === 0
                             horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
                             text: swarm.status
                             color: win.muted
+                            font.pixelSize: 14
                         }
                     }
                 }

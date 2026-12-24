@@ -4,8 +4,8 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 import Webtor 1.0
 
-// Inline swarm map card (Android ConnectionMapSection): status, world/list toggle,
-// peer map, and a button to open the full Peers page.
+// Swarm map card (Android ConnectionMapSection): where the peers are, or a short list
+// of the connections, and the way to the full Peers page.
 Item {
     id: root
     objectName: "swarmMapSection"
@@ -17,13 +17,10 @@ Item {
     readonly property var info: library && library.revision >= 0 ? library.details(torrentKey) : ({})
     // Explicit override wins; otherwise use the id library.details exposes after attach.
     readonly property string resolvedEngineId: engineId || (info && info.engineId) || ""
-    readonly property color accentColor: theme.accent
-    readonly property int cardPad: 16
-    // Cap width so height = width/2 never needs a separate clamp. A wide map with height
-    // stuck at 420 broke the 2:1 projection and looked like a stretched/stitched atlas.
-    readonly property int mapWidth: Math.max(1, Math.min(840, Math.round(width - cardPad * 2)))
-    readonly property int mapHeight: Math.max(120, Math.round(mapWidth / 2))
+    readonly property int cardPad: win.compact ? 12 : 16
     property bool worldView: true
+    // The inline list keeps to a few; "See all peers" opens the rest.
+    readonly property int shownPeers: 6
 
     // Stick to the page column; do not let WorldMap's painted size widen the ListView.
     clip: true
@@ -56,19 +53,12 @@ Item {
         }
     }
 
+    // The whole summary, protocol versions included: the page's Details show it.
     property string connectionsStatus: qsTr("Finding connections…")
     property int connectionsPeerCount: 0
     readonly property bool connected: connectionsPeerCount > 0
-
-    function protocolColor(name) {
-        if (name === "TCP")
-            return root.accentColor
-        if (name === "uTP")
-            return Qt.lighter(root.accentColor, 1.35)
-        if (name === "WebRTC")
-            return "#7aa2ff"
-        return win.muted
-    }
+    // "TCP 40 · uTP 12"
+    readonly property string transportsText: (swarm.transports || []).map(t => t.name + " " + t.count).join(" · ")
 
     function activityLabel(activity) {
         if (activity === "receiving")
@@ -80,157 +70,54 @@ Item {
 
     Rectangle {
         id: card
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
+        anchors { left: parent.left; right: parent.right; top: parent.top }
         radius: win.radius
         color: win.surface
-        border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.18)
-        implicitHeight: body.implicitHeight + cardPad * 2
+        implicitHeight: body.implicitHeight + root.cardPad * 2
 
         ColumnLayout {
             id: body
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: cardPad
-            spacing: 14
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.cardPad }
+            spacing: 16
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                columns: root.width < 520 ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 12
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 3
+                    spacing: 4
                     Label {
+                        horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: qsTr("Swarm map")
                         color: win.textColor
-                        font.pixelSize: win.compact ? 15 : 16
+                        font.pixelSize: 15
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
                     Label {
+                        horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
-                        text: root.connectionsStatus
+                        text: root.connected ? qsTr("%n peers", "", root.connectionsPeerCount) : root.connectionsStatus
                         color: win.muted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
                 }
-                Rectangle {
-                    radius: win.smallRadius
-                    color: root.connected
-                           ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.12)
-                           : Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.04)
-                    implicitWidth: liveLabel.implicitWidth + 16
-                    implicitHeight: liveLabel.implicitHeight + 10
-                    Label {
-                        id: liveLabel
-                        anchors.centerIn: parent
-                        text: root.connected ? qsTr("LIVE") : qsTr("IDLE")
-                        color: root.connected ? root.accentColor : win.muted
-                        font.family: "monospace"
-                        font.pixelSize: 10
-                        font.letterSpacing: 1
-                    }
+                SegmentedControl {
+                    color: win.color
+                    options: [[true, qsTr("World map")], [false, qsTr("Connections")]]
+                    current: root.worldView
+                    onChosen: (value) => root.worldView = value
                 }
             }
 
-            RowLayout {
+            PeerMapPanel {
                 Layout.fillWidth: true
-                spacing: 4
-                readonly property int tabH: 40
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: parent.tabH
-                    radius: win.smallRadius + 2
-                    color: "#0e0e10"
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 4
-                        spacing: 4
-                        AbstractButton {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            onClicked: root.worldView = true
-                            contentItem: Rectangle {
-                                radius: win.smallRadius
-                                color: root.worldView
-                                       ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.13)
-                                       : "transparent"
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: qsTr("World map")
-                                    color: root.worldView ? root.accentColor : win.muted
-                                    font.pixelSize: 12
-                                }
-                            }
-                        }
-                        AbstractButton {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            onClicked: root.worldView = false
-                            contentItem: Rectangle {
-                                radius: win.smallRadius
-                                color: !root.worldView
-                                       ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.13)
-                                       : "transparent"
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: qsTr("Connections")
-                                    color: !root.worldView ? root.accentColor : win.muted
-                                    font.pixelSize: 12
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 8
                 visible: root.worldView
-
-                WorldMap {
-                    id: map
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.mapWidth
-                    Layout.maximumWidth: root.mapWidth
-                    Layout.preferredHeight: root.mapHeight
-                    Layout.maximumHeight: root.mapHeight
-                    // Keep the painted item from reporting a huge implicit width upward.
-                    implicitWidth: root.mapWidth
-                    implicitHeight: root.mapHeight
-                    countries: swarm.countries
-                    accent: root.accentColor
-                    land: "#2a2a2f"
-                    background: "#111114"
-                    grid: "#3a3a42"
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: map.summary
-                    color: win.muted
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Country estimates · tap a marker")
-                    color: win.muted
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("IP Geolocation by DB-IP · offline data, Oct 2026")
-                    color: root.accentColor
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                }
+                countries: swarm.countries
             }
 
             ColumnLayout {
@@ -238,223 +125,95 @@ Item {
                 spacing: 8
                 visible: !root.worldView
 
-                Rectangle {
+                Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
-                    radius: win.smallRadius + 2
-                    color: win.surfaceHigh
-                    border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.35)
-                    border.width: 1
-                    implicitHeight: deviceCol.implicitHeight + 24
-                    ColumnLayout {
-                        id: deviceCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 12
-                        spacing: 8
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("This device · %n connected peers", "", root.connectionsPeerCount)
-                            color: win.textColor
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 24
-                            ColumnLayout {
-                                spacing: 1
-                                Label {
-                                    text: qsTr("Download")
-                                    color: win.muted
-                                    font.pixelSize: 10
-                                    font.family: "monospace"
-                                    font.letterSpacing: 1
-                                }
-                                Label {
-                                    text: fmt.speed(root.info.downloadSpeed || 0)
-                                    color: root.accentColor
-                                    font.pixelSize: 13
-                                    font.family: "monospace"
-                                    font.weight: Font.Bold
-                                }
-                            }
-                            ColumnLayout {
-                                spacing: 1
-                                Label {
-                                    text: qsTr("Upload")
-                                    color: win.muted
-                                    font.pixelSize: 10
-                                    font.family: "monospace"
-                                    font.letterSpacing: 1
-                                }
-                                Label {
-                                    text: fmt.speed(root.info.uploadSpeed || 0)
-                                    color: Qt.lighter(root.accentColor, 1.35)
-                                    font.pixelSize: 13
-                                    font.family: "monospace"
-                                    font.weight: Font.Bold
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
+                    text: [qsTr("Download") + " " + fmt.speed(root.info.downloadSpeed || 0),
+                           qsTr("Upload") + " " + fmt.speed(root.info.uploadSpeed || 0),
+                           root.transportsText].filter(t => t !== "").join(" · ")
+                    color: win.textColor
+                    font.pixelSize: 13
+                    font.features: { "tnum": 1 }
+                    wrapMode: Text.Wrap
                 }
-
                 Label {
                     Layout.fillWidth: true
-                    Layout.topMargin: 4
-                    visible: root.connectionsPeerCount === 0
+                    Layout.topMargin: 8
+                    Layout.bottomMargin: 8
+                    visible: !root.connected
                     horizontalAlignment: Text.AlignHCenter
                     text: root.connectionsStatus === qsTr("Finding connections…")
                           ? qsTr("Searching for swarm connections…")
                           : qsTr("No peers connected yet")
                     color: win.muted
-                    font.pixelSize: 12
+                    font.pixelSize: 14
                     wrapMode: Text.Wrap
                 }
 
-                // Inline card keeps a short list; "See all peers" opens the full page.
-                Repeater {
-                    model: swarm.peers
-                    delegate: Rectangle {
-                        visible: index < 6
-                        height: visible ? implicitHeight : 0
-                        Layout.fillWidth: true
-                        radius: win.smallRadius + 2
-                        color: win.surfaceHigh
-                        border.width: 1
-                        border.color: {
-                            const active = model.activity === "receiving" || model.activity === "sending"
-                            const base = root.protocolColor(model.transport)
-                            return Qt.rgba(base.r, base.g, base.b, active ? 0.5 : 0.15)
-                        }
-                        implicitHeight: peerCol.implicitHeight + 20
-                        ColumnLayout {
-                            id: peerCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 10
-                            spacing: 6
-                            RowLayout {
+                ListView {
+                    id: peerList
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 56 * Math.min(root.shownPeers, root.connectionsPeerCount)
+                    visible: root.connected
+                    interactive: false
+                    clip: true
+                    model: root.worldView ? null : swarm.peers
+                    delegate: Item {
+                        id: peer
+                        width: peerList.width
+                        height: 56
+                        readonly property bool busy: model.activity === "receiving" || model.activity === "sending"
+                        Rectangle { width: parent.width; height: 1; color: win.line }
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 12
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 4
                                 Label {
-                                    visible: !!model.country
-                                    text: (model.country || "").toUpperCase()
-                                    color: win.muted
-                                    font.pixelSize: 11
-                                    font.family: "monospace"
-                                }
-                                Label {
+                                    horizontalAlignment: Text.AlignLeft
                                     Layout.fillWidth: true
                                     text: model.client
                                     color: win.textColor
-                                    font.pixelSize: 13
+                                    font.pixelSize: 14
                                     elide: Text.ElideRight
                                 }
-                                Rectangle {
-                                    visible: model.holePunched
-                                    radius: win.smallRadius
-                                    color: Qt.rgba(0.48, 0.64, 1.0, 0.12)
-                                    implicitWidth: punchedLabel.implicitWidth + 12
-                                    implicitHeight: punchedLabel.implicitHeight + 4
-                                    Label {
-                                        id: punchedLabel
-                                        anchors.centerIn: parent
-                                        text: qsTr("PUNCHED")
-                                        color: "#7aa2ff"
-                                        font.family: "monospace"
-                                        font.pixelSize: 10
-                                        font.letterSpacing: 1
-                                    }
-                                }
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: model.displayAddress
-                                color: win.muted
-                                font.pixelSize: 12
-                                font.family: "monospace"
-                                elide: Text.ElideMiddle
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 12
                                 Label {
+                                    horizontalAlignment: Text.AlignLeft
                                     Layout.fillWidth: true
-                                    text: "↓ " + fmt.bytes(model.downloaded) + "   ↑ " + fmt.bytes(model.uploaded)
+                                    text: [(model.country || "").toUpperCase(), model.displayAddress, model.transport,
+                                           model.holePunched ? qsTr("Hole-punched") : ""].filter(t => t !== "").join(" · ")
                                     color: win.muted
                                     font.pixelSize: 12
                                     elide: Text.ElideRight
                                 }
+                            }
+                            ColumnLayout {
+                                spacing: 4
                                 Label {
+                                    Layout.alignment: Qt.AlignRight
                                     text: root.activityLabel(model.activity)
-                                    color: (model.activity === "receiving" || model.activity === "sending")
-                                           ? root.protocolColor(model.transport) : win.muted
+                                    color: peer.busy ? win.textColor : win.muted
                                     font.pixelSize: 12
+                                }
+                                Label {
+                                    Layout.alignment: Qt.AlignRight
+                                    text: qsTr("%1 in · %2 out").arg(fmt.bytes(model.downloaded)).arg(fmt.bytes(model.uploaded))
+                                    color: win.muted
+                                    font.pixelSize: 12
+                                    font.features: { "tnum": 1 }
                                 }
                             }
                         }
                     }
                 }
-                Label {
-                    Layout.fillWidth: true
-                    visible: root.connectionsPeerCount > 6
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("+%n more", "", root.connectionsPeerCount - 6)
-                    color: root.accentColor
-                    font.pixelSize: 12
-                }
             }
 
-            Flow {
-                Layout.fillWidth: true
-                spacing: 16
-                visible: root.connected
-                Repeater {
-                    model: swarm.transports
-                    delegate: RowLayout {
-                        spacing: 6
-                        Rectangle {
-                            width: 5
-                            height: 5
-                            radius: 2
-                            color: root.protocolColor(modelData.name)
-                        }
-                        Label {
-                            text: modelData.name
-                            color: win.muted
-                            font.pixelSize: 11
-                        }
-                        Label {
-                            text: "" + modelData.count
-                            color: win.textColor
-                            font.pixelSize: 11
-                            font.family: "monospace"
-                        }
-                    }
-                }
-            }
-
-            AbstractButton {
-                Layout.fillWidth: true
-                implicitHeight: 40
+            IconTextButton {
+                iconName: "peers"
+                text: qsTr("See all peers")
+                fill: win.surfaceHigh
                 onClicked: root.openPeers()
-                contentItem: Rectangle {
-                    radius: win.smallRadius + 2
-                    color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.10)
-                    border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.28)
-                    Label {
-                        anchors.centerIn: parent
-                        text: qsTr("See all peers")
-                        color: root.accentColor
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                    }
-                }
             }
         }
     }
