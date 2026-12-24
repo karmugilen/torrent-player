@@ -48,6 +48,8 @@ public:
     // Which files start ticked: videos and their subtitles, or everything
     // when there is no video. Exposed for tests.
     static QList<int> defaultSelection(const QJsonArray &files);
+    // How the list is shown: videos first, without the folder all files share.
+    static void arrangeFiles(QVariantList &list);
 
     Q_INVOKABLE void start(const QString &input);
     Q_INVOKABLE void toggle(int index);

@@ -85,6 +85,13 @@ rm -f "$NAME" "$NAME.zsync"
   --custom-apprun "$ROOT/desktop/packaging/linux/AppRun" \
   --plugin qt
 
+# How Qt draws on Wayland. The Qt plugin leaves it out, and without it the app can't start
+# where QT_QPA_PLATFORM asks for Wayland.
+gfx=wayland-graphics-integration-client
+cp -r "$("$QMAKE" -query QT_INSTALL_PLUGINS)/$gfx" "$APPDIR/usr/plugins/"
+find "$APPDIR/usr/plugins/$gfx" -type f ! -name 'libqt-plugin-wayland-egl.so' -delete
+"$TOOLS/linuxdeploy-x86_64.AppImage" --appdir "$APPDIR" --deploy-deps-only "$APPDIR/usr/plugins/$gfx"
+
 # The app always uses the Material style (Basic is what Material falls back to); the Qt
 # plugin packs every style, design-tool files and Qt's own translations of other modules.
 for style in FluentWinUI3 Fusion Imagine Universal; do

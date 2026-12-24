@@ -224,6 +224,14 @@ ApplicationWindow {
         function onMessage(text) { win.toast(text) }
     }
     Connections {
+        target: updater
+        function onQuitRequested() {
+            win.quitConfirmed = true
+            if (pipWindow) pipWindow.leave()
+            Qt.quit()
+        }
+    }
+    Connections {
         target: tray
         function onQuitRequested() { win.requestQuit() }
         function onFirstHideToTray() {
@@ -393,6 +401,8 @@ ApplicationWindow {
         id: quitDialog
         anchors.centerIn: parent
         modal: true
+        // Material dims a dark app with a light veil.
+        Overlay.modal: Rectangle { color: "#a6000000" }
         title: qsTr("Quit Torrent Player?")
         width: win.dialogWidth(480)
         height: Math.min(implicitHeight, win.height - 32)

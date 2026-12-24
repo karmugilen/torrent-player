@@ -4,6 +4,7 @@
 #include "library.h"
 #include "links.h"
 
+#include <algorithm>
 #include <QDateTime>
 #include <QFile>
 #include <QNetworkReply>
@@ -266,7 +267,24 @@ QVariantList AddSession::files() const {
                                 {"subtitle", Links::isSubtitle(name)},
                                 {"selected", m_selected.contains(index)}});
     }
+    arrangeFiles(list);
     return list;
+}
+
+void AddSession::arrangeFiles(QVariantList &list) {
+    // The folder every file is in says nothing: "Movie/Movie.mp4" reads "Movie.mp4".
+    const QString folder = list.isEmpty() ? QString() : list.first().toMap().value("path").toString().section('/', 0, 0) + "/";
+    const bool shared = list.size() > 1 && std::all_of(list.cbegin(), list.cend(), [&](const QVariant &v) {
+        return v.toMap().value("path").toString().startsWith(folder);
+    });
+    if (shared)
+        for (QVariant &v : list) {
+            QVariantMap file = v.toMap();
+            file["path"] = file.value("path").toString().mid(folder.size());
+            v = file;
+        }
+    // Videos first; everything else keeps the torrent's order.
+    std::stable_partition(list.begin(), list.end(), [](const QVariant &v) { return v.toMap().value("video").toBool(); });
 }
 
 double AddSession::selectedBytes() const {

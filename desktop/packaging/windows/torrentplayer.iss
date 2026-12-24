@@ -60,6 +60,14 @@ Root: HKCU; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: str
 
 [Run]
 Filename: "{app}\torrentplayer.exe"; Description: "{cm:LaunchProgram,Torrent Player}"; Flags: nowait postinstall skipifsilent
+; The app's own "Update now" installs silently and wants to be opened again.
+Filename: "{app}\torrentplayer.exe"; Flags: nowait; Check: WantsRelaunch
+
+[Code]
+function WantsRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
 
 [UninstallRun]
 ; The app hides to the tray and runs engine-host; stop both before removing files.

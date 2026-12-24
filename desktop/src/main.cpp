@@ -42,6 +42,7 @@
 #include "theme.h"
 #include "translator.h"
 #include "tray.h"
+#include "updater.h"
 #include "worldmap.h"
 
 // Written by desktop/bin/build from Android versionName into build/app_version.h.
@@ -254,6 +255,8 @@ int main(int argc, char *argv[]) {
     QObject::connect(&library, &Library::downloadFailed, &notifier, &Notifier::downloadFailed);
     QObject::connect(&notifier, &Notifier::activated, &tray, &Tray::showWindow);
     qml.rootContext()->setContextProperty("notifier", &notifier);
+    Updater updater;
+    qml.rootContext()->setContextProperty("updater", &updater);
     PipWindow pipWindow;
     qml.rootContext()->setContextProperty("pipWindow", &pipWindow);
     qml.load(QUrl("qrc:/Main.qml"));
@@ -306,5 +309,9 @@ int main(int argc, char *argv[]) {
     if (!link.isEmpty())
         adder.start(link);
 
-    return app.exec();
+    const int code = app.exec();
+    // The new version must not find this one still answering.
+    server.close();
+    updater.launch();
+    return code;
 }

@@ -65,6 +65,7 @@ HEADERS += \
     src/playerstats.h \
     src/pipwindow.h \
     src/libraryproxy.h \
+    src/updater.h \
     src/notifier.h
 
 SOURCES += \
@@ -94,6 +95,7 @@ SOURCES += \
     src/piecegrid.cpp \
     src/playerstats.cpp \
     src/pipwindow.cpp \
+    src/updater.cpp \
     src/notifier.cpp
 
 RESOURCES += src/resources.qrc

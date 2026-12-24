@@ -58,7 +58,7 @@ Item {
                     text: (model.name || "?").charAt(0).toUpperCase()
                     font.pixelSize: 18
                     font.weight: Font.Bold
-                    color: "#2c2c33"
+                    color: "#3a3a44"
                 }
             }
             ColumnLayout {
@@ -86,26 +86,22 @@ Item {
                     }
                 }
             }
-            ToolButton {
+            IconToolButton {
                 visible: model.state !== "done"
-                text: model.state === "error" ? "↻" : (model.state === "paused" ? "▶" : "❚❚")
-                font.pixelSize: 11
+                iconName: model.state === "error" ? "retry" : (model.state === "paused" ? "play" : "pause")
+                iconSize: 16
                 implicitWidth: 28
                 implicitHeight: 28
-                Accessible.name: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
-                ToolTip.text: Accessible.name
-                ToolTip.visible: hovered
+                tip: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
                 onClicked: card.pauseOrRetry()
             }
-            ToolButton {
+            IconToolButton {
                 visible: model.hasVideo
-                text: "▶"
-                font.pixelSize: 12
+                iconName: "play"
+                iconSize: 18
                 implicitWidth: 28
                 implicitHeight: 28
-                Accessible.name: qsTr("Play")
-                ToolTip.text: qsTr("Play")
-                ToolTip.visible: hovered
+                tip: qsTr("Play")
                 onClicked: win.play(model.key)
             }
         }
@@ -134,15 +130,14 @@ Item {
                 text: (model.name || "?").charAt(0).toUpperCase()
                 font.pixelSize: Math.max(12, picture.height * 0.36)
                 font.weight: Font.Bold
-                color: "#2c2c33"
+                color: "#3a3a44"
             }
             RoundButton {
                 anchors.centerIn: parent
                 visible: model.hasVideo && (hover.hovered || card.current)
                 width: Math.min(64, picture.height - 8)
                 height: width
-                text: "▶"
-                font.pixelSize: 24
+                contentItem: Item { AppIcon { anchors.centerIn: parent; name: "play"; size: 32; color: theme.accentForeground } }
                 Material.background: theme.accent
                 Material.foreground: theme.accentForeground
                 Accessible.name: qsTr("Play")
@@ -223,7 +218,7 @@ Item {
                             return model.error
                         if (model.state === "done")
                             return fmt.bytes(model.size)
-                        const parts = [fmt.percent(model.progress) + " · " + fmt.bytes(model.downloaded) + " / " + fmt.bytes(model.size)]
+                        const parts = [fmt.percent(model.progress)]
                         if (model.state === "downloading") {
                             parts.push(fmt.speed(model.downloadSpeed))
                             if (fmt.eta(model.eta) !== "")
@@ -231,21 +226,20 @@ Item {
                         } else if (model.state !== "paused") {
                             parts.push(qsTr("%n peers", "", model.peers))
                         }
+                        parts.push(fmt.bytes(model.size))
                         return parts.join(" · ")
                     }
                     ToolTip.text: text
                     ToolTip.visible: hover.hovered && truncated && text !== ""
                     ToolTip.delay: 700
                 }
-                ToolButton {
+                IconToolButton {
                     visible: model.state !== "done" && (hover.hovered || card.current)
-                    text: model.state === "error" ? "↻" : (model.state === "paused" ? "▶" : "❚❚")
-                    font.pixelSize: 11
+                    iconName: model.state === "error" ? "retry" : (model.state === "paused" ? "play" : "pause")
+                    iconSize: 16
                     implicitWidth: 32
                     implicitHeight: 28
-                    Accessible.name: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
-                    ToolTip.text: Accessible.name
-                    ToolTip.visible: hovered
+                    tip: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
                     onClicked: card.pauseOrRetry()
                 }
             }

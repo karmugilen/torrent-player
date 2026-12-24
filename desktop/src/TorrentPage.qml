@@ -66,11 +66,9 @@ Page {
             Layout.margins: win.compact ? 8 : 16
             Layout.bottomMargin: 0
             spacing: win.compact ? 4 : 8
-            ToolButton {
-                text: "←"
-                font.pixelSize: 20
-                ToolTip.text: qsTr("Back")
-                ToolTip.visible: hovered
+            IconToolButton {
+                iconName: "back"
+                tip: qsTr("Back")
                 onClicked: page.StackView.view.pop()
             }
             Label {
@@ -117,12 +115,10 @@ Page {
                 Material.foreground: win.danger
                 onClicked: win.confirmRemove(torrentKey)
             }
-            ToolButton {
+            IconToolButton {
                 visible: !page.wideBar
-                text: "⋮"
-                font.pixelSize: 18
-                ToolTip.text: qsTr("More")
-                ToolTip.visible: hovered
+                iconName: "more"
+                tip: qsTr("More")
                 onClicked: actionsMenu.popup()
                 Menu {
                     id: actionsMenu

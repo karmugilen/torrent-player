@@ -12,6 +12,8 @@ Dialog {
     width: win.dialogWidth(480)
     height: Math.min(implicitHeight, win.height - 32)
     modal: true
+    // Material dims a dark app with a light veil.
+    Overlay.modal: Rectangle { color: "#a6000000" }
     title: qsTr("Remove this download?")
     padding: win.compact ? 16 : 24
     Material.roundedScale: theme.radius

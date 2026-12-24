@@ -43,6 +43,9 @@ BitTorrent is peer-to-peer. When you add or play a torrent, or seed one:
   If you choose a custom DNS or DNS-over-HTTPS resolver in Settings, Connections
   (Cloudflare, Google, Quad9, AdGuard, or a custom server), tracker hostnames
   are resolved through that server instead.
+- **Desktop updates.** The desktop app asks GitHub (`api.github.com`) for the newest
+  version only when you press "Check for updates" in Settings, About, and downloads it
+  only when you say so. GitHub sees your IP address. The Android app has no such button.
 - **Seeding.** Seeding is on by default: after a download completes, its pieces
   are uploaded to other peers until a share ratio of 2.0 or 3 hours, only on
   Wi-Fi (or Ethernet). You can adjust or turn it off in Settings, Seeding.

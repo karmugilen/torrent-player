@@ -52,11 +52,9 @@ Page {
             Layout.margins: win.compact ? 8 : 16
             Layout.bottomMargin: 8
             spacing: 8
-            ToolButton {
-                text: "←"
-                font.pixelSize: 20
-                ToolTip.text: qsTr("Back")
-                ToolTip.visible: hovered
+            IconToolButton {
+                iconName: "back"
+                tip: qsTr("Back")
                 onClicked: page.StackView.view.pop()
             }
             ColumnLayout {

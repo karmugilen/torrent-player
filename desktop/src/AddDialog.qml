@@ -10,6 +10,8 @@ Dialog {
     width: win.dialogWidth(760)
     height: adder.state === "choose" ? Math.min(680, win.height - 32) : Math.min(implicitHeight, win.height - 32)
     modal: true
+    // Material dims a dark app with a light veil.
+    Overlay.modal: Rectangle { color: "#a6000000" }
     padding: narrow ? 16 : 24
     // Narrow: button rows wrap and the rarer buttons go under the main ones.
     readonly property bool narrow: width < 560
@@ -57,12 +59,12 @@ Dialog {
     // Enter continues; Esc cancels (closePolicy). Shortcuts only while this dialog is up.
     Shortcut {
         sequence: "Return"
-        enabled: dialog.visible && !(fileList.activeFocus)
+        enabled: dialog.visible
         onActivated: dialog.continueOrConfirm()
     }
     Shortcut {
         sequence: "Enter"
-        enabled: dialog.visible && !(fileList.activeFocus)
+        enabled: dialog.visible
         onActivated: dialog.continueOrConfirm()
     }
 
@@ -146,10 +148,9 @@ Dialog {
                         Layout.fillWidth: true
                         layoutDirection: Qt.RightToLeft
                         spacing: 4
-                        Button {
+                        AccentButton {
                             id: continueBtn
                             text: qsTr("Continue")
-                            highlighted: true
                             enabled: input.text.trim() !== ""
                             onClicked: adder.start(input.text)
                         }
@@ -269,6 +270,7 @@ Dialog {
                             required property int index
                             readonly property var file: dialog.shownFiles[index] || ({})
                             width: ListView.view.width
+                            height: 44
                             onClicked: adder.toggle(row.file.index)
                             contentItem: RowLayout {
                                 spacing: 12
@@ -339,7 +341,7 @@ Dialog {
                         Layout.minimumWidth: dialog.narrow ? 0 : 320
                         layoutDirection: Qt.RightToLeft
                         spacing: 4
-                        Button {
+                        AccentButton {
                             text: qsTr("Play now")
                             flat: !settings.directPlayDefault
                             highlighted: settings.directPlayDefault
@@ -351,7 +353,7 @@ Dialog {
                             onClicked: adder.confirm(true)
                         }
                         // The default choice (Settings: When adding a torrent) is the highlighted one.
-                        Button {
+                        AccentButton {
                             id: downloadBtn
                             readonly property bool preferred: !(settings.directPlayDefault && adder.selectedHasVideo)
                             text: qsTr("Download")

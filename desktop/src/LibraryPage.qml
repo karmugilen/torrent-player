@@ -115,14 +115,11 @@ Page {
                 Keys.onEscapePressed: { text = ""; page.searchOpen = false; grid.forceActiveFocus() }
                 Keys.onDownPressed: grid.forceActiveFocus()
             }
-            ToolButton {
+            IconToolButton {
                 Layout.row: 0; Layout.column: header.narrow ? 1 : 3
                 visible: header.narrow && library.count > 0
-                text: "⌕"
-                font.pixelSize: 22
-                Accessible.name: qsTr("Search downloads")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Search downloads")
+                iconName: "search"
+                tip: qsTr("Search downloads")
                 onClicked: {
                     if (page.searchOpen) {
                         search.text = ""
@@ -140,23 +137,20 @@ Page {
                 flat: true
                 onClicked: picker.open("torrent")
             }
-            Button {
+            AccentButton {
                 Layout.row: 0; Layout.column: header.narrow ? 2 : 5
                 text: header.narrow ? "+" : qsTr("Add")
                 font.pixelSize: header.narrow ? 20 : 14
-                highlighted: true
                 Accessible.name: qsTr("Add")
                 ToolTip.visible: header.narrow && hovered
                 ToolTip.text: qsTr("Add")
                 onClicked: win.openAdd("")
             }
-            ToolButton {
+            IconToolButton {
                 Layout.row: 0; Layout.column: header.narrow ? 3 : 6
                 visible: header.narrow
-                text: "⋮"
-                font.pixelSize: 18
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("More")
+                iconName: "more"
+                tip: qsTr("More")
                 onClicked: moreMenu.popup()
                 Menu {
                     id: moreMenu
@@ -166,13 +160,10 @@ Page {
                     MenuItem { text: qsTr("Resume all"); onTriggered: library.resumeAll() }
                 }
             }
-            ToolButton {
+            IconToolButton {
                 Layout.row: 0; Layout.column: header.narrow ? 4 : 6
-                text: "⚙"
-                font.pixelSize: 18
-                Accessible.name: qsTr("Settings")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Settings")
+                iconName: "settings"
+                tip: qsTr("Settings")
                 onClicked: win.openSettings()
             }
         }
@@ -206,7 +197,7 @@ Page {
                             { id: "ready", label: qsTr("Ready") },
                             { id: "attention", label: qsTr("Attention") }
                         ]
-                        delegate: Button {
+                        delegate: AccentButton {
                             required property var modelData
                             text: modelData.label + " " + libraryProxy.countFor(modelData.id)
                             flat: page.kindFilter !== modelData.id
@@ -251,27 +242,23 @@ Page {
                 }
             }
 
-            ToolButton {
+            IconToolButton {
                 visible: !header.narrow && library.count > 0
-                text: "❚❚"
-                font.pixelSize: 12
+                iconName: "pause"
+                iconSize: 16
+                tip: qsTr("Pause all")
                 implicitWidth: 32
                 implicitHeight: 28
                 enabled: library.activeCount > 0
-                Accessible.name: qsTr("Pause all")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Pause all")
                 onClicked: library.pauseAll()
             }
-            ToolButton {
+            IconToolButton {
                 visible: !header.narrow && library.count > 0
-                text: "▶"
-                font.pixelSize: 12
+                iconName: "play"
+                iconSize: 16
+                tip: qsTr("Resume all")
                 implicitWidth: 32
                 implicitHeight: 28
-                Accessible.name: qsTr("Resume all")
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Resume all")
                 onClicked: library.resumeAll()
             }
         }
@@ -287,7 +274,7 @@ Page {
             model: libraryProxy
             keyNavigationEnabled: true
             // One column on a narrow window; tablet-wide windows get more columns like Android.
-            readonly property int columns: Math.max(1, Math.floor(width / (win.compact ? 300 : 260)))
+            readonly property int columns: Math.max(1, Math.floor(width / 300))
             cellWidth: Math.floor(width / columns)
             // Short windows drop the poster (pictureHeight 0) so the name stays visible.
             readonly property bool useRow: win.height < 360 || height < 160
@@ -362,7 +349,7 @@ Page {
                 Layout.topMargin: 8
                 visible: library.count === 0
                 spacing: 12
-                Button { text: qsTr("Paste a link"); highlighted: true; onClicked: win.openAdd(library.clipboardText()) }
+                AccentButton { text: qsTr("Paste a link"); onClicked: win.openAdd(library.clipboardText()) }
                 Button { text: qsTr("Open torrent file"); flat: true; onClicked: picker.open("torrent") }
             }
             Button {

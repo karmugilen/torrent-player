@@ -31,7 +31,9 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
 
     // Corners follow Hyprland's effective rounding, which themes and personal
     // overrides can both set, so ask hyprctl rather than reading its config.
-    // Without Hyprland the corners stay sharp, like Omarchy's default.
+    // Without Hyprland (GNOME, KDE and others) they are soft, as on Windows and macOS.
+    if (directory.isEmpty() && hyprctl.isEmpty() && qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE"))
+        m_radius = 8;
     m_hyprctl = !hyprctl.isEmpty() ? hyprctl
               : directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")
                   ? QStandardPaths::findExecutable("hyprctl") : QString();

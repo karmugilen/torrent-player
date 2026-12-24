@@ -162,14 +162,10 @@ Page {
             anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter
                       leftMargin: win.compact ? 4 : 12; rightMargin: win.pageMargin }
             spacing: 4
-            ToolButton {
+            IconToolButton {
                 id: backButton
-                text: "←"
-                font.pixelSize: 20
-                Accessible.name: qsTr("Back")
-                ToolTip.visible: hovered
-                ToolTip.delay: 500
-                ToolTip.text: qsTr("Back (Esc)")
+                iconName: "back"
+                tip: qsTr("Back (Esc)")
                 onClicked: { if (!page.goBack()) stack.pop() }
                 FocusRing { target: backButton }
             }
@@ -735,6 +731,28 @@ Page {
                     title: qsTr("Version")
                     supporting: Qt.application.version
                 }
+                Divider {}
+                SettingRow {
+                    readonly property string size: updater.automatic ? " · " + fmt.bytes(updater.size) : ""
+                    link: updater.state !== "checking" && updater.state !== "downloading"
+                    title: updater.state === "available" || (updater.state === "error" && updater.version !== "")
+                               ? (updater.automatic ? qsTr("Update to %1").arg(updater.version) : qsTr("Get version %1").arg(updater.version))
+                         : updater.state === "downloading" ? qsTr("Downloading %1").arg(updater.version)
+                         : updater.state === "ready" ? qsTr("Restart to finish the update")
+                         : qsTr("Check for updates")
+                    supporting: updater.state === "checking" ? qsTr("Checking…")
+                              : updater.state === "current" ? qsTr("You have the newest version.")
+                              : updater.state === "available" ? (updater.automatic ? qsTr("Downloads from GitHub") + size : qsTr("Opens the download page."))
+                              : updater.state === "downloading" ? fmt.percent(updater.progress) + size
+                              : updater.state === "ready" ? qsTr("Version %1 is ready. Downloads continue after the restart.").arg(updater.version)
+                              : updater.state === "error" ? updater.error
+                              : qsTr("Asks GitHub for the newest version. The app never checks by itself.")
+                    onClicked: {
+                        if (updater.state === "ready") updater.restart()
+                        else if (updater.state === "available" || (updater.state === "error" && updater.version !== "")) updater.update()
+                        else updater.check()
+                    }
+                }
             }
         }
         }
@@ -744,6 +762,8 @@ Page {
         id: clearDialog
         anchors.centerIn: parent
         modal: true
+        // Material dims a dark app with a light veil.
+        Overlay.modal: Rectangle { color: "#a6000000" }
         title: qsTr("Delete downloaded files?")
         width: win.dialogWidth(480)
         height: Math.min(implicitHeight, page.height - 16)

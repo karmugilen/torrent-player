@@ -640,7 +640,7 @@ Page {
             Label { Layout.fillWidth: true; text: qsTr("The built-in player can't play this file"); color: win.textColor; font.pixelSize: 16; font.weight: Font.Medium; wrapMode: Text.Wrap }
             Label { Layout.fillWidth: true; text: player.errorString; color: win.muted; wrapMode: Text.Wrap }
             RowLayout {
-                Button { text: qsTr("Open in mpv"); highlighted: true; onClicked: library.openInMpv(page.media.url, player.position, page.pageTitle) }
+                AccentButton { text: qsTr("Open in mpv"); onClicked: library.openInMpv(page.media.url, player.position, page.pageTitle) }
                 Button { text: qsTr("Back"); flat: true; onClicked: page.StackView.view.pop() }
             }
         }
@@ -766,7 +766,7 @@ Page {
                 Layout.topMargin: 6
                 spacing: 8
                 Button { text: qsTr("Cancel"); flat: true; focusPolicy: Qt.NoFocus; onClicked: { page.upNext = -1; page.showControls() } }
-                Button { text: qsTr("⏭ Play now"); highlighted: true; focusPolicy: Qt.NoFocus; onClicked: page.switchEpisode(page.upNext) }
+                AccentButton { text: qsTr("Play now"); focusPolicy: Qt.NoFocus; onClicked: page.switchEpisode(page.upNext) }
             }
         }
     }

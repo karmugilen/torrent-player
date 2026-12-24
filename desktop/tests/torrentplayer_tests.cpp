@@ -26,6 +26,7 @@
 #include "series.h"
 #include "subtitles.h"
 #include "theme.h"
+#include "updater.h"
 #include "translator.h"
 #include "tray.h"
 #include "worldmap.h"
@@ -1953,6 +1954,46 @@ private slots:
         QCOMPARE(flick->property("boundsBehavior").toInt(), 0);
         QCOMPARE(flick->property("pixelAligned").toBool(), false);
         QCOMPARE(flick->property("flickDeceleration").toDouble(), 1500.0);
+    }
+
+    void fileListShowsVideosFirstWithoutTheSharedFolder() {
+        QVariantList files{QVariantMap{{"index", 0}, {"path", "Movie/a.srt"}, {"video", false}},
+                           QVariantMap{{"index", 1}, {"path", "Movie/Extras/b.mkv"}, {"video", true}},
+                           QVariantMap{{"index", 2}, {"path", "Movie/c.mkv"}, {"video", true}}};
+        AddSession::arrangeFiles(files);
+        QStringList paths;
+        QList<int> indexes;
+        for (const auto &f : files) {
+            paths << f.toMap().value("path").toString();
+            indexes << f.toMap().value("index").toInt();
+        }
+        QCOMPARE(paths, (QStringList{"Extras/b.mkv", "c.mkv", "a.srt"}));
+        QCOMPARE(indexes, (QList<int>{1, 2, 0}));
+
+        QVariantList mixed{QVariantMap{{"path", "A/x.mkv"}}, QVariantMap{{"path", "B/y.mkv"}}};
+        AddSession::arrangeFiles(mixed);
+        QCOMPARE(mixed.first().toMap().value("path").toString(), QString("A/x.mkv"));
+    }
+
+    void updaterReadsGitHubsAnswer() {
+        QVERIFY(Updater::isNewer("2.10.0", "2.9.4"));
+        QVERIFY(!Updater::isNewer("2.8.4", "2.8.4"));
+        QVERIFY(!Updater::isNewer("", "2.8.4"));
+        const auto asset = [](const char *name, const QJsonValue &digest, const char *url, int size) {
+            return QJsonObject{{"name", name}, {"digest", digest}, {"browser_download_url", url}, {"size", size}};
+        };
+        const QJsonObject json{{"tag_name", "v2.9.0"}, {"html_url", "https://example.org/r"}, {"assets", QJsonArray{
+            asset("TorrentPlayer-2.9.0-linux-x86_64.AppImage.zsync", "sha256:cc", "https://e.org/z", 1),
+            asset("TorrentPlayer-2.9.0-linux-x86_64.AppImage", "sha256:AB", "https://e.org/a", 60),
+            asset("TorrentPlayer-2.9.0-windows-x64-setup.exe", QJsonValue(), "https://e.org/w", 27)}}};
+        const auto image = Updater::parse(json, Updater::Kind::AppImage);
+        QCOMPARE(image.version, QString("2.9.0"));
+        QCOMPARE(image.url, QUrl("https://e.org/a"));
+        QCOMPARE(image.sha256, QString("ab"));
+        QCOMPARE(image.size, qint64(60));
+        // No checksum: nothing is offered for download.
+        QVERIFY(!Updater::parse(json, Updater::Kind::Installer).url.isValid());
+        QVERIFY(!Updater::parse(json, Updater::Kind::Page).url.isValid());
     }
 };
 
