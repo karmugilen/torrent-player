@@ -6,10 +6,19 @@ import QtQuick.Layouts
 Item {
     id: card
     property bool current: false
+    // The buttons on the picture, without the pointer being over the card.
+    property bool showActions: false
+    // One line of name and no details, for a short window.
+    property bool shortText: false
     // The 16:9 picture's height; 0 means the short-window row layout.
-    property int pictureHeight: Math.round((width - 18) * 9 / 16)
+    property int pictureHeight: Math.round((width - 16) * 9 / 16)
     readonly property bool compactRow: pictureHeight <= 0
     readonly property string cardKey: model.key
+    readonly property bool actionsShown: hover.hovered || showActions || menu.visible
+    readonly property bool done: model.state === "done"
+    readonly property bool failed: model.state === "error"
+    readonly property string pauseIcon: failed ? "retry" : (model.state === "paused" ? "download" : "pause")
+    readonly property string pauseTip: failed ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
     signal clicked()
 
     function pauseOrRetry() {
@@ -18,6 +27,38 @@ Item {
         else
             library.togglePause(model.key)
     }
+    readonly property string stateIcon: {
+        switch (model.state) {
+        case "error": return "attention"
+        case "done": return "ready"
+        case "paused": return "pause"
+        case "downloading": return "download"
+        default: return "search"
+        }
+    }
+    readonly property color stateColor: failed ? win.danger
+        : done || model.state === "downloading" ? theme.accent : win.muted
+    // "Downloading · 42%"
+    readonly property string stateText: {
+        const label = win.stateLabel(model.state)
+        return done || failed || model.state === "fetching" || (model.progress <= 0 && model.state !== "downloading") ? label
+             : label + " · " + fmt.percent(model.progress)
+    }
+    // "3.1 MB/s · 4 min · 1.2 GB"
+    readonly property string detailText: {
+        if (failed)
+            return model.error
+        const parts = []
+        if (model.state === "downloading") {
+            parts.push(fmt.speed(model.downloadSpeed))
+            if (fmt.eta(model.eta) !== "")
+                parts.push(fmt.eta(model.eta))
+        } else if (!done && model.state !== "paused") {
+            parts.push(qsTr("%n peers", "", model.peers))
+        }
+        parts.push(fmt.bytes(model.size))
+        return parts.join(" · ")
+    }
 
     Rectangle {
         id: body
@@ -25,41 +66,30 @@ Item {
         anchors.margins: card.compactRow ? 4 : 8
         radius: win.radius
         color: hover.hovered || card.current ? win.surfaceHigh : win.surface
-        border.color: card.current ? theme.accent : (hover.hovered ? Qt.lighter(win.line, 1.35) : win.line)
-        border.width: card.current ? 2 : 1
-        clip: true
-        Behavior on color { ColorAnimation { duration: 90 } }
-        Behavior on border.color { ColorAnimation { duration: 90 } }
+        Behavior on color { enabled: !settings.reducedEffects; ColorAnimation { duration: 120 } }
+        Accessible.role: Accessible.ListItem
+        Accessible.name: model.name + ", " + card.stateText
+        ToolTip.delay: 900
+        ToolTip.visible: hover.hovered && !overButton && !menu.visible && model.name !== ""
+        ToolTip.text: model.name + " — " + win.stateLabel(model.state) + (card.failed ? "\n" + model.error : "")
+        readonly property bool overButton: playButton.hovered || pauseButton.hovered || moreButton.hovered
+                                           || rowPause.hovered || rowPlay.hovered
 
         // -------- short window: one row so the name stays visible --------
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 8
-            spacing: 10
+            anchors.margins: 6
+            anchors.rightMargin: 8
+            spacing: 12
             visible: card.compactRow
 
-            Rectangle {
-                Layout.preferredWidth: 44
-                Layout.preferredHeight: 44
-                radius: win.smallRadius
-                color: "#111114"
-                clip: true
-                Image {
-                    anchors.fill: parent
-                    source: model.thumbnail
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    visible: status === Image.Ready
-                    sourceSize.width: 96
-                }
-                Label {
-                    anchors.centerIn: parent
-                    visible: model.thumbnail === ""
-                    text: (model.name || "?").charAt(0).toUpperCase()
-                    font.pixelSize: 18
-                    font.weight: Font.Bold
-                    color: "#3a3a44"
-                }
+            Poster {
+                Layout.preferredWidth: 72
+                Layout.fillHeight: true
+                source: card.compactRow ? model.thumbnail : ""
+                name: model.name
+                decodeWidth: 160
+                RoundedFrame { corner: win.smallRadius; pageColor: body.color }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -67,185 +97,176 @@ Item {
                 Label {
                     Layout.fillWidth: true
                     text: model.name
+                    horizontalAlignment: Text.AlignLeft
                     elide: Text.ElideRight
                     color: win.textColor
-                    font.pixelSize: 13
+                    font.pixelSize: 14
                     font.weight: Font.Medium
                 }
                 Label {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    color: model.state === "error" ? win.danger : win.muted
-                    font.pixelSize: 11
-                    text: {
-                        if (model.state === "error")
-                            return model.error
-                        if (model.state === "done")
-                            return win.stateLabel(model.state) + " · " + fmt.bytes(model.size)
-                        return win.stateLabel(model.state) + " · " + fmt.percent(model.progress)
-                    }
+                    color: card.failed ? win.danger : win.muted
+                    font.pixelSize: 12
+                    text: card.failed ? model.error : card.stateText + (card.done ? " · " + fmt.bytes(model.size) : "")
+                    horizontalAlignment: Text.AlignLeft
                 }
             }
             IconToolButton {
-                visible: model.state !== "done"
-                iconName: model.state === "error" ? "retry" : (model.state === "paused" ? "play" : "pause")
-                iconSize: 16
-                implicitWidth: 28
-                implicitHeight: 28
-                tip: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
+                id: rowPause
+                visible: !card.done
+                iconName: card.pauseIcon
+                iconSize: 18
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                tip: card.pauseTip
                 onClicked: card.pauseOrRetry()
             }
             IconToolButton {
+                id: rowPlay
                 visible: model.hasVideo
                 iconName: "play"
-                iconSize: 18
-                implicitWidth: 28
-                implicitHeight: 28
+                iconSize: 22
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
                 tip: qsTr("Play")
                 onClicked: win.play(model.key)
             }
         }
 
-        // -------- normal card: poster on top --------
-        Rectangle {
+        // -------- normal card: picture on top --------
+        Poster {
             id: picture
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 1 }
+            anchors { left: parent.left; right: parent.right; top: parent.top }
             height: card.pictureHeight
             visible: !card.compactRow
-            color: "#111114"
-            radius: Math.max(0, win.radius - 1)
-            clip: true
+            source: card.compactRow ? "" : model.thumbnail
+            name: model.name
 
-            Image {
+            // Dims the picture under the buttons.
+            Rectangle {
                 anchors.fill: parent
-                source: model.thumbnail
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                visible: status === Image.Ready
-                sourceSize.width: 640
-            }
-            Label {
-                anchors.centerIn: parent
-                visible: model.thumbnail === ""
-                text: (model.name || "?").charAt(0).toUpperCase()
-                font.pixelSize: Math.max(12, picture.height * 0.36)
-                font.weight: Font.Bold
-                color: "#3a3a44"
-            }
-            RoundButton {
-                anchors.centerIn: parent
-                visible: model.hasVideo && (hover.hovered || card.current)
-                width: Math.min(64, picture.height - 8)
-                height: width
-                contentItem: Item { AppIcon { anchors.centerIn: parent; name: "play"; size: 32; color: theme.accentForeground } }
-                Material.background: theme.accent
-                Material.foreground: theme.accentForeground
-                Accessible.name: qsTr("Play")
-                ToolTip.text: qsTr("Play")
-                ToolTip.visible: hovered
-                ToolTip.delay: 600
-                onClicked: win.play(model.key)
+                color: "black"
+                opacity: card.actionsShown ? 0.3 : 0
+                Behavior on opacity { enabled: !settings.reducedEffects; NumberAnimation { duration: 140 } }
             }
             Rectangle {
-                anchors { left: parent.left; top: parent.top; margins: 8 }
+                anchors { left: parent.left; top: parent.top; margins: 12 }
                 visible: model.directPlay
-                width: directPlayText.implicitWidth + 14
-                height: directPlayText.implicitHeight + 6
+                width: directPlayText.implicitWidth + 16
+                height: directPlayText.implicitHeight + 8
                 radius: win.smallRadius
                 color: Qt.rgba(0, 0, 0, 0.7)
-                border.color: theme.accent
                 Label {
                     id: directPlayText
                     anchors.centerIn: parent
                     text: qsTr("Direct Play")
-                    font.pixelSize: 11
-                    color: theme.accent
+                    font.pixelSize: 12
+                    color: "white"
                 }
             }
-            Rectangle {
-                anchors { right: parent.right; top: parent.top; margins: 8 }
-                visible: model.state !== "downloading"
-                width: stateText.implicitWidth + 14
-                height: stateText.implicitHeight + 6
-                radius: win.smallRadius
-                color: model.state === "error" ? win.danger : model.state === "done" ? theme.accent : Qt.rgba(0, 0, 0, 0.7)
-                Label {
-                    id: stateText
+            Item {
+                anchors.fill: parent
+                opacity: card.actionsShown ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { enabled: !settings.reducedEffects; NumberAnimation { duration: 140 } }
+                PictureButton {
+                    id: playButton
                     anchors.centerIn: parent
-                    text: win.stateLabel(model.state)
-                    font.pixelSize: 11
-                    color: model.state === "done" ? theme.accentForeground : (model.state === "error" ? "white" : win.textColor)
+                    visible: model.hasVideo
+                    main: true
+                    size: Math.max(32, Math.min(56, picture.height - 16))
+                    iconName: "play"
+                    tip: qsTr("Play")
+                    onClicked: win.play(model.key)
+                }
+                Row {
+                    anchors { right: parent.right; top: parent.top; margins: 8 }
+                    spacing: 8
+                    PictureButton {
+                        id: pauseButton
+                        visible: !card.done
+                        iconName: card.pauseIcon
+                        tip: card.pauseTip
+                        onClicked: card.pauseOrRetry()
+                    }
+                    PictureButton {
+                        id: moreButton
+                        iconName: "more"
+                        tip: qsTr("More")
+                        onClicked: menu.popup()
+                    }
+                }
+            }
+            // The download, along the picture's lower edge.
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: 4
+                visible: !card.done
+                color: Qt.rgba(0, 0, 0, 0.6)
+                Rectangle {
+                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                    width: parent.width * Math.max(0, Math.min(1, model.progress))
+                    color: card.failed ? win.danger : model.state === "paused" ? win.muted : theme.accent
+                    Behavior on width { enabled: !settings.reducedEffects; NumberAnimation { duration: 180 } }
                 }
             }
         }
 
-        ColumnLayout {
+        Label {
+            id: nameLabel
             anchors { left: parent.left; right: parent.right; top: picture.bottom; margins: 12 }
-            spacing: 6
             visible: !card.compactRow
-
-            Label {
-                id: nameLabel
-                Layout.fillWidth: true
-                text: model.name
-                elide: Text.ElideRight
-                color: win.textColor
-                font.pixelSize: 14
-                font.weight: Font.Medium
-                ToolTip.text: model.name
-                ToolTip.visible: hover.hovered && truncated
-                ToolTip.delay: 600
-            }
-            ProgressBar {
-                Layout.fillWidth: true
-                from: 0
-                to: 1
-                value: model.progress
-                visible: model.state !== "done"
-                indeterminate: model.state === "fetching" || model.state === "starting"
-            }
+            text: model.name
+            horizontalAlignment: Text.AlignLeft
+            wrapMode: Text.Wrap
+            maximumLineCount: card.shortText ? 1 : 2
+            elide: Text.ElideRight
+            color: win.textColor
+            font.pixelSize: 14
+            font.weight: Font.Medium
+        }
+        ColumnLayout {
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 }
+            spacing: 4
+            visible: !card.compactRow
             RowLayout {
                 Layout.fillWidth: true
+                Layout.preferredHeight: 18
                 spacing: 8
+                AppIcon { name: card.stateIcon; size: 16; color: card.stateColor; Layout.preferredWidth: size; Layout.preferredHeight: size }
                 Label {
-                    id: statusLabel
                     Layout.fillWidth: true
+                    text: card.stateText
+                    horizontalAlignment: Text.AlignLeft
                     elide: Text.ElideRight
-                    color: model.state === "error" ? win.danger : win.muted
                     font.pixelSize: 12
-                    text: {
-                        if (model.state === "error")
-                            return model.error
-                        if (model.state === "done")
-                            return fmt.bytes(model.size)
-                        const parts = [fmt.percent(model.progress)]
-                        if (model.state === "downloading") {
-                            parts.push(fmt.speed(model.downloadSpeed))
-                            if (fmt.eta(model.eta) !== "")
-                                parts.push(fmt.eta(model.eta))
-                        } else if (model.state !== "paused") {
-                            parts.push(qsTr("%n peers", "", model.peers))
-                        }
-                        parts.push(fmt.bytes(model.size))
-                        return parts.join(" · ")
-                    }
-                    ToolTip.text: text
-                    ToolTip.visible: hover.hovered && truncated && text !== ""
-                    ToolTip.delay: 700
+                    font.weight: Font.Medium
+                    color: card.failed ? win.danger : win.textColor
                 }
-                IconToolButton {
-                    visible: model.state !== "done" && (hover.hovered || card.current)
-                    iconName: model.state === "error" ? "retry" : (model.state === "paused" ? "play" : "pause")
-                    iconSize: 16
-                    implicitWidth: 32
-                    implicitHeight: 28
-                    tip: model.state === "error" ? qsTr("Retry") : (model.state === "paused" ? qsTr("Resume") : qsTr("Pause"))
-                    onClicked: card.pauseOrRetry()
-                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: !card.shortText
+                text: card.detailText
+                horizontalAlignment: Text.AlignLeft
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: win.muted
             }
         }
 
-        HoverHandler { id: hover }
+        RoundedFrame { visible: !card.compactRow && corner > 0 }
+        Rectangle {
+            anchors.fill: parent
+            visible: card.current
+            color: "transparent"
+            radius: win.radius
+            border.width: 2
+            border.color: theme.accent
+        }
+
+        HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
         TapHandler {
             onTapped: { card.clicked(); win.openTorrent(model.key) }
         }
@@ -259,9 +280,8 @@ Item {
             MenuItem { text: qsTr("Play"); enabled: model.hasVideo; onTriggered: win.play(model.key) }
             MenuItem { text: qsTr("Details"); onTriggered: win.openTorrent(model.key) }
             MenuItem {
-                text: model.state === "error" ? qsTr("Retry")
-                      : model.state === "paused" ? qsTr("Resume") : qsTr("Pause")
-                enabled: model.state !== "done"
+                text: card.pauseTip
+                enabled: !card.done
                 onTriggered: card.pauseOrRetry()
             }
             MenuItem { text: qsTr("Peers"); onTriggered: win.openPeers(model.key) }
@@ -270,15 +290,5 @@ Item {
             MenuSeparator {}
             MenuItem { text: qsTr("Remove…"); onTriggered: win.confirmRemove(model.key) }
         }
-    }
-
-    MouseArea {
-        anchors.fill: body
-        acceptedButtons: Qt.NoButton
-        cursorShape: Qt.PointingHandCursor
-        hoverEnabled: true
-        ToolTip.delay: 900
-        ToolTip.visible: containsMouse && !menu.visible && model.name !== ""
-        ToolTip.text: model.name + " — " + win.stateLabel(model.state)
     }
 }

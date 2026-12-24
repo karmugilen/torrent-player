@@ -345,9 +345,12 @@ void Library::load() {
             e.paused = true;
         m_entries.append(e);
     }
+    refreshContinueWatching();
 }
 
 void Library::save() {
+    // Every change to places, lengths, pictures and entries is saved, so this keeps the row right.
+    refreshContinueWatching();
     QJsonArray items;
     for (const Entry &e : m_entries)
         items.append(toJson(e));
@@ -412,6 +415,7 @@ void Library::attach(Entry &entry) {
             return;
         }
         e->id = reply.value("id").toString();
+        self->touch(key); // now "Finding files", which can last until peers answer
         self->configure(key);
     });
 }
@@ -1133,6 +1137,73 @@ QList<Series::File> Library::seriesFiles(const Entry &e) {
         list.append(f);
     }
     return list;
+}
+
+QVariantList Library::continueWatchingItems(const QList<Entry> &entries, int limit) {
+    struct Item {
+        qint64 watchedAt;
+        qint64 addedAt;
+        QVariantMap map;
+    };
+    QList<Item> items;
+    for (const Entry &e : entries) {
+        int best = -1;
+        qint64 bestAt = -1;
+        QJsonObject bestFile;
+        // Only files with a saved place matter, so big torrents stay cheap.
+        for (auto it = e.positions.begin(); it != e.positions.end(); ++it) {
+            const int index = it.key().toInt();
+            const qint64 position = qint64(it.value().toDouble());
+            const qint64 duration = qint64(e.durations.value(it.key()).toDouble());
+            if (savedPosition(position, duration) <= 0)
+                continue;
+            const QJsonObject file = fileByIndex(e.files, index);
+            if (!isVideoFile(file) || (!e.selected.contains(index) && !verifiedComplete(e, index)))
+                continue;
+            // Saved before watch times were kept: the last played file counts as watched, long ago.
+            const qint64 at = qMax<qint64>(qint64(e.watchedAt.value(it.key()).toDouble()), index == e.lastFile ? 1 : 0);
+            if (at > bestAt || (at == bestAt && index < best)) {
+                best = index;
+                bestAt = at;
+                bestFile = file;
+            }
+        }
+        if (best < 0)
+            continue;
+        const QString index = QString::number(best);
+        const qint64 position = qint64(e.positions.value(index).toDouble());
+        const qint64 duration = qint64(e.durations.value(index).toDouble());
+        const QString name = Series::episodeTitle(bestFile.value("name").toString());
+        items.append({bestAt, e.addedAt,
+                      {{"key", e.key},
+                       {"fileIndex", best},
+                       {"name", name.isEmpty() ? e.name : name},
+                       {"torrentName", e.name},
+                       {"thumbnail", e.thumbnail.isEmpty() ? QString() : QUrl::fromLocalFile(e.thumbnail).toString()},
+                       {"positionMs", double(position)},
+                       {"durationMs", double(duration)},
+                       {"leftMs", duration > 0 ? double(duration - position) : -1.0},
+                       {"progress", duration > 0 ? double(position) / double(duration) : 0.0},
+                       {"watchedAt", double(bestAt)}}});
+    }
+    std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+        return a.watchedAt != b.watchedAt ? a.watchedAt > b.watchedAt : a.addedAt > b.addedAt;
+    });
+    QVariantList list;
+    for (const Item &item : std::as_const(items)) {
+        if (list.size() >= limit)
+            break;
+        list.append(item.map);
+    }
+    return list;
+}
+
+void Library::refreshContinueWatching() {
+    const QVariantList items = continueWatchingItems(m_entries);
+    if (items == m_continueWatching)
+        return;
+    m_continueWatching = items;
+    emit continueWatchingChanged();
 }
 
 bool Library::shouldDropIdle(const Entry &e, int idleMinutes, bool playing) {

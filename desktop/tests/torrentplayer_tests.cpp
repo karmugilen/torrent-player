@@ -202,6 +202,15 @@ private slots:
         QCOMPARE(theme.accentForeground(), QString("black"));
     }
 
+    void themeCornersWithoutHyprland() {
+        const QByteArray signature = qgetenv("HYPRLAND_INSTANCE_SIGNATURE");
+        qunsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+        Theme theme;
+        QCOMPARE(theme.radius(), 12);
+        if (!signature.isEmpty())
+            qputenv("HYPRLAND_INSTANCE_SIGNATURE", signature);
+    }
+
     void themeReadsAccent() {
         QTemporaryDir dir;
         QDir(dir.path()).mkpath("theme");
@@ -1424,6 +1433,98 @@ private slots:
         QVERIFY(LibraryProxyModel::nameMatches("Sintel", "sin"));
         QVERIFY(LibraryProxyModel::nameMatches("Sintel", ""));
         QVERIFY(!LibraryProxyModel::nameMatches("Sintel", "tears"));
+    }
+
+    void libraryProxyCountsFollowTheLibrary() {
+        QTemporaryDir dir;
+        Engine engine(dir.filePath("engine"));
+        Library library(&engine, dir.filePath("data"), dir.filePath("save"));
+        LibraryProxyModel proxy;
+        proxy.setSourceModel(&library);
+        QCOMPARE(proxy.counts().value("all").toInt(), 0);
+        QSignalSpy changed(&proxy, &LibraryProxyModel::countsChanged);
+        library.adopt("id1", "hash1", "m1", "Sintel", {file(0, "Sintel.mkv", 10)}, {0}, {});
+        library.adopt("id2", "hash2", "m2", "Tears of Steel", {file(0, "Tears.mkv", 10)}, {0}, {});
+        QTRY_COMPARE(proxy.counts().value("all").toInt(), 2);
+        // No engine here, so both end up needing attention, without being asked again.
+        QTRY_COMPARE(proxy.counts().value("attention").toInt(), 2);
+        QCOMPARE(proxy.counts().value("active").toInt(), 0);
+        QVERIFY(changed.count() >= 1);
+        proxy.setNameFilter("sintel");
+        QCOMPARE(proxy.counts().value("all").toInt(), 1);
+        QCOMPARE(proxy.counts().value("attention").toInt(), 1);
+        proxy.setNameFilter({});
+        library.remove("hash1", false);
+        QTRY_COMPARE(proxy.counts().value("all").toInt(), 1);
+    }
+
+    void continueWatchingListsUnfinishedVideosNewestFirst() {
+        auto entry = [](const QString &key, const QJsonArray &files, const QList<int> &selected) {
+            Library::Entry e;
+            e.key = key;
+            e.name = key;
+            e.files = files;
+            e.selected = selected;
+            return e;
+        };
+        // A film part way through.
+        Library::Entry film = entry("film", {file(0, "Film/Film.2010.1080p.mkv", 100)}, {0});
+        film.positions = {{"0", 600000.0}};
+        film.durations = {{"0", 2400000.0}};
+        film.watchedAt = {{"0", 100.0}};
+        film.thumbnail = "/tmp/film.jpg";
+        // A series: only the episode watched last, not the finished one or the older one.
+        Library::Entry show = entry("show", {file(0, "Show/Show.S01E01.mkv", 100), file(1, "Show/Show.S01E02.mkv", 100),
+                                             file(2, "Show/Show.S01E03.mkv", 100)}, {0, 1, 2});
+        show.positions = {{"0", 5000.0}, {"1", 7000.0}, {"2", 0.0}};
+        show.durations = {{"0", 60000.0}, {"2", 60000.0}};
+        show.watchedAt = {{"0", 150.0}, {"1", 200.0}, {"2", 300.0}};
+        // Left out: never played, at its end, not a video, a file no longer selected.
+        const Library::Entry fresh = entry("fresh", {file(0, "New.mkv", 100)}, {0});
+        Library::Entry ended = entry("ended", {file(0, "Ended.mkv", 100)}, {0});
+        ended.positions = {{"0", 59000.0}};
+        ended.durations = {{"0", 60000.0}};
+        ended.watchedAt = {{"0", 900.0}};
+        Library::Entry text = entry("text", {file(0, "Notes.txt", 100)}, {0});
+        text.positions = {{"0", 5000.0}};
+        Library::Entry gone = entry("gone", {file(0, "Gone.mkv", 100)}, {});
+        gone.positions = {{"0", 5000.0}};
+        // Saved before watch times were kept: last in the row.
+        Library::Entry old = entry("old", {file(0, "Old.mkv", 100)}, {0});
+        old.positions = {{"0", 5000.0}};
+        old.lastFile = 0;
+
+        const QList<Library::Entry> all{old, film, fresh, ended, text, gone, show};
+        const QVariantList items = Library::continueWatchingItems(all);
+        QCOMPARE(items.size(), 3);
+        const QVariantMap first = items.at(0).toMap(), second = items.at(1).toMap();
+        QCOMPARE(first.value("key").toString(), QString("show"));
+        QCOMPARE(first.value("fileIndex").toInt(), 1);
+        QCOMPARE(first.value("name").toString(), QString("S01E02 · Show"));
+        QCOMPARE(first.value("leftMs").toDouble(), -1.0); // length unknown
+        QCOMPARE(second.value("key").toString(), QString("film"));
+        QCOMPARE(second.value("progress").toDouble(), 0.25);
+        QCOMPARE(second.value("leftMs").toDouble(), 1800000.0);
+        QCOMPARE(second.value("thumbnail").toString(), QUrl::fromLocalFile("/tmp/film.jpg").toString());
+        QCOMPARE(items.at(2).toMap().value("key").toString(), QString("old"));
+        QCOMPARE(Library::continueWatchingItems(all, 1).size(), 1);
+    }
+
+    void continueWatchingFollowsThePlayer() {
+        QTemporaryDir dir;
+        Engine engine(dir.filePath("engine"));
+        Library library(&engine, dir.filePath("data"), dir.filePath("save"));
+        library.adopt("id1", "hash1", "m1", "Sintel", {file(0, "Sintel.mkv", 10)}, {0}, {});
+        QVERIFY(library.continueWatching().isEmpty());
+        QSignalSpy changed(&library, &Library::continueWatchingChanged);
+        library.savePosition("hash1", 0, 30000, 60000);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(library.continueWatching().size(), 1);
+        // Kept across a restart, and gone once watched to the end.
+        Library reloaded(&engine, dir.filePath("data"), dir.filePath("save"));
+        QCOMPARE(reloaded.continueWatching().size(), 1);
+        library.savePosition("hash1", 0, 60000, 60000);
+        QVERIFY(library.continueWatching().isEmpty());
     }
 
     void libraryProxySortOrders() {

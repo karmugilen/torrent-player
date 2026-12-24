@@ -3,7 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 Rectangle {
-    color: Qt.rgba(0, 0, 0, 0.82)
+    id: overlay
+    color: "#a6000000"
 
     readonly property var sections: [
         [qsTr("Everywhere"), [
@@ -47,49 +48,104 @@ Rectangle {
             ["Esc", qsTr("Back")]]]
     ]
 
-    Flickable {
-        id: flick
-        anchors.fill: parent
-        contentWidth: Math.max(width, helpBody.implicitWidth + 48)
-        contentHeight: Math.max(height, helpBody.implicitHeight + 48)
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
-        ScrollBar.horizontal: ScrollBar { policy: flick.contentWidth > flick.width ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
-        WheelScroll {
-            flickable: flick
-            lineHeight: 48
-        }
+    MouseArea { anchors.fill: parent; onClicked: win.helpVisible = false }
 
-        MouseArea {
-            width: Math.max(flick.width, helpBody.implicitWidth + 48)
-            height: Math.max(flick.height, helpBody.implicitHeight + 48)
-            onClicked: win.helpVisible = false
-        }
+    Rectangle {
+        id: panel
+        anchors.centerIn: parent
+        // Three columns side by side, or one under the other when they do not fit.
+        readonly property bool stacked: parent.width < 960
+        width: Math.min(parent.width - 32, stacked ? 480 : 1120)
+        height: Math.min(parent.height - 32, helpHeader.height + sections.implicitHeight + 40)
+        radius: win.radius
+        color: win.surface
+        MouseArea { anchors.fill: parent }
 
         RowLayout {
-            id: helpBody
-            x: Math.max(24, (flick.width - implicitWidth) / 2)
-            y: Math.max(24, (flick.height - implicitHeight) / 2)
-            spacing: win.compact ? 28 : 56
-            Repeater {
-                model: sections
-                delegate: ColumnLayout {
-                    Layout.alignment: Qt.AlignTop
-                    spacing: 10
-                    Label { text: modelData[0]; color: theme.accent; font.pixelSize: 16; font.weight: Font.DemiBold }
-                    Repeater {
-                        model: modelData[1]
-                        delegate: RowLayout {
-                            spacing: 16
-                            Rectangle {
-                                Layout.preferredWidth: 96
-                                Layout.preferredHeight: 26
-                                radius: win.smallRadius
-                                color: "#26262b"
-                                Label { anchors.centerIn: parent; text: modelData[0]; color: win.textColor; font.pixelSize: 12; font.family: "monospace" }
+            id: helpHeader
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 24; rightMargin: 12 }
+            height: 64
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Keyboard shortcuts")
+                horizontalAlignment: Text.AlignLeft
+                elide: Text.ElideRight
+                font.pixelSize: win.compact ? 20 : 22
+                font.weight: Font.DemiBold
+                color: win.textColor
+            }
+            IconToolButton {
+                iconName: "close"
+                tip: qsTr("Close")
+                onClicked: win.helpVisible = false
+            }
+        }
+
+        Flickable {
+            id: flick
+            anchors { left: parent.left; right: parent.right; top: helpHeader.bottom; bottom: parent.bottom; bottomMargin: 16 }
+            contentWidth: width
+            contentHeight: sections.implicitHeight + 8
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            WheelScroll {
+                flickable: flick
+                lineHeight: 48
+            }
+
+            GridLayout {
+                id: sections
+                x: 24
+                width: flick.width - 48
+                columns: panel.stacked ? 1 : 3
+                columnSpacing: 32
+                rowSpacing: 24
+                Repeater {
+                    model: overlay.sections
+                    delegate: ColumnLayout {
+                        id: group
+                        required property var modelData
+                        Layout.alignment: Qt.AlignTop
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        spacing: 8
+                        Label {
+                            text: group.modelData[0]
+                            color: win.textColor
+                            font.pixelSize: 15
+                            font.weight: Font.DemiBold
+                            Layout.bottomMargin: 4
+                        }
+                        Repeater {
+                            model: group.modelData[1]
+                            delegate: RowLayout {
+                                id: shortcutRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Rectangle {
+                                    Layout.preferredWidth: 96
+                                    Layout.preferredHeight: 24
+                                    radius: win.smallRadius
+                                    color: win.surfaceHigh
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: shortcutRow.modelData[0]
+                                        color: win.textColor
+                                        font.pixelSize: 12
+                                        font.family: "monospace"
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: shortcutRow.modelData[1]
+                                    horizontalAlignment: Text.AlignLeft
+                                    wrapMode: Text.Wrap
+                                    color: win.muted
+                                    font.pixelSize: 14
+                                }
                             }
-                            Label { text: modelData[1]; color: win.textColor; font.pixelSize: 14 }
                         }
                     }
                 }

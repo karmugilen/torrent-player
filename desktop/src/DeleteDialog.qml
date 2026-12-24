@@ -3,26 +3,11 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-Dialog {
+AppDialog {
     id: dialog
     property string key
     property string name
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: win.dialogWidth(480)
-    height: Math.min(implicitHeight, win.height - 32)
-    modal: true
-    // Material dims a dark app with a light veil.
-    Overlay.modal: Rectangle { color: "#a6000000" }
     title: qsTr("Remove this download?")
-    padding: win.compact ? 16 : 24
-    Material.roundedScale: theme.radius
-    closePolicy: Popup.CloseOnEscape
-    background: Rectangle {
-        color: win.surface
-        radius: win.radius
-        border.color: win.line
-    }
 
     function ask(torrentKey) {
         key = torrentKey
@@ -66,39 +51,33 @@ Dialog {
     }
 
     footer: Item {
-        implicitHeight: buttonCol.implicitHeight + 16
-        width: parent.width
-        ColumnLayout {
-            id: buttonCol
-            anchors { fill: parent; margins: 8 }
+        implicitHeight: buttons.implicitHeight + 16
+        // Right-aligned, wrapping from the right on a narrow window.
+        Flow {
+            id: buttons
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 16; rightMargin: 16 }
+            layoutDirection: Qt.RightToLeft
             spacing: 4
-            // Narrow window: stack the actions; wide: one row, Cancel first.
-            Flow {
-                Layout.fillWidth: true
-                layoutDirection: Qt.LeftToRight
-                spacing: 4
-                Button {
-                    id: cancelBtn
-                    text: qsTr("Cancel")
-                    flat: true
-                    focus: true
-                    onClicked: dialog.reject()
-                    Keys.onReturnPressed: dialog.reject()
-                    Keys.onEnterPressed: dialog.reject()
-                    Keys.onEscapePressed: dialog.reject()
-                }
-                Item { width: win.width < 420 ? 0 : 12; height: 1 }
-                Button {
-                    text: qsTr("Keep files")
-                    flat: true
-                    onClicked: { library.remove(dialog.key, false); dialog.close(); dialog.done() }
-                }
-                Button {
-                    text: qsTr("Delete files")
-                    flat: true
-                    Material.foreground: win.danger
-                    onClicked: { library.remove(dialog.key, true); dialog.close(); dialog.done() }
-                }
+            Button {
+                text: qsTr("Delete files")
+                flat: true
+                Material.foreground: win.danger
+                onClicked: { library.remove(dialog.key, true); dialog.close(); dialog.done() }
+            }
+            Button {
+                text: qsTr("Keep files")
+                flat: true
+                onClicked: { library.remove(dialog.key, false); dialog.close(); dialog.done() }
+            }
+            Button {
+                id: cancelBtn
+                text: qsTr("Cancel")
+                flat: true
+                focus: true
+                onClicked: dialog.reject()
+                Keys.onReturnPressed: dialog.reject()
+                Keys.onEnterPressed: dialog.reject()
+                Keys.onEscapePressed: dialog.reject()
             }
         }
     }

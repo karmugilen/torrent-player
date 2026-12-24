@@ -24,7 +24,7 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
 #if !TORRENTPLAYER_FREEDESKTOP
     // No Omarchy or Hyprland on Windows and macOS: the default accent and soft corners.
     if (directory.isEmpty() && hyprctl.isEmpty()) {
-        m_radius = 8;
+        m_radius = 12;
         return;
     }
 #endif
@@ -33,7 +33,7 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     // overrides can both set, so ask hyprctl rather than reading its config.
     // Without Hyprland (GNOME, KDE and others) they are soft, as on Windows and macOS.
     if (directory.isEmpty() && hyprctl.isEmpty() && qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE"))
-        m_radius = 8;
+        m_radius = 12;
     m_hyprctl = !hyprctl.isEmpty() ? hyprctl
               : directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")
                   ? QStandardPaths::findExecutable("hyprctl") : QString();
