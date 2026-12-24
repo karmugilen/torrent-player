@@ -32,17 +32,21 @@ class EngineHost(private val context: Context) : EngineTransport {
         Thread({
             try {
                 check(downloadDir().mkdirs() || downloadDir().isDirectory) { "Could not create engine storage" }
-                // Start the engine before the optional ~8MB GeoIP copy so a
+                // Start the engine before the optional GeoIP copy so a
                 // cold start is not blocked on asset I/O.
                 check(startEngine(downloadDir().absolutePath.toByteArray(StandardCharsets.UTF_8), maxPeers) == 0) { "Native engine initialization failed" }
                 Log.i(TAG, "native engine ready")
                 ready.complete(true)
                 // The Go engine before 2.4.0 kept its state here. Nothing reads it now.
                 runCatching { File(context.filesDir, "webtorrent").takeIf { it.exists() }?.deleteRecursively() }
-                // A memory-mapped country database keeps peer lookup offline.
+                // A bundled country table keeps peer lookup offline.
                 // Geo data is optional; a damaged asset must not stop downloads.
                 runCatching {
                     installAsset(File(downloadDir(), GEOIP_ASSET)) { context.assets.open(GEOIP_ASSET) }
+                    // Older versions copied an 8 MB database here, or a table of another month.
+                    downloadDir().listFiles()
+                        ?.filter { it.name.startsWith("geoip-country") && it.name != GEOIP_ASSET }
+                        ?.forEach { it.delete() }
                 }.onFailure { Log.w(TAG, "Offline peer countries unavailable", it) }
                 // One process-owned observer waits in native code. Its StateFlow
                 // callbacks are cancellable and never hold a coroutine IO worker.
@@ -102,7 +106,7 @@ class EngineHost(private val context: Context) : EngineTransport {
 
 // The asset is zip-compressed in the APK, so openFd cannot size it.
 // The filename carries the database version; a new release ships a new name.
-internal const val GEOIP_ASSET = "geoip-country-2026-10.mmdb"
+internal const val GEOIP_ASSET = "geoip-country-2026-10.bin"
 
 /** Copies an asset once, via a temporary file and an atomic rename. */
 internal fun installAsset(destination: File, open: () -> InputStream): Boolean {

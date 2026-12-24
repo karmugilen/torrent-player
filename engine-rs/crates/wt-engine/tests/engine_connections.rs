@@ -10,16 +10,17 @@ fn test_offline_peer_countries() {
     // Port of Go `TestOfflinePeerCountries`.
     let tmp = crate::support::engine::temp_dir();
     let download_dir = tmp.path().to_path_buf();
-    let mmdb_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../android/app/src/main/assets/geoip-country-2026-10.mmdb");
+    let geoip_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../android/app/src/main/assets/geoip-country-2026-10.bin");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&mmdb_src, download_dir.join("geoip-country-2026-10.mmdb"))
+    std::os::unix::fs::symlink(&geoip_src, download_dir.join("geoip-country-2026-10.bin"))
         .expect("symlink geoip");
 
     let server = engine::EngineServer::new(0, &download_dir, 55).expect("EngineServer::new");
     for (address, expected) in [
         ("8.8.8.8:6881", "US"),
         ("[2001:4860:4860::8888]:6881", "CA"),
+        ("[::ffff:8.8.8.8]:6881", "US"),
     ] {
         let country = server.geoip.lookup_country(address).unwrap_or_default();
         assert_eq!(country, expected, "country for {address}");
