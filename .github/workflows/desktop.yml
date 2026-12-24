@@ -276,6 +276,8 @@ jobs:
             arch: arm64
             qt_host: windows_arm64
             qt_arch: win64_msvc2022_arm64
+            # Qt's 6.8 package for Windows on ARM has no OpenGL, which the player draws through.
+            qt: "6.10.3"
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -294,7 +296,7 @@ jobs:
           arch: ${{ matrix.arch }}
       - uses: jurplel/install-qt-action@v4
         with:
-          version: ${{ env.QT_VERSION }}
+          version: ${{ matrix.qt || env.QT_VERSION }}
           host: ${{ matrix.qt_host }}
           target: desktop
           arch: ${{ matrix.qt_arch }}
