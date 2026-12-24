@@ -365,4 +365,14 @@
     <string name="settings_import_sub">Carregue configurações e links magnet de um arquivo de backup JSON.</string>
     <string name="settings_no_library">Sem biblioteca</string>
     <string name="settings_no_library_sub">Não manter transmissões ou downloads anteriores. Transferências ativas continuam visíveis até parar ou fechar.</string>
+    <string name="cast_title">Reproduzir na TV</string>
+    <string name="cast_search_again">Buscar de novo</string>
+    <string name="cast_searching">Procurando TVs nesta rede Wi-Fi…</string>
+    <string name="cast_none_found">Nenhuma TV encontrada. Ela precisa estar ligada, na mesma rede Wi-Fi, e ser compatível com DLNA.</string>
+    <string name="cast_playing_on">Reproduzindo em %1$s</string>
+    <string name="cast_stop">Parar em %1$s</string>
+    <string name="cast_no_wifi">Conecte-se primeiro à mesma rede Wi-Fi da TV.</string>
+    <string name="cast_lost">A conexão com %1$s foi perdida.</string>
+    <string name="cast_cannot_play">%1$s não conseguiu reproduzir este vídeo. O formato pode não ser compatível.</string>
+    <string name="cast_not_this_video">Este vídeo não pode ser reproduzido em uma TV.</string>
 </resources>

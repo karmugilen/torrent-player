@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,6 +86,8 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ScreenLockRotation
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Lock
@@ -371,6 +374,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     private val waits = mutableStateOf(PlaybackGate.View())
     private val gate = PlaybackGate { waits.value = it }
     private fun obey(commands: List<PlaybackGate.Command>?) = commands?.forEach { c ->
+        if (casting && c == PlaybackGate.Command.PLAY) return@forEach
         mpvSend { MPVLib.setPropertyBoolean("pause", c == PlaybackGate.Command.PAUSE) }
     }
     private var lengthReported: Uri? = null
@@ -383,6 +387,50 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         lifecycleScope.launch(Dispatchers.IO) { runCatching { (application as WebtorApp).engineClient.lengthKnown(id, index) } }
     }
     private val playlistPos = mutableIntStateOf(0)
+
+    // ---- Casting: this screen becomes the TV's remote, mpv waits paused ----
+
+    private val cast by lazy {
+        TvCast(applicationContext, lifecycleScope, onStatus = { status ->
+            status.position?.let { position.doubleValue = it }
+            status.duration?.let { duration.doubleValue = it }
+            val stopped = status.state != "PLAYING"
+            if (paused.value != stopped) { paused.value = stopped; updateMediaSessionState() }
+        }, onEnded = ::onEpisodeEnd, onLost = { why ->
+            leaveCast()
+            why?.let { android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_LONG).show() }
+        })
+    }
+    /** Also read from mpv's own thread. */
+    @Volatile private var casting = false
+
+    private fun startCast(tv: DlnaTv, from: Double = position.doubleValue) {
+        val item = items.getOrNull(playlistPos.intValue) ?: return
+        val file = fileOf(item)?.second
+        if (file == null || file.length <= 0) {
+            android.widget.Toast.makeText(this, getString(R.string.cast_not_this_video), android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        casting = true
+        mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+        abandonAudioFocus()
+        paused.value = false
+        cast.play(tv, TvCast.Video(item.uri, item.name, file.length, mimeFor(file.name)), from)
+        updatePip()
+    }
+
+    /** Back to the phone: paused, at the place the TV had reached. */
+    private fun leaveCast() {
+        if (!casting) return
+        casting = false
+        savePosition()
+        paused.value = true
+        val at = position.doubleValue
+        mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+        if (at > 0) seekTo(at)
+        updateMediaSessionState()
+        updatePip()
+    }
 
     /** True when the latest touch began on a system gesture edge (home pill, status bar). */
     private var edgeTouch = false
@@ -824,7 +872,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             }
             // mpv reports this every frame; redrawing the controls that often costs CPU,
             // most of all in picture in picture or when controls are hidden. Small steps are enough.
-            "time-pos" -> {
+            "time-pos" -> if (!casting) {
                 val step = if (inPip.value || !controlsVisible) 1.0 else 0.25
                 if (kotlin.math.abs(value - position.doubleValue) >= step) position.doubleValue = value
             }
@@ -834,13 +882,13 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 if (value > 0) android.util.Log.i("webtor-player", "length on screen: $value s")
                 if (value > 0) { reportLength(); obey(gate.lengthKnown(value)); updateMediaSessionMetadata() }
             }
-            "demuxer-cache-time" -> cached.doubleValue = value
+            "demuxer-cache-time" -> if (!casting) cached.doubleValue = value
         }
     }
     override fun eventProperty(property: String, value: Boolean) {
         if (!alive) return
         when (property) {
-            "pause" -> {
+            "pause" -> if (!casting) {
                 paused.value = value
                 runOnUiThread {
                     if (!value) requestAudioFocus() else abandonAudioFocus()
@@ -852,7 +900,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             "seeking" -> gate.mpvSeeking(value)
             "idle-active" -> if (value && firstFileLoaded) runOnUiThread { if (alive) close() }
             "eof-reached" -> runOnUiThread {
-                if (!alive) return@runOnUiThread
+                if (!alive || casting) return@runOnUiThread
                 if (value) onEpisodeEnd() else { endHandled = false; nextCard.value = null }
             }
         }
@@ -987,16 +1035,24 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
 
     fun togglePause() {
+        if (casting) {
+            if (paused.value) cast.resume() else cast.pause()
+            paused.value = !paused.value
+            updateMediaSessionState()
+            return
+        }
         // No playing before the end time is known.
         gate.playPressed()?.let { obey(it); return }
         mpvSend { MPVLib.command(arrayOf("cycle", "pause")) }
     }
     fun seekBy(seconds: Int) {
+        if (casting) { seekTo((position.doubleValue + seconds).coerceIn(0.0, maxOf(0.0, duration.doubleValue - 1))); return }
         gate.seekRequested()
         mpvSend { MPVLib.command(arrayOf("seek", seconds.toString(), "relative+keyframes")) }
         updateMediaSessionState()
     }
     fun seekTo(seconds: Double) {
+        if (casting) { position.doubleValue = seconds; cast.seek(seconds); updateMediaSessionState(); return }
         gate.seekRequested()
         mpvSend { MPVLib.command(arrayOf("seek", "%.3f".format(java.util.Locale.ROOT, seconds), "absolute+keyframes")) }
         updateMediaSessionState()
@@ -1061,6 +1117,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             MPVLib.setPropertyString("start", start?.let { "%.3f".format(java.util.Locale.ROOT, it) } ?: "none")
             MPVLib.command(arrayOf("loadfile", mpvPath(item.uri), "replace"))
         }
+        if (casting) cast.tv.value?.let { startCast(it, start ?: 0.0) }
     }
 
     /** End of an episode: keep it as watched, then the Up next card, or close after the last one. */
@@ -1304,12 +1361,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             pipHint(ratio.toDouble())?.let { setSourceRectHint(it) }
             // Seamless resize on (Android's advice for video): off made the system lay a
             // still overlay on the window for ~0.6 s after every PiP resize.
-            if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(!finishing).setSeamlessResizeEnabled(true)
+            if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(!finishing && !casting).setSeamlessResizeEnabled(true)
         }.build()
     }
 
     fun enterPip() {
-        if (Build.VERSION.SDK_INT < 26) return
+        if (Build.VERSION.SDK_INT < 26 || casting) return
         if (!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         pipParams()?.let { runCatching { enterPictureInPictureMode(it) } }
     }
@@ -1372,6 +1429,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
 
     private val retryPip = Runnable { updatePip() }
+    /** Two seconds of waiting at most, for a phone that never tells the window's size. */
+    private var pipRetries = 0
 
     private fun updatePip() {
         // Just gone small, but the app's own window size is still the full one: the offset that
@@ -1379,11 +1438,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         if (inPip.value && Build.VERSION.SDK_INT >= 30) {
             val window = windowManager.currentWindowMetrics.bounds
             val screen = screenSize()
-            if (window.width() >= screen.x && window.height() >= screen.y) {
+            if (window.width() >= screen.x && window.height() >= screen.y && pipRetries++ < 40) {
                 videoView?.run { removeCallbacks(retryPip); postDelayed(retryPip, 50) }
                 return
             }
         }
+        pipRetries = 0
         if (Build.VERSION.SDK_INT >= 26) pipParams()?.let { runCatching { setPictureInPictureParams(it) } }
     }
 
@@ -1443,6 +1503,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 putExtra("webtor_builtin", true)
             })
         }
+        if (casting) { casting = false; cast.stop() }
         teardown() // free the player now, not later in onDestroy
         super.finish()
         // No video and no small window left on this torrent: Direct Play stops downloading.
@@ -1663,7 +1724,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
         BackHandler(onBack = onBack)
         LaunchedEffect(controls, touchTick, isPaused, sliderDragging, trackSheet) {
-            if (controls && !isPaused && !sliderDragging && trackSheet == null) { delay(3500); controls = false }
+            if (controls && !isPaused && !sliderDragging && trackSheet == null && !casting) { delay(3500); controls = false }
         }
         LaunchedEffect(pendingSeek) { if (pendingSeek != null) { delay(4000); pendingSeek = null } }
         LaunchedEffect(pos, isBuffering) {
@@ -1696,7 +1757,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             )
             popup = scrub.label; popupSub = scrub.note; popupLevel = null
             when (scrub.action) {
-                PlayerGestures.ScrubAction.SEEK_NOW -> { lastScrubAt = now; seekTo(target) }
+                PlayerGestures.ScrubAction.SEEK_NOW -> { lastScrubAt = now; if (!casting) seekTo(target) } // a TV moves once, on release
                 PlayerGestures.ScrubAction.PREFETCH -> prefetchFor(target, dur)
                 PlayerGestures.ScrubAction.WAIT -> {}
             }
@@ -1713,7 +1774,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
 
         // Loading: waiting for data while playing, for the length, or for a seek (paused or not).
-        val spinning = wait.spinning(paused = isPaused, scrubbing = scrubOrigin != null || sliderDragging)
+        val spinning = if (cast.tv.value != null) cast.busy.value
+            else wait.spinning(paused = isPaused, scrubbing = scrubOrigin != null || sliderDragging)
         Box(
             Modifier.fillMaxSize()
                 .background(Color.Black)
@@ -1936,6 +1998,17 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 }
             }
 
+            // The phone's own picture stands still while a TV plays: say where the video is instead.
+            if (!inPip.value) cast.tv.value?.let { on ->
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)), contentAlignment = Alignment.TopCenter) {
+                    Row(Modifier.padding(top = if (compact) 52.dp else 92.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.CastConnected, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.cast_playing_on, on.name), color = Color.White,
+                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
             AnimatedVisibility(controls && nextCard.value == null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize()) {
                     val iconSize = if (compact) 24.dp else 27.dp
@@ -1960,6 +2033,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             val info = listOfNotNull(lead, swarm.value).joinToString("  ·  ")
                             if (info.isNotEmpty()) Text(info, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (!tv) IconButton(onClick = { trackSheet = "cast"; controls = false }) {
+                            Icon(if (cast.tv.value != null) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                                stringResource(R.string.cast_title), tint = Color.White, modifier = Modifier.size(iconSize))
                         }
                         IconButton(onClick = { trackSheet = "audio"; controls = false }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
                             Icon(Icons.Filled.Audiotrack, "Audio", tint = Color.White, modifier = Modifier.size(iconSize))
@@ -2297,8 +2374,50 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
 
     /** Material panel to pick an audio or subtitle track. */
+    /** Pick a TV, or stop the one playing. */
+    @Composable
+    private fun CastSheet(onDismiss: () -> Unit) {
+        LaunchedEffect(Unit) { cast.search() }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } }, contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Surface(
+                modifier = Modifier.width(360.dp).pointerInput(Unit) { detectTapGestures { } },
+                shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(Modifier.padding(vertical = 14.dp)) {
+                    Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Cast, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(12.dp))
+                        Text(stringResource(R.string.cast_title), style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                        if (cast.searching.value) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else TextButton(onClick = { cast.search() }) { Text(stringResource(R.string.cast_search_again)) }
+                    }
+                    val on = cast.tv.value
+                    Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(8.dp)) {
+                        if (on != null) TextButton(onClick = { cast.stop(); leaveCast(); onDismiss() }) {
+                            Text(stringResource(R.string.cast_stop, on.name))
+                        }
+                        cast.tvs.filter { it.control != on?.control }.forEach { found ->
+                            Text(found.name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    .clickable { startCast(found); onDismiss() }.padding(horizontal = 12.dp, vertical = 14.dp))
+                        }
+                        if (on == null && cast.tvs.isEmpty()) Text(
+                            stringResource(if (cast.searching.value) R.string.cast_searching else R.string.cast_none_found),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun TrackSheet(type: String, onDismiss: () -> Unit) {
+        if (type == "cast") return CastSheet(onDismiss)
         var list by remember(type) {
             mutableStateOf(if (type == "aspect") PlayerAspect.entries.map { Track(it.name, it.label, it.detail, it == aspect.value) } else tracks(type))
         }

@@ -363,4 +363,14 @@
     <string name="notif_restoring">Restoring downloads…</string>
     <string name="notif_pausing">Pausing download…</string>
     <string name="notif_pausing_all">Pausing downloads…</string>
+    <string name="cast_title">Play on TV</string>
+    <string name="cast_search_again">Search again</string>
+    <string name="cast_searching">Looking for TVs on this Wi-Fi…</string>
+    <string name="cast_none_found">No TV found. The TV must be on, on the same Wi-Fi, and support DLNA.</string>
+    <string name="cast_playing_on">Playing on %1$s</string>
+    <string name="cast_stop">Stop playing on %1$s</string>
+    <string name="cast_no_wifi">Connect to the same Wi-Fi as the TV first.</string>
+    <string name="cast_lost">Lost the connection to %1$s.</string>
+    <string name="cast_cannot_play">%1$s could not play this video. It may not support the format.</string>
+    <string name="cast_not_this_video">This video cannot be played on a TV.</string>
 </resources>
