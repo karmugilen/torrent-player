@@ -33,6 +33,8 @@ Or download the assets from the [GitHub release](https://github.com/karmugilen/t
 | `torrentplayer-*-1-x86_64.pkg.tar.zst` | Arch Linux (`sudo pacman -U …`) |
 | `TorrentPlayer-*-windows-x64-setup.exe` | Windows installer (per-user, silent flags supported) |
 | `TorrentPlayer-*-windows-x64-portable.zip` | Windows portable |
+| `TorrentPlayer-*-windows-arm64-setup.exe`, `-portable.zip` | Windows on ARM |
+| `TorrentPlayer-*-linux-aarch64.AppImage` | Linux on ARM64 (glibc 2.39+) |
 | `TorrentPlayer-*-macos-arm64.dmg` / `*-macos-x64.dmg` | macOS |
 
 Arch users can also install the AUR package once it is published: `yay -S torrentplayer-bin` (see [`aur/README.md`](aur/README.md)).

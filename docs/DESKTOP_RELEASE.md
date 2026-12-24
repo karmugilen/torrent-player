@@ -27,6 +27,8 @@ gh run watch -R karmugilen/torrent-player "$(gh run list -R karmugilen/torrent-p
   `linux arch windows macos`); the others are skipped and keep their files. The
   checksums job runs again after it. Rebuilding `arch` changes the package checksum,
   so run `desktop/aur/update.sh` afterwards.
+- **Trial build:** `gh workflow run desktop.yml --ref karmugilen/rust-engine -f trial=true` builds and tests
+  everything but attaches nothing to any release. Download the files from the run's page (kept 7 days).
 - The workflow must be on the default branch (`karmugilen/rust-engine`) before
   `gh workflow run` can find it.
 
@@ -36,9 +38,11 @@ gh run watch -R karmugilen/torrent-player "$(gh run list -R karmugilen/torrent-p
 |---|---|---|
 | `TorrentPlayer-V-linux-x86_64.AppImage` | ubuntu-22.04, Qt 6.8 (aqt), own libmpv | linuxdeploy + plugin-qt; runs on glibc 2.35+ |
 | `TorrentPlayer-V-linux-x86_64.AppImage.zsync` | same | Lets AppImage updaters download only the changed parts; keep it on the same release as the AppImage |
+| `TorrentPlayer-V-linux-aarch64.AppImage` (+ `.zsync`) | ubuntu-24.04-arm | Linux on ARM64; needs glibc 2.39+ (Ubuntu 24.04, Debian 13, Fedora 40) |
 | `torrentplayer-V-1-x86_64.pkg.tar.zst` | `archlinux:base-devel` container | `desktop/pkgbuild/PKGBUILD`, `pacman -U` it |
 | `TorrentPlayer-V-windows-x64-setup.exe` | windows-2022, MSVC, Qt 6.8 | Inno Setup, per-user, no admin; `/VERYSILENT /SUPPRESSMSGBOXES` |
 | `TorrentPlayer-V-windows-x64-portable.zip` | same | unzip and run `TorrentPlayer\torrentplayer.exe` |
+| `TorrentPlayer-V-windows-arm64-setup.exe`, `-portable.zip` | windows-11-arm | Windows on ARM |
 | `TorrentPlayer-V-macos-arm64.dmg` | macos-15 | Apple silicon |
 | `TorrentPlayer-V-macos-x64.dmg` | macos-15-intel | Intel Macs |
 | `SHA256SUMS-desktop.txt` | | `sha256sum -c SHA256SUMS-desktop.txt --ignore-missing` |

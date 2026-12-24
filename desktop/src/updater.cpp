@@ -42,14 +42,15 @@ bool Updater::isNewer(const QString &candidate, const QString &installed) {
     return !a.isNull() && a > b;
 }
 
-Updater::Release Updater::parse(const QJsonObject &json, Kind kind) {
+Updater::Release Updater::parse(const QJsonObject &json, Kind kind, const QString &cpu) {
     Release r;
     r.version = json.value("tag_name").toString();
     if (r.version.startsWith('v'))
         r.version.remove(0, 1);
     r.page = QUrl(json.value("html_url").toString());
-    const QString suffix = kind == Kind::Installer ? "-windows-x64-setup.exe"
-                         : kind == Kind::AppImage ? "-linux-x86_64.AppImage" : QString();
+    const QString suffix = kind == Kind::Installer ? (cpu == "arm64" ? "-windows-arm64-setup.exe" : "-windows-x64-setup.exe")
+                         : kind == Kind::AppImage ? (cpu == "arm64" ? "-linux-aarch64.AppImage" : "-linux-x86_64.AppImage")
+                         : QString();
     if (suffix.isEmpty())
         return r;
     for (const auto &v : json.value("assets").toArray()) {

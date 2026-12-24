@@ -1,8 +1,8 @@
 # Builds the Windows app and packs it as a portable zip and an Inno Setup installer:
-#   <OutDir>\TorrentPlayer-<Version>-windows-x64-portable.zip
-#   <OutDir>\TorrentPlayer-<Version>-windows-x64-setup.exe
+#   <OutDir>\TorrentPlayer-<Version>-windows-<Arch>-portable.zip
+#   <OutDir>\TorrentPlayer-<Version>-windows-<Arch>-setup.exe
 #
-# Run from the repo root in a shell with the MSVC x64 environment (vcvars64 or
+# Run from the repo root in a shell with the MSVC environment for -Arch (vcvars64 or
 # ilammy/msvc-dev-cmd) and Qt's bin directory on PATH, after building the engine:
 #   cargo build --release --locked --manifest-path engine-rs/Cargo.toml -p wt-engine --bin engine-host
 #   pwsh desktop/packaging/windows/build.ps1 -Version 2.6.0 -OutDir dist -MpvDir mpv-windows
@@ -10,8 +10,9 @@
 param(
     [Parameter(Mandatory)] [string] $Version,
     [Parameter(Mandatory)] [string] $OutDir,
-    # What `desktop/packaging/mpv.sh <dir> windows` made (on Linux).
-    [Parameter(Mandatory)] [string] $MpvDir
+    # What `desktop/packaging/mpv.sh <dir> windows` (or windows-arm64) made (on Linux).
+    [Parameter(Mandatory)] [string] $MpvDir,
+    [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -83,7 +84,7 @@ New-Item -ItemType Directory -Force $Mpv | Out-Null
 Copy-Item -Recurse "$((Resolve-Path $MpvDir).Path)\*" $Mpv
 $dll = Get-Item "$Mpv\bin\libmpv-2.dll"
 if (-not (Test-Path "$Mpv\include\mpv\client.h")) { throw "no include/mpv/client.h in $MpvDir" }
-lib /nologo "/def:$Mpv\lib\mpv.def" "/name:$($dll.Name)" "/out:$Mpv\lib\mpv.lib" /machine:x64
+lib /nologo "/def:$Mpv\lib\mpv.def" "/name:$($dll.Name)" "/out:$Mpv\lib\mpv.lib" /machine:$Arch
 
 # ---- the Qt app -------------------------------------------------------------------
 $Build = Join-Path $Work 'app'
@@ -102,7 +103,7 @@ $Stage = Join-Path $Work 'TorrentPlayer'
 New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item $exe.FullName $Stage
 windeployqt --release --no-compiler-runtime --qmldir "$Root\desktop\src" "$Stage\torrentplayer.exe"
-$crt = Get-ChildItem -Directory "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" | Select-Object -First 1
+$crt = Get-ChildItem -Directory "$env:VCToolsRedistDir\$Arch\Microsoft.VC*.CRT" | Select-Object -First 1
 if (-not $crt) { throw "no MSVC runtime under VCToolsRedistDir ($env:VCToolsRedistDir)" }
 Copy-Item "$($crt.FullName)\*.dll" $Stage
 Copy-Item $dll.FullName $Stage
@@ -157,7 +158,7 @@ try {
 }
 
 # ---- portable zip (one TorrentPlayer folder inside) ----------------------------------
-$zip = Join-Path $Out "TorrentPlayer-$Version-windows-x64-portable.zip"
+$zip = Join-Path $Out "TorrentPlayer-$Version-windows-$Arch-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path $Stage -DestinationPath $zip -CompressionLevel Optimal
 
@@ -168,9 +169,9 @@ if (-not (Test-Path $iscc)) {
     choco install innosetup -y --no-progress
     $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 }
-& $iscc /Qp "/DAppVersion=$Version" "/DSourceDir=$Stage" "/DOutputDir=$Out" "$PSScriptRoot\torrentplayer.iss"
+& $iscc /Qp "/DAppVersion=$Version" "/DArch=$Arch" "/DSourceDir=$Stage" "/DOutputDir=$Out" "$PSScriptRoot\torrentplayer.iss"
 
-foreach ($f in "TorrentPlayer-$Version-windows-x64-setup.exe", "TorrentPlayer-$Version-windows-x64-portable.zip") {
+foreach ($f in "TorrentPlayer-$Version-windows-$Arch-setup.exe", "TorrentPlayer-$Version-windows-$Arch-portable.zip") {
     if (-not (Test-Path (Join-Path $Out $f))) { throw "missing $f" }
     Write-Host "Built $Out\$f"
 }

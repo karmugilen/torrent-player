@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packs desktop/build/torrentplayer and desktop/build/engine-host into
-# <outdir>/TorrentPlayer-<version>-linux-x86_64.AppImage with linuxdeploy and
+# <outdir>/TorrentPlayer-<version>-linux-<x86_64|aarch64>.AppImage (this machine's kind) with linuxdeploy and
 # linuxdeploy-plugin-qt (downloaded to $LINUXDEPLOY_DIR, default /tmp/linuxdeploy),
 # plus the .zsync file next to it that lets AppImage updaters fetch only what changed.
 #
@@ -18,7 +18,9 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)"
 BUILD="$ROOT/desktop/build"
 PKG="$ROOT/desktop/pkgbuild"
 TOOLS="${LINUXDEPLOY_DIR:-/tmp/linuxdeploy}"
-NAME="TorrentPlayer-$VERSION-linux-x86_64.AppImage"
+ARCH="$(uname -m)"
+export ARCH
+NAME="TorrentPlayer-$VERSION-linux-$ARCH.AppImage"
 
 for f in "$BUILD/torrentplayer" "$BUILD/engine-host"; do
   [ -x "$f" ] || { echo "appimage: $f is missing; build the app and engine first" >&2; exit 1; }
@@ -32,7 +34,7 @@ export QMAKE
 
 mkdir -p "$TOOLS"
 base=https://github.com/linuxdeploy
-for tool in linuxdeploy/linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt/linuxdeploy-plugin-qt-x86_64.AppImage linuxdeploy-plugin-appimage/linuxdeploy-plugin-appimage-x86_64.AppImage; do
+for tool in "linuxdeploy/linuxdeploy-$ARCH.AppImage" "linuxdeploy-plugin-qt/linuxdeploy-plugin-qt-$ARCH.AppImage" "linuxdeploy-plugin-appimage/linuxdeploy-plugin-appimage-$ARCH.AppImage"; do
   file="$TOOLS/${tool#*/}"
   if [ ! -x "$file" ]; then
     curl -fsSL -o "$file.part" "$base/${tool%%/*}/releases/download/continuous/${tool#*/}"
@@ -67,7 +69,7 @@ export QML_SOURCES_PATHS="$ROOT/desktop/src"
 export LDAI_OUTPUT="$NAME"
 # Written into the AppImage: where updaters (AppImageUpdate, AppManager, AM) find the
 # newest .zsync. Both files must be on the same GitHub release, under these names.
-UPDATE_INFO="gh-releases-zsync|karmugilen|torrent-player|latest|TorrentPlayer-*-linux-x86_64.AppImage.zsync"
+UPDATE_INFO="gh-releases-zsync|karmugilen|torrent-player|latest|TorrentPlayer-*-linux-$ARCH.AppImage.zsync"
 export LDAI_UPDATE_INFORMATION="$UPDATE_INFO"
 export LINUXDEPLOY_OUTPUT_VERSION="$VERSION"
 # The tools are AppImages themselves; extract-and-run avoids needing FUSE.
@@ -78,7 +80,7 @@ mkdir -p "$OUT"
 OUT="$(CDPATH='' cd -- "$OUT" && pwd)"
 cd "$OUT"
 rm -f "$NAME" "$NAME.zsync"
-"$TOOLS/linuxdeploy-x86_64.AppImage" --appdir "$APPDIR" \
+"$TOOLS/linuxdeploy-$ARCH.AppImage" --appdir "$APPDIR" \
   -e "$BUILD/torrentplayer" \
   -d "$PKG/torrentplayer.desktop" \
   -i "$PKG/torrentplayer.svg" \
@@ -90,7 +92,7 @@ rm -f "$NAME" "$NAME.zsync"
 gfx=wayland-graphics-integration-client
 cp -r "$("$QMAKE" -query QT_INSTALL_PLUGINS)/$gfx" "$APPDIR/usr/plugins/"
 find "$APPDIR/usr/plugins/$gfx" -type f ! -name 'libqt-plugin-wayland-egl.so' -delete
-"$TOOLS/linuxdeploy-x86_64.AppImage" --appdir "$APPDIR" --deploy-deps-only "$APPDIR/usr/plugins/$gfx"
+"$TOOLS/linuxdeploy-$ARCH.AppImage" --appdir "$APPDIR" --deploy-deps-only "$APPDIR/usr/plugins/$gfx"
 
 # The app always uses the Material style (Basic is what Material falls back to); the Qt
 # plugin packs every style, design-tool files and Qt's own translations of other modules.
@@ -100,7 +102,7 @@ done
 rm -rf "$APPDIR/usr/qml/QtQuick/Controls/designer" "$APPDIR/usr/qml/QtQuick/NativeStyle"
 find "$APPDIR/usr/qml" \( -name '*.qmltypes' -o -name designer \) -prune -exec rm -rf {} +
 
-"$TOOLS/linuxdeploy-plugin-appimage-x86_64.AppImage" --appdir "$APPDIR"
+"$TOOLS/linuxdeploy-plugin-appimage-$ARCH.AppImage" --appdir "$APPDIR"
 [ -s "$OUT/$NAME" ] || { echo "appimage: linuxdeploy did not write $NAME" >&2; exit 1; }
 [ -s "$OUT/$NAME.zsync" ] || { echo "appimage: no $NAME.zsync was written; is zsyncmake there?" >&2; exit 1; }
 grep -aqF "$UPDATE_INFO" "$OUT/$NAME" || { echo "appimage: $NAME has no update information" >&2; exit 1; }

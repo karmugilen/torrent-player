@@ -3,22 +3,29 @@
 # (android/mpv/build.sh), so every platform plays with the same player. FFmpeg and the
 # subtitle libraries are linked into the one file.
 #
-#   desktop/packaging/mpv.sh <prefix> [linux|windows]
+#   desktop/packaging/mpv.sh <prefix> [linux|windows|windows-arm64]
 #
 # linux:   lib/libmpv.so.2, with VA-API and NVDEC decoding, PulseAudio (which PipeWire also
 #          answers) and ALSA. Ubuntu's libmpv is older and brings over 100 MB of codecs
 #          and tools the player never uses.
 # windows: bin/libmpv-2.dll and lib/mpv.def, cross-built with mingw-w64 on Linux, with
 #          D3D11VA, DXVA2 and NVDEC decoding and WASAPI. Needs no other DLL.
+# windows-arm64: the same for Windows on ARM (no NVDEC), with llvm-mingw's compilers on PATH
+#          (GCC has no Windows ARM target in Ubuntu).
 #
 # MPV_DEPS: where the sources are or get cloned (default <prefix>/src).
 # Needs meson >= 1.3, ninja, cmake, nasm, autoconf, automake, libtool, gperf and the packages
 # listed in .github/workflows/desktop.yml.
 set -euo pipefail
 
-PREFIX="$(mkdir -p "${1:?usage: mpv.sh <prefix> [linux|windows]}" && cd "$1" && pwd)"
+PREFIX="$(mkdir -p "${1:?usage: mpv.sh <prefix> [linux|windows|windows-arm64]}" && cd "$1" && pwd)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TARGET="${2:-linux}"
+case "$TARGET" in
+  windows) ARCH=x86_64 ;;
+  windows-arm64) TARGET=windows ARCH=aarch64 ;;
+  *) ARCH="$(uname -m)" ;;
+esac
 ANDROID="$HERE/../../android/mpv/build.sh"
 DEPS="${MPV_DEPS:-$PREFIX/src}"
 WORK="$PREFIX/build"
@@ -33,7 +40,7 @@ V_WINICONV=v0.0.8
 # One place for the versions: the Android script.
 eval "$(grep -E '^V_[A-Z0-9]+=[A-Za-z0-9._-]+$' "$ANDROID")"
 
-STAMP="$(cat "$0" "$ANDROID" | sha256sum | cut -d' ' -f1)"
+STAMP="$({ cat "$0" "$ANDROID"; echo "$ARCH"; } | sha256sum | cut -d' ' -f1)"
 case "$TARGET" in
   linux) RESULT="$PREFIX/lib/libmpv.so.2" ;;
   windows) RESULT="$PREFIX/bin/libmpv-2.dll" ;;
@@ -71,7 +78,12 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
 export CFLAGS="-O2 -ffunction-sections -fdata-sections -fvisibility=hidden" CXXFLAGS="-O2 -ffunction-sections -fdata-sections"
 MESON_CROSS=() CMAKE_CROSS=() CONFIGURE_CROSS=()
 if [ "$TARGET" = windows ]; then
-  HOST=x86_64-w64-mingw32
+  HOST=$ARCH-w64-mingw32
+  if [ "$ARCH" = aarch64 ]; then
+    T_CC=$HOST-clang T_CXX=$HOST-clang++ T_AR=$HOST-ar CXXLIB="-l:libc++.a -l:libunwind.a" HIDE=
+  else
+    T_CC=$HOST-gcc-posix T_CXX=$HOST-g++-posix T_AR=$HOST-gcc-ar-posix CXXLIB=-l:libstdc++.a HIDE=-Wl,--exclude-libs,ALL
+  fi
   export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
   # Windows 10 and later, as Qt 6.
   # No -fdata-sections: with it mingw's ld writes 20 MB of zeroes into the file.
@@ -80,9 +92,9 @@ if [ "$TARGET" = windows ]; then
   export CPPFLAGS="-I$PREFIX/include" LDFLAGS="-L$PREFIX/lib"
   cat >"$WORK/cross.txt" <<EOF
 [binaries]
-c = '$HOST-gcc-posix'
-cpp = '$HOST-g++-posix'
-ar = '$HOST-gcc-ar-posix'
+c = '$T_CC'
+cpp = '$T_CXX'
+ar = '$T_AR'
 nm = '$HOST-nm'
 strip = '$HOST-strip'
 windres = '$HOST-windres'
@@ -90,14 +102,14 @@ dlltool = '$HOST-dlltool'
 pkg-config = 'pkg-config'
 [host_machine]
 system = 'windows'
-cpu_family = 'x86_64'
-cpu = 'x86_64'
+cpu_family = '$ARCH'
+cpu = '$ARCH'
 endian = 'little'
 EOF
   MESON_CROSS=(--cross-file "$WORK/cross.txt")
-  CMAKE_CROSS=(-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=$HOST-gcc-posix -DCMAKE_CXX_COMPILER=$HOST-g++-posix
+  CMAKE_CROSS=(-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=$ARCH -DCMAKE_C_COMPILER=$T_CC -DCMAKE_CXX_COMPILER=$T_CXX
     -DCMAKE_RC_COMPILER=$HOST-windres "-DCMAKE_FIND_ROOT_PATH=$PREFIX")
-  CONFIGURE_CROSS=(--host=$HOST CC=$HOST-gcc-posix CXX=$HOST-g++-posix)
+  CONFIGURE_CROSS=(--host=$HOST CC=$T_CC CXX=$T_CXX)
 fi
 
 run() { # name command...
@@ -122,22 +134,24 @@ cmake_lib() { # name [options...]
 }
 
 if [ "$TARGET" = windows ]; then
-  zlib() { cd "$DEPS/zlib" && make -f win32/Makefile.gcc clean && make -f win32/Makefile.gcc PREFIX="$HOST-" CC="$HOST-gcc-posix" \
+  zlib() { cd "$DEPS/zlib" && make -f win32/Makefile.gcc clean && make -f win32/Makefile.gcc PREFIX="$HOST-" CC="$T_CC" \
     BINARY_PATH="$PREFIX/bin" INCLUDE_PATH="$PREFIX/include" LIBRARY_PATH="$PREFIX/lib" libz.a install; }
-  run zlib bash -ec "$(declare -f zlib); $(declare -p DEPS PREFIX HOST); zlib"
+  run zlib bash -ec "$(declare -f zlib); $(declare -p DEPS PREFIX HOST T_CC); zlib"
   # One source file; its own build makes only a DLL.
-  winiconv() { cd "$WORK" && $HOST-gcc-posix $CFLAGS -c "$DEPS/win-iconv/win_iconv.c" -o win_iconv.o &&
+  winiconv() { cd "$WORK" && $T_CC $CFLAGS -c "$DEPS/win-iconv/win_iconv.c" -o win_iconv.o &&
     mkdir -p "$PREFIX/lib" "$PREFIX/include" && $HOST-ar rcs "$PREFIX/lib/libiconv.a" win_iconv.o && cp "$DEPS/win-iconv/iconv.h" "$PREFIX/include/"; }
-  run win-iconv bash -ec "$(declare -f winiconv); $(declare -p WORK DEPS PREFIX HOST CFLAGS); winiconv"
+  run win-iconv bash -ec "$(declare -f winiconv); $(declare -p WORK DEPS PREFIX HOST T_CC CFLAGS); winiconv"
 fi
+NV=(--enable-ffnvcodec --enable-nvdec --enable-cuvid)
+[ "$ARCH" = x86_64 ] || NV=()
 run nv-codec-headers make -C "$DEPS/nv-codec-headers" PREFIX="$PREFIX" install
 meson_lib dav1d -Denable_tests=false -Denable_tools=false
 
 cmake_lib uchardet -DBUILD_BINARY=OFF
 
 if [ "$TARGET" = windows ]; then
-  FF=(--enable-cross-compile --target-os=mingw32 --arch=x86_64 --cross-prefix=$HOST- --cc=$HOST-gcc-posix
-    --cxx=$HOST-g++-posix --pkg-config=pkg-config --pkg-config-flags=--static --enable-d3d11va --enable-dxva2)
+  FF=(--enable-cross-compile --target-os=mingw32 --arch=$ARCH --cross-prefix=$HOST- --cc=$T_CC
+    --cxx=$T_CXX --pkg-config=pkg-config --pkg-config-flags=--static --enable-d3d11va --enable-dxva2)
 else
   FF=(--enable-pic --enable-vaapi --enable-libdrm)
 fi
@@ -146,14 +160,14 @@ ffmpeg() {
   # The encoders write thumbnails; the filters are the ones mpv adds by itself.
   "$DEPS/ffmpeg/configure" --prefix="$PREFIX" --enable-static --disable-shared "${FF[@]}" \
     --disable-autodetect --enable-zlib --enable-libdav1d \
-    --enable-ffnvcodec --enable-nvdec --enable-cuvid \
+    "${NV[@]}" \
     --disable-debug --disable-doc --disable-programs --disable-muxers --disable-devices \
     --disable-encoders --enable-encoder=mjpeg,png \
     --disable-filters --enable-filter=scale,format,aformat,aresample,bwdif,yadif,rotate,transpose,hflip,vflip \
     --extra-cflags="$CFLAGS"
   make -j"$CORES" install
 }
-run ffmpeg bash -ec "$(declare -f ffmpeg); $(declare -p WORK DEPS PREFIX CORES FF CFLAGS); ffmpeg"
+run ffmpeg bash -ec "$(declare -f ffmpeg); $(declare -p WORK DEPS PREFIX CORES FF NV CFLAGS); ffmpeg"
 
 meson_lib freetype -Dharfbuzz=disabled -Dbrotli=disabled -Dbzip2=disabled -Dpng=disabled
 meson_lib fribidi -Dtests=false -Ddocs=false -Dbin=false
@@ -172,19 +186,22 @@ meson_lib libplacebo -Dvulkan=disabled -Ddemos=false -Dtests=false -Dlcms=disabl
   -Dglslang=disabled -Dunwind=disabled
 sed -i '/^Libs:/ s|$| -lstdc++|' "$PREFIX/lib/pkgconfig/libplacebo.pc"
 
+NVDEC=enabled
+[ "$ARCH" = x86_64 ] || NVDEC=disabled
 MPV=(--default-library shared -Dlibmpv=true -Dcplayer=false -Dbuild-date=false -Dauto_features=disabled
-  -Dgl=enabled -Dplain-gl=enabled -Dcuda-hwaccel=enabled -Dcuda-interop=enabled
+  -Dgl=enabled -Dplain-gl=enabled -Dcuda-hwaccel=$NVDEC -Dcuda-interop=$NVDEC
   -Diconv=enabled -Duchardet=enabled -Dzlib=enabled)
 
 if [ "$TARGET" = windows ]; then
-  export LDFLAGS="$LDFLAGS -Wl,--gc-sections -Wl,--exclude-libs,ALL -static -static-libgcc -static-libstdc++"
+  export LDFLAGS="$LDFLAGS -Wl,--gc-sections $HIDE -static -static-libgcc -static-libstdc++"
   # By name, or the linker takes the DLL version of the C++ library.
-  sed -i 's/-lstdc++/-l:libstdc++.a/g' "$PREFIX"/lib/pkgconfig/*.pc
+  sed -i "s/-lstdc++/$CXXLIB/g" "$PREFIX"/lib/pkgconfig/*.pc
   meson_lib mpv "${MPV[@]}" -Dgpl=false -Dwin32-threads=enabled -Dd3d-hwaccel=enabled -Dd3d9-hwaccel=enabled \
     -Dgl-win32=enabled -Dgl-dxinterop=enabled -Dgl-dxinterop-d3d9=enabled -Dwasapi=enabled
   $HOST-strip --strip-unneeded "$RESULT"
   # What MSVC's lib.exe needs to make mpv.lib.
-  exports="$($HOST-objdump -p "$RESULT" | awk '/\[Ordinal\/Name Pointer\] Table/ {on=1} on && $NF ~ /^mpv_/ {print $NF}')"
+  exports="$($HOST-objdump -p "$RESULT" | awk '$NF ~ /^mpv_[a-z0-9_]+$/ {print $NF}' | sort -u)"
+  [ -n "$exports" ] || { echo "libmpv-2.dll exports nothing" >&2; exit 1; }
   printf 'LIBRARY libmpv-2.dll\nEXPORTS\n%s\n' "$exports" >"$PREFIX/lib/mpv.def"
   # Only Windows' own DLLs may be left.
   others="$($HOST-objdump -p "$RESULT" | awk '/DLL Name:/ {print tolower($3)}' | grep -E '^lib|^zlib|vulkan|d3dcompiler' || true)"

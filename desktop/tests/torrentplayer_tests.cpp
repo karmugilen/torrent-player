@@ -2224,14 +2224,18 @@ private slots:
         const QJsonObject json{{"tag_name", "v2.9.0"}, {"html_url", "https://example.org/r"}, {"assets", QJsonArray{
             asset("TorrentPlayer-2.9.0-linux-x86_64.AppImage.zsync", "sha256:cc", "https://e.org/z", 1),
             asset("TorrentPlayer-2.9.0-linux-x86_64.AppImage", "sha256:AB", "https://e.org/a", 60),
+            asset("TorrentPlayer-2.9.0-linux-aarch64.AppImage", "sha256:AC", "https://e.org/aa", 61),
+            asset("TorrentPlayer-2.9.0-windows-arm64-setup.exe", "sha256:AD", "https://e.org/wa", 28),
             asset("TorrentPlayer-2.9.0-windows-x64-setup.exe", QJsonValue(), "https://e.org/w", 27)}}};
-        const auto image = Updater::parse(json, Updater::Kind::AppImage);
+        const auto image = Updater::parse(json, Updater::Kind::AppImage, "x86_64");
         QCOMPARE(image.version, QString("2.9.0"));
         QCOMPARE(image.url, QUrl("https://e.org/a"));
         QCOMPARE(image.sha256, QString("ab"));
         QCOMPARE(image.size, qint64(60));
+        QCOMPARE(Updater::parse(json, Updater::Kind::AppImage, "arm64").url, QUrl("https://e.org/aa"));
+        QCOMPARE(Updater::parse(json, Updater::Kind::Installer, "arm64").url, QUrl("https://e.org/wa"));
         // No checksum: nothing is offered for download.
-        QVERIFY(!Updater::parse(json, Updater::Kind::Installer).url.isValid());
+        QVERIFY(!Updater::parse(json, Updater::Kind::Installer, "x86_64").url.isValid());
         QVERIFY(!Updater::parse(json, Updater::Kind::Page).url.isValid());
     }
 };

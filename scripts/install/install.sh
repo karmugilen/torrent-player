@@ -284,7 +284,11 @@ install_linux_appimage() {
   version=$1
   work=$2
   sums=$3
-  name="TorrentPlayer-${version}-linux-x86_64.AppImage"
+  case "$ARCH" in
+    arm64|aarch64) name="TorrentPlayer-${version}-linux-aarch64.AppImage" ;;
+    *) name="TorrentPlayer-${version}-linux-x86_64.AppImage" ;;
+  esac
+  grep -qF "$name" "$sums" || die "Release $version has no app for this machine ($ARCH)"
   url=$(asset_url "$version" "$name")
   dest="$work/$name"
   printf 'Downloading %s…\n' "$name"
@@ -349,8 +353,10 @@ install_linux() {
 
   case "$ARCH" in
     x86_64|amd64) ;;
+    # The Arch package is x86_64 only; the AppImage runs there too.
+    arm64|aarch64) install_linux_appimage "$version" "$work" "$sums"; return ;;
     *)
-      die "Linux desktop builds are x86_64 only (this machine is $ARCH)"
+      die "Linux desktop builds are x86_64 and ARM64 only (this machine is $ARCH)"
       ;;
   esac
 

@@ -1,6 +1,7 @@
 # Builds the desktop app (Linux, Windows, macOS) and attaches it to an EXISTING
 # GitHub release. It never creates tags, releases or branches, and never touches
 # the APK. See docs/DESKTOP_RELEASE.md.
+# With trial=true it touches no release: the files are kept on the run's page only.
 #
 #   gh workflow run desktop.yml -R karmugilen/torrent-player --ref karmugilen/rust-engine -f tag=v2.6.0
 name: Desktop apps
@@ -9,14 +10,20 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to attach the desktop apps to (e.g. v2.6.0)
-        required: true
+        description: Existing release tag to attach the desktop apps to (e.g. v2.6.0); not needed for a trial
+        required: false
+        default: ""
         type: string
       platforms:
         description: Which apps to rebuild (space-separated linux arch windows macos); empty means all
         required: false
         default: ""
         type: string
+      trial:
+        description: Only build and test; keep the files on this run and attach nothing to any release
+        required: false
+        default: false
+        type: boolean
   release:
     types: [published]
 
@@ -24,7 +31,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-${{ github.event.release.tag_name || inputs.tag }}
+  group: desktop-${{ inputs.trial && github.run_id || github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 env:
@@ -52,6 +59,11 @@ jobs:
             echo "::error::could not read versionName from android/app/build.gradle.kts"
             exit 1
           fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          if [ "${{ inputs.trial }}" = true ]; then
+            echo "Trial build of $version from $GITHUB_REF ($GITHUB_SHA); no release is touched"
+            exit 0
+          fi
           if [ "$TAG" != "v$version" ]; then
             echo "::error::tag '$TAG' does not match versionName $version (expected v$version)"
             exit 1
@@ -61,14 +73,27 @@ jobs:
             exit 1
           fi
           echo "tag=$TAG" >>"$GITHUB_OUTPUT"
-          echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Building Torrent Player $version from $GITHUB_REF ($GITHUB_SHA) for release $TAG"
 
   linux:
     needs: prepare
     if: ${{ !inputs.platforms || contains(inputs.platforms, 'linux') }}
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+            qt_host: linux
+            qt_arch: linux_gcc_64
+          # Qt's ARM build needs Ubuntu 24.04's glibc.
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+    runs-on: ${{ matrix.runner }}
     env:
+      PIP_BREAK_SYSTEM_PACKAGES: "1"
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -89,7 +114,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: mpv-linux
-          key: mpv-linux-${{ hashFiles('desktop/packaging/mpv.sh', 'android/mpv/build.sh') }}
+          key: mpv-linux-${{ matrix.arch }}-${{ hashFiles('desktop/packaging/mpv.sh', 'android/mpv/build.sh') }}
       - name: libmpv
         run: desktop/packaging/mpv.sh mpv-linux linux
       - uses: dtolnay/rust-toolchain@stable
@@ -101,9 +126,9 @@ jobs:
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
-          host: linux
+          host: ${{ matrix.qt_host }}
           target: desktop
-          arch: linux_gcc_64
+          arch: ${{ matrix.qt_arch }}
           cache: true
       - name: App
         run: |
@@ -117,15 +142,33 @@ jobs:
       - name: AppImage
         run: LD_LIBRARY_PATH="$PWD/mpv-linux/lib:${LD_LIBRARY_PATH:-}" desktop/packaging/linux/appimage.sh "$VERSION" dist
       - name: Smoke test
-        run: QT_QPA_PLATFORM=offscreen "dist/TorrentPlayer-$VERSION-linux-x86_64.AppImage" --appimage-extract-and-run --version
+        run: QT_QPA_PLATFORM=offscreen "dist/TorrentPlayer-$VERSION-linux-${{ matrix.arch }}.AppImage" --appimage-extract-and-run --version
+      - name: Keep the trial build
+        if: ${{ inputs.trial }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Attach to the release
+        if: ${{ !inputs.trial }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$TAG" \
-            "dist/TorrentPlayer-$VERSION-linux-x86_64.AppImage" \
-            "dist/TorrentPlayer-$VERSION-linux-x86_64.AppImage.zsync" \
+            "dist/TorrentPlayer-$VERSION-linux-${{ matrix.arch }}.AppImage" \
+            "dist/TorrentPlayer-$VERSION-linux-${{ matrix.arch }}.AppImage.zsync" \
             -R "$GITHUB_REPOSITORY" --clobber
+      - name: Desktop tests
+        run: |
+          export PKG_CONFIG_PATH="$PWD/mpv-linux/lib/pkgconfig" LD_LIBRARY_PATH="$PWD/mpv-linux/lib:${LD_LIBRARY_PATH:-}"
+          mkdir -p desktop/build/tests
+          cd desktop/build/tests
+          qmake ../../tests/torrentplayer_tests.pro
+          make -j"$(nproc)"
+          QT_QPA_PLATFORM=offscreen ./torrentplayer_tests
 
   arch:
     needs: prepare
@@ -156,7 +199,17 @@ jobs:
           chown -R builder "$GITHUB_WORKSPACE" /home/builder
           su builder -c "cd '$GITHUB_WORKSPACE/desktop/pkgbuild' && makepkg -f --noconfirm"
           ls -l "desktop/pkgbuild/torrentplayer-$VERSION-1-x86_64.pkg.tar.zst"
+      - name: Keep the trial build
+        if: ${{ inputs.trial }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-arch-x86_64
+          path: desktop/pkgbuild/*.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Attach to the release
+        if: ${{ !inputs.trial }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" "desktop/pkgbuild/torrentplayer-$VERSION-1-x86_64.pkg.tar.zst" -R "$GITHUB_REPOSITORY" --clobber
@@ -165,6 +218,14 @@ jobs:
   mpv-windows:
     needs: prepare
     if: ${{ !inputs.platforms || contains(inputs.platforms, 'windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: windows
+          - arch: arm64
+            target: windows-arm64
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -172,7 +233,7 @@ jobs:
         id: cache
         with:
           path: mpv-windows
-          key: mpv-windows-${{ hashFiles('desktop/packaging/mpv.sh', 'android/mpv/build.sh') }}
+          key: mpv-windows-${{ matrix.arch }}-${{ hashFiles('desktop/packaging/mpv.sh', 'android/mpv/build.sh') }}
       - name: libmpv
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: |
@@ -180,10 +241,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends mingw-w64 pkg-config nasm ninja-build cmake \
             gperf autoconf automake libtool python3-pip python3-jinja2
           pip3 install --user --break-system-packages 'meson>=1.3,<2'
-          PATH="$HOME/.local/bin:$PATH" desktop/packaging/mpv.sh mpv-windows windows
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            v=20261215
+            f="llvm-mingw-$v-msvcrt-ubuntu-22.04-x86_64.tar.xz"
+            curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/mstorsjo/llvm-mingw/releases/download/$v/$f"
+            echo "3977993456c53a4347f444c103d84db2dc05a83e358c3a30816601ed1ad6a9a7  $RUNNER_TEMP/$f" | sha256sum -c
+            mkdir "$RUNNER_TEMP/llvm-mingw"
+            tar xf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/llvm-mingw" --strip-components=1
+            PATH="$RUNNER_TEMP/llvm-mingw/bin:$PATH"
+          fi
+          PATH="$HOME/.local/bin:$PATH" desktop/packaging/mpv.sh mpv-windows ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
-          name: mpv-windows
+          name: mpv-windows-${{ matrix.arch }}
           path: |
             mpv-windows/bin/libmpv-2.dll
             mpv-windows/lib/mpv.def
@@ -194,7 +264,19 @@ jobs:
   windows:
     needs: [prepare, mpv-windows]
     if: ${{ !inputs.platforms || contains(inputs.platforms, 'windows') }}
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            arch: x64
+            qt_host: windows
+            qt_arch: win64_msvc2022_64
+          - runner: windows-11-arm
+            arch: arm64
+            qt_host: windows_arm64
+            qt_arch: win64_msvc2022_arm64
+    runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -209,31 +291,54 @@ jobs:
         run: $ENGINE_BUILD
       - uses: ilammy/msvc-dev-cmd@v1
         with:
-          arch: x64
+          arch: ${{ matrix.arch }}
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
-          host: windows
+          host: ${{ matrix.qt_host }}
           target: desktop
-          arch: win64_msvc2022_64
+          arch: ${{ matrix.qt_arch }}
           cache: true
       - uses: actions/download-artifact@v4
         with:
-          name: mpv-windows
+          name: mpv-windows-${{ matrix.arch }}
           path: mpv-windows
       - name: App, portable zip and installer
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: desktop/packaging/windows/build.ps1 -Version $env:VERSION -OutDir dist -MpvDir mpv-windows
+        run: desktop/packaging/windows/build.ps1 -Version $env:VERSION -OutDir dist -MpvDir mpv-windows -Arch ${{ matrix.arch }}
+      - name: Install, start and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Run($file, $arguments) {
+            $p = Start-Process $file -ArgumentList $arguments -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$file exited with $($p.ExitCode)" }
+          }
+          Run (Resolve-Path "dist/TorrentPlayer-$env:VERSION-windows-${{ matrix.arch }}-setup.exe").Path '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Torrent Player'
+          Run "$app\torrentplayer.exe" '--version'
+          if (-not (Test-Path "$app\engine-host.exe")) { throw 'engine-host.exe was not installed' }
+          Run "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES'
+      - name: Keep the trial build
+        if: ${{ inputs.trial }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Attach to the release
+        if: ${{ !inputs.trial }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$TAG" \
-            "dist/TorrentPlayer-$VERSION-windows-x64-setup.exe" \
-            "dist/TorrentPlayer-$VERSION-windows-x64-portable.zip" \
+            "dist/TorrentPlayer-$VERSION-windows-${{ matrix.arch }}-setup.exe" \
+            "dist/TorrentPlayer-$VERSION-windows-${{ matrix.arch }}-portable.zip" \
             -R "$GITHUB_REPOSITORY" --clobber
 
   macos:
@@ -274,7 +379,17 @@ jobs:
           cache: true
       - name: App and dmg
         run: desktop/packaging/macos/package.sh "$VERSION" "${{ matrix.arch }}" dist
+      - name: Keep the trial build
+        if: ${{ inputs.trial }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Attach to the release
+        if: ${{ !inputs.trial }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" "dist/TorrentPlayer-$VERSION-macos-${{ matrix.arch }}.dmg" -R "$GITHUB_REPOSITORY" --clobber
@@ -283,7 +398,7 @@ jobs:
     needs: [prepare, linux, arch, windows, macos]
     # Runs even when a build failed, so the sums cover whatever is attached;
     # it then fails to show that the set is incomplete.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    if: ${{ !inputs.trial && !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -297,9 +412,13 @@ jobs:
           for f in \
             "TorrentPlayer-$VERSION-linux-x86_64.AppImage" \
             "TorrentPlayer-$VERSION-linux-x86_64.AppImage.zsync" \
+            "TorrentPlayer-$VERSION-linux-aarch64.AppImage" \
+            "TorrentPlayer-$VERSION-linux-aarch64.AppImage.zsync" \
             "torrentplayer-$VERSION-1-x86_64.pkg.tar.zst" \
             "TorrentPlayer-$VERSION-windows-x64-setup.exe" \
             "TorrentPlayer-$VERSION-windows-x64-portable.zip" \
+            "TorrentPlayer-$VERSION-windows-arm64-setup.exe" \
+            "TorrentPlayer-$VERSION-windows-arm64-portable.zip" \
             "TorrentPlayer-$VERSION-macos-arm64.dmg" \
             "TorrentPlayer-$VERSION-macos-x64.dmg"; do
             if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$f" --clobber && [ -f "$f" ]; then

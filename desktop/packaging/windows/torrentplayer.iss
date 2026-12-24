@@ -1,9 +1,18 @@
 ; Torrent Player installer (Inno Setup 6). Per-user install, no admin needed.
-; Silent: TorrentPlayer-<v>-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
+; Silent: TorrentPlayer-<v>-windows-<arch>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
 ; Built by build.ps1:  ISCC /DAppVersion=2.6.0 /DSourceDir=<deploy folder> /DOutputDir=<dir> torrentplayer.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
+#endif
+#ifndef Arch
+  #define Arch "x64"
+#endif
+; x64 Windows, or Windows on ARM running x64 apps; the arm64 one only runs on ARM.
+#if Arch == "arm64"
+  #define Allowed "arm64"
+#else
+  #define Allowed "x64compatible"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\build\windows\TorrentPlayer"
@@ -28,14 +37,14 @@ DefaultDirName={autopf}\Torrent Player
 DefaultGroupName=Torrent Player
 DisableProgramGroupPage=yes
 DisableDirPage=auto
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#Allowed}
+ArchitecturesInstallIn64BitMode={#Allowed}
 UninstallDisplayName=Torrent Player
 UninstallDisplayIcon={app}\torrentplayer.exe
 CloseApplications=force
 RestartApplications=no
 OutputDir={#OutputDir}
-OutputBaseFilename=TorrentPlayer-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=TorrentPlayer-{#AppVersion}-windows-{#Arch}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

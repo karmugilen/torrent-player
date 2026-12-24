@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QUrl>
+#include <QSysInfo>
 
 class QNetworkReply;
 
@@ -51,7 +52,8 @@ public:
 
     static bool isNewer(const QString &candidate, const QString &installed);
     // What this kind of install needs from GitHub's "latest release" answer.
-    static Release parse(const QJsonObject &json, Kind kind);
+    // The file for this app's own kind of processor.
+    static Release parse(const QJsonObject &json, Kind kind, const QString &cpu = QSysInfo::buildCpuArchitecture());
 
 signals:
     void changed();

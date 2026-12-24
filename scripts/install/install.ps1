@@ -83,7 +83,7 @@ function Get-FileSha256 {
 }
 
 $Version = Resolve-Version
-Write-Host "Torrent Player desktop $Version (Windows x64)"
+Write-Host "Torrent Player desktop $Version (Windows)"
 
 $SetupName = "TorrentPlayer-$Version-windows-x64-setup.exe"
 $SumsName = 'SHA256SUMS-desktop.txt'
@@ -97,6 +97,12 @@ try {
     Write-Host "Fetching $SumsName…"
     Invoke-WebRequest -Uri (Get-AssetUrl -Version $Version -Name $SumsName) -OutFile $sumsPath -UseBasicParsing
     $sumsText = Get-Content -Path $sumsPath -Raw
+    # Windows on ARM: its own build when this release has one, else the x64 one, which runs there too.
+    $armName = "TorrentPlayer-$Version-windows-arm64-setup.exe"
+    if (($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') -and $sumsText.Contains($armName)) {
+        $SetupName = $armName
+        $setupPath = Join-Path $Work $SetupName
+    }
 
     Write-Host "Downloading $SetupName…"
     Invoke-WebRequest -Uri (Get-AssetUrl -Version $Version -Name $SetupName) -OutFile $setupPath -UseBasicParsing
