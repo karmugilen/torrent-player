@@ -1,4 +1,4 @@
-QT += core gui widgets qml quick quickcontrols2 network multimedia concurrent opengl
+QT += core gui widgets qml quick quickcontrols2 network concurrent opengl
 
 CONFIG += c++17 release
 TARGET = torrentplayer

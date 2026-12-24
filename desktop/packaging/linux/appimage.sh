@@ -32,7 +32,7 @@ export QMAKE
 
 mkdir -p "$TOOLS"
 base=https://github.com/linuxdeploy
-for tool in linuxdeploy/linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt/linuxdeploy-plugin-qt-x86_64.AppImage; do
+for tool in linuxdeploy/linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt/linuxdeploy-plugin-qt-x86_64.AppImage linuxdeploy-plugin-appimage/linuxdeploy-plugin-appimage-x86_64.AppImage; do
   file="$TOOLS/${tool#*/}"
   if [ ! -x "$file" ]; then
     curl -fsSL -o "$file.part" "$base/${tool%%/*}/releases/download/continuous/${tool#*/}"
@@ -83,7 +83,17 @@ rm -f "$NAME" "$NAME.zsync"
   -d "$PKG/torrentplayer.desktop" \
   -i "$PKG/torrentplayer.svg" \
   --custom-apprun "$ROOT/desktop/packaging/linux/AppRun" \
-  --plugin qt --output appimage
+  --plugin qt
+
+# The app always uses the Material style (Basic is what Material falls back to); the Qt
+# plugin packs every style, design-tool files and Qt's own translations of other modules.
+for style in FluentWinUI3 Fusion Imagine Universal; do
+  rm -rf "$APPDIR/usr/qml/QtQuick/Controls/$style" "$APPDIR"/usr/lib/libQt6QuickControls2"$style"*
+done
+rm -rf "$APPDIR/usr/qml/QtQuick/Controls/designer" "$APPDIR/usr/qml/QtQuick/NativeStyle"
+find "$APPDIR/usr/qml" \( -name '*.qmltypes' -o -name designer \) -prune -exec rm -rf {} +
+
+"$TOOLS/linuxdeploy-plugin-appimage-x86_64.AppImage" --appdir "$APPDIR"
 [ -s "$OUT/$NAME" ] || { echo "appimage: linuxdeploy did not write $NAME" >&2; exit 1; }
 [ -s "$OUT/$NAME.zsync" ] || { echo "appimage: no $NAME.zsync was written; is zsyncmake there?" >&2; exit 1; }
 grep -aqF "$UPDATE_INFO" "$OUT/$NAME" || { echo "appimage: $NAME has no update information" >&2; exit 1; }

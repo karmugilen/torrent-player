@@ -1,4 +1,4 @@
-QT += core gui widgets quick quickcontrols2 testlib network multimedia concurrent
+QT += core gui widgets quick quickcontrols2 testlib network concurrent
 unix:!macx: QT += dbus
 macx: LIBS += -framework IOKit -framework CoreFoundation
 CONFIG += c++17 testcase

@@ -5,12 +5,13 @@
 # Run from the repo root in a shell with the MSVC x64 environment (vcvars64 or
 # ilammy/msvc-dev-cmd) and Qt's bin directory on PATH, after building the engine:
 #   cargo build --release --locked --manifest-path engine-rs/Cargo.toml -p wt-engine --bin engine-host
-#   pwsh desktop/packaging/windows/build.ps1 -Version 2.6.0 -OutDir dist
-# Needs gh (GH_TOKEN) and 7z to fetch libmpv from shinchiro/mpv-winbuild-cmake,
-# cmake to build vulkan-1.dll (libmpv hard-imports it), and Inno Setup 6 (ISCC.exe).
+#   pwsh desktop/packaging/windows/build.ps1 -Version 2.6.0 -OutDir dist -MpvDir mpv-windows
+# Needs Inno Setup 6 (ISCC.exe).
 param(
     [Parameter(Mandatory)] [string] $Version,
-    [Parameter(Mandatory)] [string] $OutDir
+    [Parameter(Mandatory)] [string] $OutDir,
+    # What `desktop/packaging/mpv.sh <dir> windows` made (on Linux).
+    [Parameter(Mandatory)] [string] $MpvDir
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -76,79 +77,13 @@ function Write-MissingDependents([string] $StageDir, [string[]] $Binaries) {
     return $missing
 }
 
-# ---- libmpv: latest shinchiro dev package, plus an MSVC import library ----------
+# ---- libmpv from packaging/mpv.sh, plus an MSVC import library --------------------
 $Mpv = Join-Path $Work 'mpv'
-New-Item -ItemType Directory -Force "$Mpv\lib", "$Work\mpv-download" | Out-Null
-gh release download -R shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-x86_64-2*.7z' -D "$Work\mpv-download"
-# Prefer the baseline x86_64 build over x86_64-v3 (needs newer CPUs).
-$archive = Get-ChildItem "$Work\mpv-download\mpv-dev-x86_64-2*.7z" |
-    Where-Object { $_.Name -notmatch 'x86_64-v3-' } |
-    Select-Object -First 1
-if (-not $archive) { throw "no mpv-dev-x86_64 (non-v3) archive downloaded" }
-Write-Host "libmpv: $($archive.Name)"
-7z x -y "-o$Mpv" $archive.FullName | Out-Null
-if (-not (Test-Path "$Mpv\include\mpv\client.h")) { throw "no include/mpv/client.h in $($archive.Name)" }
-$dll = Get-ChildItem -Recurse "$Mpv\libmpv*.dll" | Select-Object -First 1
-if (-not $dll) { throw "no libmpv dll in $($archive.Name)" }
-$def = Get-ChildItem -Recurse "$Mpv\*.def" | Select-Object -First 1
-if (-not $def) {
-    # shinchiro mpv-dev no longer ships a .def; build one from the DLL for MSVC lib.exe.
-    $defPath = Join-Path $Mpv 'lib\mpv.def'
-    $names = [System.Collections.Generic.List[string]]::new()
-    foreach ($line in & dumpbin /nologo /exports $dll.FullName) {
-        if ($line -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$') {
-            $names.Add($Matches[1])
-        }
-    }
-    if ($names.Count -eq 0) { throw "dumpbin found no exports in $($dll.Name)" }
-    (@("LIBRARY $($dll.Name)", 'EXPORTS') + $names) | Set-Content -Encoding ascii $defPath
-    $def = Get-Item $defPath
-    Write-Host "generated $($names.Count) exports -> $($def.Name)"
-}
-lib /nologo "/def:$($def.FullName)" "/name:$($dll.Name)" "/out:$Mpv\lib\mpv.lib" /machine:x64
-Get-ChildItem -Recurse "$Mpv\libmpv.dll.a" | Copy-Item -Destination "$Mpv\lib"
-
-# Matching player package: companion DLLs (currently d3dcompiler_43.dll) that
-# libmpv/mpv expect beside the binary. Same release name with "mpv-dev-" dropped.
-$runtimeName = $archive.Name -replace '^mpv-dev-', 'mpv-'
-$runtimeDir = Join-Path $Work 'mpv-runtime'
-New-Item -ItemType Directory -Force $runtimeDir, "$Work\mpv-download" | Out-Null
-gh release download -R shinchiro/mpv-winbuild-cmake --pattern $runtimeName -D "$Work\mpv-download"
-$runtimeArchive = Get-ChildItem "$Work\mpv-download\$runtimeName" | Select-Object -First 1
-if (-not $runtimeArchive) { throw "no matching runtime package $runtimeName" }
-Write-Host "mpv runtime: $($runtimeArchive.Name)"
-7z x -y "-o$runtimeDir" $runtimeArchive.FullName | Out-Null
-$runtimeDlls = @(Get-ChildItem -Recurse "$runtimeDir\*.dll")
-Write-Host "runtime DLLs: $($runtimeDlls.Name -join ', ')"
-
-# ---- vulkan-1.dll: libmpv hard-imports it (not delay-loaded) since ~20260808.
-# GPU drivers normally install the loader; GitHub-hosted Windows runners and
-# machines without a Vulkan ICD do not have one. Upstream mpv ships it too.
-$VulkanSdk = '1.4.309.0'
-$VulkanTag = "vulkan-sdk-$VulkanSdk"
-$VkWork = Join-Path $Work 'vulkan'
-New-Item -ItemType Directory -Force $VkWork | Out-Null
-foreach ($repo in 'Vulkan-Headers', 'Vulkan-Loader') {
-    $url = "https://github.com/KhronosGroup/$repo/archive/refs/tags/$VulkanTag.tar.gz"
-    $tar = Join-Path $VkWork "$repo.tar.gz"
-    Write-Host "fetch $repo $VulkanTag"
-    Invoke-WebRequest -Uri $url -OutFile $tar
-    tar -xzf $tar -C $VkWork
-}
-$headersSrc = Join-Path $VkWork "Vulkan-Headers-$VulkanTag"
-$loaderSrc = Join-Path $VkWork "Vulkan-Loader-$VulkanTag"
-$vkPrefix = Join-Path $VkWork 'prefix'
-$hdrBuild = Join-Path $headersSrc '_build'
-$loaderBuild = Join-Path $loaderSrc '_build'
-cmake -S $headersSrc -B $hdrBuild -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$vkPrefix"
-cmake --build $hdrBuild --config Release
-cmake --install $hdrBuild --config Release
-cmake -S $loaderSrc -B $loaderBuild -DCMAKE_BUILD_TYPE=Release `
-    "-DVULKAN_HEADERS_INSTALL_DIR=$vkPrefix" -DBUILD_TESTS=OFF -DUPDATE_DEPS=OFF
-cmake --build $loaderBuild --config Release
-$vulkanDll = Get-ChildItem -Recurse "$loaderBuild\vulkan-1.dll" | Select-Object -First 1
-if (-not $vulkanDll) { throw "cmake did not produce vulkan-1.dll under $loaderBuild" }
-Write-Host "vulkan-1.dll: $($vulkanDll.FullName)"
+New-Item -ItemType Directory -Force $Mpv | Out-Null
+Copy-Item -Recurse "$((Resolve-Path $MpvDir).Path)\*" $Mpv
+$dll = Get-Item "$Mpv\bin\libmpv-2.dll"
+if (-not (Test-Path "$Mpv\include\mpv\client.h")) { throw "no include/mpv/client.h in $MpvDir" }
+lib /nologo "/def:$Mpv\lib\mpv.def" "/name:$($dll.Name)" "/out:$Mpv\lib\mpv.lib" /machine:x64
 
 # ---- the Qt app -------------------------------------------------------------------
 $Build = Join-Path $Work 'app'
@@ -162,7 +97,7 @@ Pop-Location
 $exe = Get-ChildItem -Recurse "$Build\torrentplayer.exe" | Select-Object -First 1
 if (-not $exe) { throw 'torrentplayer.exe was not built' }
 
-# ---- deploy folder: app, Qt, MSVC runtime, libmpv, vulkan, engine, GeoIP ------------
+# ---- deploy folder: app, Qt, MSVC runtime, libmpv, engine, GeoIP ------------
 $Stage = Join-Path $Work 'TorrentPlayer'
 New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item $exe.FullName $Stage
@@ -171,10 +106,15 @@ $crt = Get-ChildItem -Directory "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" | 
 if (-not $crt) { throw "no MSVC runtime under VCToolsRedistDir ($env:VCToolsRedistDir)" }
 Copy-Item "$($crt.FullName)\*.dll" $Stage
 Copy-Item $dll.FullName $Stage
-Copy-Item $vulkanDll.FullName $Stage
-foreach ($rd in $runtimeDlls) {
-    Copy-Item $rd.FullName $Stage -Force
+# Material is the only style the app uses (with Basic, its fallback). It draws with the
+# graphics driver's OpenGL (AA_UseDesktopOpenGL), so not the software one or Direct3D's compilers.
+foreach ($unused in 'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll', 'qmltooling') {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$Stage\$unused"
 }
+foreach ($style in 'FluentWinUI3', 'Fusion', 'Imagine', 'Universal', 'Windows') {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$Stage\qml\QtQuick\Controls\$style", "$Stage\Qt6QuickControls2$style*.dll"
+}
+Get-ChildItem -Recurse "$Stage\qml" -Filter '*.qmltypes' | Remove-Item -Force
 Copy-Item "$Root\engine-rs\target\release\engine-host.exe" $Stage
 Copy-Item "$Root\android\app\src\main\assets\geoip-country-*.bin" $Stage
 Copy-Item "$Root\desktop\LICENSE" "$Stage\LICENSE.txt"
@@ -183,7 +123,6 @@ if (-not (Test-Path "$Stage\platforms\qwindows.dll")) {
     throw "windeployqt did not install platforms\qwindows.dll"
 }
 if (-not (Test-Path "$Stage\$($dll.Name)")) { throw "libmpv $($dll.Name) missing from stage" }
-if (-not (Test-Path "$Stage\vulkan-1.dll")) { throw 'vulkan-1.dll missing from stage' }
 
 $stagedExe = Join-Path $Stage 'torrentplayer.exe'
 $stagedMpv = Join-Path $Stage $dll.Name

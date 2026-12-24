@@ -12,7 +12,6 @@
 #include "series.h"
 
 class Engine;
-class QVideoSink;
 class Settings;
 class Policy;
 
@@ -144,7 +143,6 @@ public:
     Q_INVOKABLE void savePosition(const QString &key, int fileIndex, qint64 positionMs, qint64 durationMs = -1);
     // The player learned the video's length (used for the resume byte hint).
     Q_INVOKABLE void setPlaybackDuration(const QString &key, int fileIndex, qint64 durationMs);
-    Q_INVOKABLE void captureThumbnail(const QString &key, QObject *videoSink);
     // Where the home card's picture goes; a frame saved there is picked up on the next poll.
     Q_INVOKABLE QString thumbnailPath(const QString &key) const;
     // Where a fully downloaded file is on disk, or empty while it isn't.

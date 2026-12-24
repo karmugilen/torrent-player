@@ -77,10 +77,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libmpv-dev pkg-config libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
+            pkg-config nasm ninja-build cmake gperf autoconf automake libtool python3-pip \
+            libgbm-dev libdrm-dev libva-dev libpulse-dev libasound2-dev libfontconfig-dev zlib1g-dev \
+            libx11-dev libxext-dev libxrandr-dev libxss-dev libxpresent-dev libwayland-dev \
+            libexpat1-dev libffi-dev libxml2-dev zsync libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \
             libfontconfig1 libdbus-1-3 file patchelf librsvg2-bin
+          pip3 install --user 'meson>=1.3,<2' jinja2
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: mpv-linux
+          key: mpv-linux-${{ hashFiles('desktop/packaging/mpv.sh', 'android/mpv/build.sh') }}
+      - name: libmpv
+        run: desktop/packaging/mpv.sh mpv-linux linux
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -93,18 +104,18 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          modules: qtmultimedia
           cache: true
       - name: App
         run: |
           mkdir -p desktop/build
           install -m755 engine-rs/target/release/engine-host desktop/build/engine-host
+          export PKG_CONFIG_PATH="$PWD/mpv-linux/lib/pkgconfig"
           cd desktop/build
           printf '#define APP_VERSION "%s"\n' "$VERSION" >app_version.h
           qmake ../torrentplayer.pro
           make -j"$(nproc)"
       - name: AppImage
-        run: desktop/packaging/linux/appimage.sh "$VERSION" dist
+        run: LD_LIBRARY_PATH="$PWD/mpv-linux/lib:${LD_LIBRARY_PATH:-}" desktop/packaging/linux/appimage.sh "$VERSION" dist
       - name: Smoke test
         run: QT_QPA_PLATFORM=offscreen "dist/TorrentPlayer-$VERSION-linux-x86_64.AppImage" --appimage-extract-and-run --version
       - name: Attach to the release
@@ -129,7 +140,7 @@ jobs:
       - name: Packages
         run: |
           pacman -Syu --noconfirm --needed git github-cli rust \
-            qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-wayland qt6-svg \
+            qt6-base qt6-declarative qt6-wayland qt6-svg \
             xdg-desktop-portal ffmpeg mpv
           useradd -m builder
       - uses: actions/checkout@v4
@@ -150,8 +161,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" "desktop/pkgbuild/torrentplayer-$VERSION-1-x86_64.pkg.tar.zst" -R "$GITHUB_REPOSITORY" --clobber
 
-  windows:
+  # libmpv-2.dll is cross-built on Linux; the windows job links and packs it.
+  mpv-windows:
     needs: prepare
+    if: ${{ !inputs.platforms || contains(inputs.platforms, 'windows') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: mpv-windows
+          key: mpv-windows-${{ hashFiles('desktop/packaging/mpv.sh', 'android/mpv/build.sh') }}
+      - name: libmpv
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 pkg-config nasm ninja-build cmake \
+            gperf autoconf automake libtool python3-pip python3-jinja2
+          pip3 install --user --break-system-packages 'meson>=1.3,<2'
+          PATH="$HOME/.local/bin:$PATH" desktop/packaging/mpv.sh mpv-windows windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mpv-windows
+          path: |
+            mpv-windows/bin/libmpv-2.dll
+            mpv-windows/lib/mpv.def
+            mpv-windows/include/mpv
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    needs: [prepare, mpv-windows]
     if: ${{ !inputs.platforms || contains(inputs.platforms, 'windows') }}
     runs-on: windows-2022
     env:
@@ -175,13 +216,16 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          modules: qtmultimedia
           cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: mpv-windows
+          path: mpv-windows
       - name: App, portable zip and installer
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: desktop/packaging/windows/build.ps1 -Version $env:VERSION -OutDir dist
+        run: desktop/packaging/windows/build.ps1 -Version $env:VERSION -OutDir dist -MpvDir mpv-windows
       - name: Attach to the release
         shell: bash
         env:
@@ -227,7 +271,6 @@ jobs:
           host: mac
           target: desktop
           arch: clang_64
-          modules: qtmultimedia
           cache: true
       - name: App and dmg
         run: desktop/packaging/macos/package.sh "$VERSION" "${{ matrix.arch }}" dist

@@ -34,7 +34,7 @@ gh run watch -R karmugilen/torrent-player "$(gh run list -R karmugilen/torrent-p
 
 | File | Built on | Notes |
 |---|---|---|
-| `TorrentPlayer-V-linux-x86_64.AppImage` | ubuntu-22.04, Qt 6.8 (aqt), libmpv from Ubuntu | linuxdeploy + plugin-qt; runs on glibc 2.35+ |
+| `TorrentPlayer-V-linux-x86_64.AppImage` | ubuntu-22.04, Qt 6.8 (aqt), own libmpv | linuxdeploy + plugin-qt; runs on glibc 2.35+ |
 | `TorrentPlayer-V-linux-x86_64.AppImage.zsync` | same | Lets AppImage updaters download only the changed parts; keep it on the same release as the AppImage |
 | `torrentplayer-V-1-x86_64.pkg.tar.zst` | `archlinux:base-devel` container | `desktop/pkgbuild/PKGBUILD`, `pacman -U` it |
 | `TorrentPlayer-V-windows-x64-setup.exe` | windows-2022, MSVC, Qt 6.8 | Inno Setup, per-user, no admin; `/VERYSILENT /SUPPRESSMSGBOXES` |
@@ -43,10 +43,9 @@ gh run watch -R karmugilen/torrent-player "$(gh run list -R karmugilen/torrent-p
 | `TorrentPlayer-V-macos-x64.dmg` | macos-15-intel | Intel Macs |
 | `SHA256SUMS-desktop.txt` | | `sha256sum -c SHA256SUMS-desktop.txt --ignore-missing` |
 
-libmpv comes from Ubuntu (AppImage), Arch (package), shinchiro/mpv-winbuild-cmake
-(Windows, the newest non-v3 `mpv-dev-x86_64-*.7z`, plus companion DLLs from the
-matching `mpv-x86_64-*.7z` and a built `vulkan-1.dll` — recent libmpv hard-imports
-the Vulkan loader) and Homebrew (macOS). The macOS builds need at least the macOS
+libmpv is built from source by `desktop/packaging/mpv.sh` for the AppImage and Windows
+(the versions the Android app uses, one file with FFmpeg inside; the Windows DLL is
+cross-built on Linux in the `mpv-windows` job), and comes from Arch (package) and Homebrew (macOS). The macOS builds need at least the macOS
 version of the runner that built them (Homebrew bottles target it): macOS 14 on
 Apple silicon, macOS 15 on Intel. GitHub retired its macos-13 image in December
 2025, so macos-15-intel is the oldest Intel runner left.
@@ -88,7 +87,7 @@ The apps are not signed with a paid certificate, so each OS warns once.
 ## Only CI can confirm
 
 These parts were checked with actionlint and shellcheck and dry-read, but only run
-on GitHub's runners: the Windows build (MSVC, mpv.lib from the DLL exports via dumpbin, windeployqt,
+on GitHub's runners: the Windows build (MSVC, linking the cross-built libmpv, windeployqt,
 Inno Setup), the macOS bundle (macdeployqt, dylibbundler, ad-hoc signing, hdiutil),
 the aqt Qt 6.8 install on each OS, and the Arch container job. The AppImage script
 has been run locally on Arch.

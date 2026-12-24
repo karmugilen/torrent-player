@@ -21,8 +21,6 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
-#include <QVideoFrame>
-#include <QVideoSink>
 #include <QtConcurrent>
 
 #include "platform.h"
@@ -752,22 +750,6 @@ void Library::finishThumbnail(const QString &key, const QString &path) {
     QFile::remove(final);
     if (QFile::rename(path, final)) {
         e->thumbnail = final;
-        save();
-        touch(key);
-    }
-}
-
-void Library::captureThumbnail(const QString &key, QObject *videoSink) {
-    Entry *e = find(key);
-    auto *sink = qobject_cast<QVideoSink *>(videoSink);
-    if (!e || !sink || !e->thumbnail.isEmpty())
-        return;
-    const QImage image = sink->videoFrame().toImage();
-    if (image.isNull())
-        return;
-    const QString path = thumbnailPath(key);
-    if (image.scaledToWidth(qMin(640, image.width()), Qt::SmoothTransformation).save(path, "JPG", 85)) {
-        e->thumbnail = path;
         save();
         touch(key);
     }
