@@ -1,26 +1,23 @@
 <p align="center">
-  <img src="fastlane/metadata/android/en-US/images/featureGraphic.png" width="100%" alt="Torrent Player: ad-free downloader and player. No ads, no tracking, open source." />
+  <img src="docs/images/readme/hero.svg" width="100%" alt="Torrent Player. Press play. It’s already streaming." />
 </p>
 
 <p align="center">
-  <strong>Stream and download torrents on your phone, tablet or Android TV, with a native Rust engine built for fast seeking.</strong><br>
-  <sub>No ads · No tracking · Open source</sub>
+  Stream and download torrents on your phone, tablet, TV or computer.<br>
+  Free. Open source. No ads.
 </p>
 
 <p align="center">
-  <a href="https://f-droid.org/packages/webtor.app/"><img src="https://img.shields.io/badge/F--Droid-available-1976D2?style=flat-square&logo=f-droid&logoColor=white" alt="Available on F-Droid"></a>
-  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/v/release/karmugilen/torrent-player?style=flat-square&color=orange" alt="Latest release"></a>
-  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/downloads/karmugilen/torrent-player/total?style=flat-square&color=success" alt="Downloads"></a>
-  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://img.shields.io/github/stars/karmugilen/torrent-player?style=flat-square&color=yellow" alt="GitHub stars"></a>
-  <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+"></a>
-  <a href="engine-rs"><img src="https://img.shields.io/badge/Engine-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust engine"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2B%20MPL--2.0-blue.svg?style=flat-square" alt="License: MIT, engine MPL-2.0"></a>
+  <a href="https://f-droid.org/packages/webtor.app/"><img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" height="60" alt="Get it on F-Droid"></a>
+  <a href="https://github.com/karmugilen/torrent-player/releases/latest"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" height="60" alt="Get it on GitHub"></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/karmugilen/torrent-player"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" height="60" alt="Get it on Obtainium"></a>
 </p>
 
 <p align="center">
-  <a href="https://f-droid.org/packages/webtor.app/"><img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" height="64" alt="Get it on F-Droid"></a>
-  <a href="https://github.com/karmugilen/torrent-player/releases/latest"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" height="64" alt="Get it on GitHub"></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/karmugilen/torrent-player"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" height="64" alt="Get it on Obtainium"></a>
+  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/v/release/karmugilen/torrent-player?style=flat-square&labelColor=2b1546&color=2b1546" alt="Latest release"></a>
+  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/downloads/karmugilen/torrent-player/total?style=flat-square&labelColor=2b1546&color=2b1546" alt="Downloads"></a>
+  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://img.shields.io/github/stars/karmugilen/torrent-player?style=flat-square&labelColor=2b1546&color=2b1546" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2B%20MPL--2.0-2b1546?style=flat-square&labelColor=2b1546" alt="License: MIT, engine MPL-2.0"></a>
 </p>
 
 <p align="center">
@@ -33,41 +30,65 @@
 </p>
 
 <p align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="30%" alt="Ad-Free Torrent Player: no ads, no tracking, open source" />
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="30%" alt="Watch while downloading" />
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="30%" alt="Download just the files you need" />
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/tour.png" />
+    <img src="docs/images/readme/tour.gif" width="100%" alt="Tour of the app: your library, adding a magnet, watching while it downloads, the live swarm and playback settings" />
+  </picture>
 </p>
 <p align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="30%" alt="See the swarm live: peer map and piece grid" />
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="30%" alt="Every peer in real time" />
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/6.png" width="30%" alt="Your player, your way: built-in mpv or your favorite app" />
-</p>
-<p align="center">
-  <sub>Shown with <i>Big Buck Bunny</i> and <i>Sintel</i> (&copy; Blender Foundation, CC BY 3.0). Peer IP addresses are hidden.</sub>
+  <sub>Real app screens, shown with <i>Big Buck Bunny</i> and <i>Sintel</i> (&copy; Blender Foundation, CC BY 3.0). Peer IP addresses are hidden.</sub>
 </p>
 
 ---
 
 ## Why Torrent Player
 
-- **Watch right away.** Open a magnet and start playing in the built-in player, or in VLC, mpv, Just Player or any other video player, while the torrent is still downloading.
-- **Seeking that keeps up.** Jump anywhere in a video and Torrent Player fetches that spot first, sends late blocks to faster peers and pulls MP4/MKV keyframes ahead.
-- **Direct Play.** Stream from a bounded RAM cache without filling your storage. Only a small verified startup cache is kept on disk.
-- **Modern swarm.** BitTorrent 2.0, BEP 55 hole punching over IPv4 and IPv6, WebTorrent peers, DHT, PEX and LSD, all in one native Rust engine.
-- **Phone, tablet and TV.** One app for touch screens and Android TV / Google TV with a D-pad, plus desktop builds for Linux, Windows and macOS.
-- **Private by design.** No ads, no accounts, no telemetry. The GitHub APK and the F-Droid build carry the same signature.
+<p align="center">
+  <img src="docs/images/readme/specs.svg" width="100%" alt="Zero ads and zero tracking. RAM cache up to 1 GiB. BitTorrent v1 and v2. Playback speed from 0.25 to 4 times." />
+</p>
+
+- **Watch right away.** Open a magnet and play it while it downloads, in the built-in player or in VLC, mpv, Just Player or any other video player.
+- **Keep your storage free.** Direct Play streams from a bounded RAM cache, with only a small verified startup cache on disk.
+- **Reach more peers.** BitTorrent 2.0, WebTorrent peers, DHT, PEX, LSD and hole punching over IPv4 and IPv6, in one native Rust engine.
+- **Use it anywhere.** Phones, tablets and Android TV / Google TV, plus desktop builds for Linux, Windows and macOS.
+- **Stay private.** No ads, no accounts, no telemetry.
+
+<p align="center">
+  <img src="docs/images/readme/seek.svg" width="100%" alt="Seek bar animation: when you jump, requests for the old spot stop and the new spot is fetched first, then what comes next" />
+</p>
 
 ---
 
 ## Features
 
-### Adding torrents
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/images/readme/add.gif" width="100%" alt="Adding a magnet: preview, file list, then Download or Direct Play" /></td>
+    <td width="33%" align="center"><img src="docs/images/readme/swarm.gif" width="100%" alt="Swarm map of peer countries, hole punching counts and the piece grid" /></td>
+    <td width="33%" align="center"><img src="docs/images/readme/peers.gif" width="100%" alt="Connected peers grouped by protocol, with client and country" /></td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><strong>Only what you want.</strong><br><sub>Preview a magnet, tick files or episodes, then save or watch.</sub></td>
+    <td align="center" valign="top"><strong>The swarm, live.</strong><br><sub>Offline world map and a live grid of every piece.</sub></td>
+    <td align="center" valign="top"><strong>Every peer.</strong><br><sub>Client, country and transfer for each connection.</sub></td>
+  </tr>
+</table>
+
+Open a section for the full list.
+
+<details>
+<summary><strong>Adding torrents</strong></summary>
+
 - Paste a magnet, open a `.torrent` file, share one from another app, or open an `http(s)` link ending in `.torrent`.
 - Links are fetched in the background (up to 8 MiB). Plain `http://` links are retried over HTTPS on the same host.
 - Choose exactly which files, episodes or extras to download from multi-file torrents.
 - Adding a torrent that is already in your library opens that entry instead of creating a duplicate.
 
-### Playing
+</details>
+
+<details>
+<summary><strong>Playing</strong></summary>
+
 - **Built-in video player** (since 2.4.4), included in the app:
   - **Seek bar** shows what the player has buffered, with download progress as a number below it. Dragging fetches the new spot from the torrent first, and the pop-up says if it still has to buffer.
   - **Gestures:** swipe left for brightness and right for volume, swipe sideways to seek, double tap to skip, hold for 2x and slide to pick 0.25x–4x.
@@ -84,7 +105,11 @@
 - **Focus on what you watch:** while a player is open, requests go to that file first.
 - **Two delivery modes:** *Stream* (default, fastest seeking) or *File proxy* for players that cannot open a stream.
 
-### Downloading and storage
+</details>
+
+<details>
+<summary><strong>Downloading and storage</strong></summary>
+
 - Save to `Downloads/Webtor` or any folder you choose, including an SD card. Free space is shown for that volume.
 - Pick Download or Direct Play as the default, and choose either one when adding a torrent.
 - RAM cache is set automatically (64–512 MiB, based on available memory) or by hand from 16 MiB to 1 GiB.
@@ -92,73 +117,93 @@
 - **No library mode** (Settings) to keep no saved history, tombstones, or per-torrent track preferences on disk, plus **JSON export/import** for settings and library magnet links.
 - No “All files access” permission is needed.
 
-### Sharing back
-- Completed downloads seed by default until a share ratio of **2×** or **3 hours** (new installs). **∞** ratio and **Forever** time are available. Upload while downloading is unlimited; Wi‑Fi-only seeding defaults off. Change any of this in Settings → Seeding.
+</details>
+
+<details>
+<summary><strong>Sharing back</strong></summary>
+
+- Completed downloads seed by default until a share ratio of **2×** or **3 hours** (new installs). **∞** ratio and **Forever** time are available. Upload while downloading is unlimited; Seeding runs on Wi‑Fi only by default (Ethernet counts as Wi‑Fi). Change any of this in Settings → Seeding.
 - While you watch, Direct Play uploads to other peers in the swarm, so clients that reward uploaders send to you sooner.
 
-### Battery and background
+</details>
+
+<details>
+<summary><strong>Battery and background</strong></summary>
+
 - A quiet foreground notification keeps transfers alive and offers **Stop**. During Direct Play it is shown at minimum importance, with no status bar icon.
 - Direct Play stops on its own after the player has been closed for a time you set.
 - Optional pause on low battery, and a choice of any network, Wi-Fi or unmetered only.
 - Background work is sized to your CPU, and the UI updates from engine events instead of polling.
 
-### Swarm insight
+</details>
+
+<details>
+<summary><strong>Swarm insight</strong></summary>
+
 - A live world map of approximate peer countries, using a bundled offline DB-IP database (no lookups leave the phone).
 - A piece heat grid and a device → protocol → peer diagram.
 - Per-torrent counts of BitTorrent v1 and v2 peers, hole-punched peers and BEP 55 activity.
 
-### Look and feel
+</details>
+
+<details>
+<summary><strong>Look and feel</strong></summary>
+
 - Works on phones, tablets (split-screen player) and Android TV / Google TV (Leanback launcher, D-pad navigation, overscan-safe layout).
 - Material You colors from your wallpaper on Android 12+, light or dark mode, and four themes: Aero, Antiquity, Retro and Wada.
 - Settings uses a **hub → subpages** layout with grouped cards for Playback, Appearance, Storage, Seeding, and Maintenance.
+
+</details>
 
 ---
 
 ## Installation
 
-| Source | Link |
+### Android and Android TV
+
+| Get it from | Good to know |
 | --- | --- |
-| F-Droid | [f-droid.org/packages/webtor.app](https://f-droid.org/packages/webtor.app/) |
-| GitHub | [Latest release APK](https://github.com/karmugilen/torrent-player/releases/latest) |
-| Obtainium | [Add to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/karmugilen/torrent-player) for automatic updates from GitHub |
+| [F-Droid](https://f-droid.org/packages/webtor.app/) | Rebuilt from source by F-Droid. New versions can arrive later than on GitHub. |
+| [GitHub](https://github.com/karmugilen/torrent-player/releases/latest) | Newest version first. |
+| [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/karmugilen/torrent-player) | Automatic updates from GitHub. |
 
-F-Droid and GitHub builds are signed with the same key (`CN=Torrent Player`), so either one updates the other in place.
+F-Droid and GitHub builds are signed with the same key, so either one updates the other in place. Requires Android 8.0 or newer.
 
-Or install a downloaded APK from a computer:
+**Which GitHub APK?** If unsure, take `universal`.
 
-```bash
-adb install -r torrent-player-<version>-universal.apk
-```
+| File | For |
+| --- | --- |
+| `torrent-player-<version>-universal.apk` | Any ARM phone or TV |
+| `torrent-player-<version>.apk` | 64-bit (`arm64-v8a`), a smaller download for modern devices |
+| `torrent-player-<version>-armeabi-v7a.apk` | 32-bit (`armeabi-v7a`), for older Android 8/9 TV boxes and phones |
 
-GitHub releases attach three Android APKs:
-- `torrent-player-<version>-universal.apk` — works on both 64-bit and 32-bit ARM phones and TVs (easiest choice if unsure)
-- `torrent-player-<version>.apk` — 64-bit (`arm64-v8a`), smaller download for modern phones and TVs (matches F-Droid byte for byte)
-- `torrent-player-<version>-armeabi-v7a.apk` — 32-bit (`armeabi-v7a`), smaller download for older Android 8/9 TV boxes and phones
-
-- Package: `webtor.app`, `arm64-v8a` and `armeabi-v7a`
-- Requires Android 8.0 (API 26) or newer; targets Android 16 (API 36) with 16 KB page support on 64-bit.
-
-### Install on your computer
-
-Desktop builds (Linux, Windows, macOS) ship as assets on the same GitHub release as the Android APK ([releases](https://github.com/karmugilen/torrent-player/releases)). One-line installers:
-
-**Linux / macOS**
+### Linux
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/karmugilen/torrent-player/karmugilen/rust-engine/scripts/install/install.sh | sh
 ```
 
-On Arch Linux the script installs the `.pkg.tar.zst` with `pacman -U` (or you can use `yay -S torrentplayer-bin` once the AUR package is published). Elsewhere it installs the AppImage under `~/.local/bin/torrentplayer` and a desktop entry. Uninstall with the same script and `--uninstall`.
+On Arch Linux this installs the `.pkg.tar.zst` with `pacman -U`. Elsewhere it installs the AppImage as `~/.local/bin/torrentplayer` with a desktop entry.
 
-**Windows** (PowerShell)
+### Windows
+
+In PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/karmugilen/torrent-player/karmugilen/rust-engine/scripts/install/install.ps1 | iex
 ```
 
-That downloads the per-user Inno Setup installer (`TorrentPlayer-*-windows-x64-setup.exe`) and runs it silently (`/VERYSILENT /SUPPRESSMSGBOXES`). A portable zip is also attached to the release.
+This runs the per-user installer silently. A portable zip is on the [releases page](https://github.com/karmugilen/torrent-player/releases/latest).
 
-Manual downloads and checksums: `SHA256SUMS-desktop.txt` on the release. See [`desktop/README.md`](desktop/README.md) and [`desktop/aur/README.md`](desktop/aur/README.md) for building from source and the AUR package.
+### macOS (Apple silicon)
+
+Release 2.8.4 has no macOS build, so pin 2.8.3:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/karmugilen/torrent-player/karmugilen/rust-engine/scripts/install/install.sh | TORRENTPLAYER_VERSION=2.8.3 sh
+```
+
+To uninstall on Linux or macOS, run the same script with `--uninstall`. Checksums are in `SHA256SUMS-desktop.txt` on each release. To build the desktop app yourself, see [`desktop/README.md`](desktop/README.md).
 
 ---
 
@@ -176,7 +221,7 @@ Manual downloads and checksums: `SHA256SUMS-desktop.txt` on the release. See [`d
 
 Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretorrent), [Transmission for Android](https://github.com/AndreyPavlenko/transmissionbtc) and [Transdroid](https://github.com/erickok/transdroid). Each app was checked against its own code or documentation (November 2026).
 
-<details open>
+<details>
 <summary><strong>Features</strong></summary>
 
 ✅ supported &nbsp;·&nbsp; ❌ not supported
@@ -244,20 +289,12 @@ Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretor
 
 ## Under the hood
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     Android app (Kotlin)                    │
-│    Jetpack Compose · Material 3 · foreground service        │
-│    library · storage · external-player intents              │
-└──────────────────────────────┬──────────────────────────────┘
-                               │ in-process JNI: commands and events
-┌──────────────────────────────▼──────────────────────────────┐
-│                 Torrent engine (Rust, engine-rs)            │
-│   wt-types → wt-meta → wt-wire / wt-discovery → wt-core     │
-│                       → wt-engine (libengine.so)            │
-│   TCP · uTP · WebRTC · DHT · PEX · LSD · BEP 55 · BEP 52    │
-└─────────────────────────────────────────────────────────────┘
-```
+<p align="center">
+  <img src="docs/images/readme/engine.svg" width="100%" alt="The swarm feeds the Rust engine, which streams to your player and writes to storage or RAM. The Android app controls the engine over JNI." />
+</p>
+
+<details>
+<summary><strong>How the app, engine and releases work</strong></summary>
 
 **Android app** (`android/app`, `android/core`)
 - Owns the foreground service, notifications, player intents, library and folder storage.
@@ -274,6 +311,10 @@ Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretor
 **Reproducible releases**
 - Every published APK is built inside F-Droid’s own build image by `scripts/fdroid-release.sh`, signed, and checked with F-Droid’s `verify_apks`.
 - F-Droid rebuilds the same tag and publishes only when its build matches the GitHub APK byte for byte (see [`webtor.app.yml`](webtor.app.yml)).
+
+- Package `webtor.app`, targeting Android 16 (API 36) with 16 KB page support on 64-bit.
+
+</details>
 
 More detail: [Direct Play](docs/DIRECT_PLAY.md) · [Signing](docs/SIGNING.md) · [F-Droid submission](docs/FDROID_SUBMISSION.md) · [Privacy](PRIVACY.md)
 
@@ -373,6 +414,10 @@ Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player
 - **2.8.4**: Full 32-bit ARM (`armeabi-v7a`) support for older Android 8/9 TV boxes and devices (NEON-accelerated built-in player + 64-bit file offsets for >2 GB torrents), plus `universal` and `armeabi-v7a` GitHub APKs and dual-ABI Google Play bundles.
 - **2.8.3**: Non-blocking player teardown, audio focus / headphone unplug / Bluetooth & lock-screen MediaSession controls, seamless refresh-rate matching (Android 11+), automatic 20-second bookmark saves, No library mode, JSON settings & magnet backup, Thai torrent/file name decoding, and lower battery use.
 - **2.8.2**: Re-release of 2.8.1 for F-Droid reproducible build verification.
+
+<details>
+<summary><strong>Older versions</strong></summary>
+
 - **2.8.1**: Thai subtitles in the built-in player (bundled Roboto + Noto Sans Thai font, ASS Thai fonts, Windows-874 / TIS-620 conversion). Thanks to attajak.
 - **2.8.0**: Android TV / Google TV (Leanback, D-pad, overscan-safe layout), tablet split-screen player, optional Tracker DNS, Wi-Fi-only seeding on by default.
 - **2.7.0**: Settings hub → subpages with grouped Playback / Appearance / Storage / Seeding. New installs seed **2× for 3 hours** (∞ and Forever available); Wi‑Fi-only seeding defaults off; unlimited upload while downloading. Details: Delete near the player, tap a video row to play; Big/Small home. **Desktop:** smooth touchpad scrolling, swarm map, library filters, PiP, engine restart and download notifications (Linux / Windows / macOS).
@@ -386,20 +431,17 @@ Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player
 - **2.4.1**: `.torrent` files and download links, free space shown per volume (including SD cards), tidier settings.
 - **2.4.0**: The Rust engine replaces Go, with faster seek scheduling.
 
+</details>
+
 ---
 
 ## Star history
 
 <p align="center">
-  <a href="https://star-history.com/#karmugilen/torrent-player&Date">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=karmugilen/torrent-player&type=Date&theme=dark" />
-      <img src="https://api.star-history.com/svg?repos=karmugilen/torrent-player&type=Date" width="600" alt="Star history of Torrent Player" />
-    </picture>
-  </a>
+  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://karmugilen.github.io/torrent-player/stars.svg" width="100%" alt="Animated chart of GitHub stars over time, with total stars and downloads" /></a>
 </p>
 
-If Torrent Player is useful to you, a star helps others find it.
+If Torrent Player is useful to you, a star helps others find it. The chart updates itself.
 
 ---
 

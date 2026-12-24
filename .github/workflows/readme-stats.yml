@@ -1,0 +1,42 @@
+# Redraws the star chart in the README and publishes it with GitHub Pages at
+# https://karmugilen.github.io/torrent-player/stars.svg
+# It never commits, tags or creates branches. Pages must use "GitHub Actions" as its source.
+name: README stats
+
+on:
+  watch:
+    types: [started] # someone starred the repo
+  schedule:
+    - cron: "17 3 * * *" # daily, for downloads and removed stars
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: readme-stats
+  cancel-in-progress: true
+
+jobs:
+  chart:
+    if: github.repository == 'karmugilen/torrent-player'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/readme-graphics
+      - name: Draw the chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/readme-graphics/stars.py site/stars.svg
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
