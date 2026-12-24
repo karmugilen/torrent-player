@@ -103,7 +103,9 @@ import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -404,6 +406,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         return super.dispatchTouchEvent(ev)
     }
 
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         detailKey = if (isTv) null else intent.getStringExtra("detail_key")
@@ -439,6 +442,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        getSystemService(android.hardware.display.DisplayManager::class.java).registerDisplayListener(screenTurned, null)
         // Save playback position every 10 s in PiP and every 20 s during normal playback so a crash
         // or OS process kill never loses more than a few seconds.
         lifecycleScope.launch {
@@ -478,7 +482,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 androidx.compose.foundation.layout.BoxWithConstraints(
                     Modifier.fillMaxSize()
                         .background(if (full) Color.Black else MaterialTheme.colorScheme.background)
-                        .then(if (full) Modifier else Modifier.background(Color.Black).statusBarsPadding())
+                        // The bar's room is kept even while it is hidden: coming back from PiP the
+                        // video must not start under it and then jump down.
+                        .then(if (full) Modifier else Modifier.background(Color.Black)
+                            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility))
                         .clipToBounds(),
                 ) {
                     val playerH = constraints.maxWidth * 9f / 16f
@@ -512,10 +519,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                     surface = { SurfaceView(it).apply {
                                         holder.addCallback(surfaceCallback)
                                         videoView = this
-                                        // Keep the PiP hint on the video's real place on screen.
-                                        addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
-                                            if (l != ol || t != ot || r != or || b != ob) updatePip()
-                                        }
+                                        // Keep the PiP hint on the video's real place on screen. A layout
+                                        // listener is not enough: it misses the parent moving (status bar
+                                        // back after PiP, page scroll), and PiP then zoomed on the wrong spot.
+                                        viewTreeObserver.addOnPreDrawListener { trackPipHint(); true }
                                     } },
                                     onBack = ::back,
                                     compact = !full,
@@ -734,8 +741,6 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             "time-pos" to MPVLib.MPV_FORMAT_DOUBLE,
             "duration" to MPVLib.MPV_FORMAT_DOUBLE,
             "video-params/aspect" to MPVLib.MPV_FORMAT_DOUBLE,
-            "video-params/dw" to MPVLib.MPV_FORMAT_INT64,
-            "video-params/dh" to MPVLib.MPV_FORMAT_INT64,
             "container-fps" to MPVLib.MPV_FORMAT_DOUBLE,
             "demuxer-cache-time" to MPVLib.MPV_FORMAT_DOUBLE,
             "pause" to MPVLib.MPV_FORMAT_FLAG,
@@ -788,6 +793,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             loadFilesOnce()
         }
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            if (!inPip.value) bufferSize = androidx.compose.ui.unit.IntSize(width, height)
             mpv { MPVLib.setPropertyString("android-surface-size", "${width}x$height") }
         }
         override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -804,17 +810,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     // mpv calls these on its own thread.
     override fun eventProperty(property: String) {}
-    override fun eventProperty(property: String, value: Long) {
-        if (!alive) return
-        when (property) {
-            "video-params/dw" -> videoW = value.toInt()
-            "video-params/dh" -> videoH = value.toInt()
-        }
-    }
+    override fun eventProperty(property: String, value: Long) {}
     override fun eventProperty(property: String, value: Double) {
         if (!alive) return
         when (property) {
-            "video-params/aspect" -> videoAspect = value
+            "video-params/aspect" -> videoAspect.doubleValue = value
             "container-fps" -> {
                 val fps = value.toFloat()
                 if (fps in 10f..144f && kotlin.math.abs(fps - videoFps) > 0.05f) {
@@ -898,7 +898,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 runOnUiThread { duration.doubleValue = 0.0 }
             }
             MPVLib.MPV_EVENT_PLAYBACK_RESTART -> gate.playbackRestarted()
-            MPVLib.MPV_EVENT_VIDEO_RECONFIG -> runOnUiThread { updatePip(); if (inPip.value) pipBuffer(true) }
+            MPVLib.MPV_EVENT_VIDEO_RECONFIG -> runOnUiThread { updatePip() }
         }
     }
 
@@ -1263,9 +1263,33 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
     }
 
+    /**
+     * The place to give the system now, or null when it is not known. It is the full-size
+     * place even while in PiP, because the way back out zooms to it.
+     */
+    private fun pipHint(ratio: Double): android.graphics.Rect? {
+        val screen = screenSize()
+        val upright = screen.y >= screen.x
+        if (!inPip.value && !isInPictureInPictureMode) {
+            // Partly off the screen: measured while the system was moving the window, so not a real place.
+            val at = videoRect(ratio)?.takeIf { it.left >= 0 && it.top >= 0 && it.right <= screen.x && it.bottom <= screen.y }
+                ?: return null
+            if (upright) hintUpright = at else hintSideways = at
+            return at
+        }
+        if (Build.VERSION.SDK_INT < 30) return null
+        // The screen may have turned since (landscape video, portrait home screen).
+        val at = (if (upright) hintUpright else hintSideways) ?: return null
+        // On every update sent while in PiP the system adds the small window's own offset to the
+        // place, even to the one it already had when none is given (seen on Android 16: it ran
+        // off the screen, and the way back squashed the video). Taken off here to cancel that.
+        val window = windowManager.currentWindowMetrics.bounds
+        return android.graphics.Rect(at).apply { offset(-window.left, -window.top) }
+    }
+
     private fun pipParams(): android.app.PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < 26 || !alive || finishing || isFinishing || isDestroyed) return null
-        val aspect = videoAspect.takeIf { it > 0 } ?: (16.0 / 9)
+        val aspect = shownAspect()
         val clamped = aspect.coerceIn(1 / 2.39, 2.39)
         val ratio = android.util.Rational((clamped * 1000).toInt(), 1000)
         val playing = !paused.value
@@ -1277,7 +1301,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT),
         )
         return android.app.PictureInPictureParams.Builder().setAspectRatio(ratio).setActions(listOf(action)).apply {
-            videoRect(ratio.toDouble())?.let { setSourceRectHint(it) }
+            pipHint(ratio.toDouble())?.let { setSourceRectHint(it) }
             // Seamless resize on (Android's advice for video): off made the system lay a
             // still overlay on the window for ~0.6 s after every PiP resize.
             if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(!finishing).setSeamlessResizeEnabled(true)
@@ -1290,31 +1314,76 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         pipParams()?.let { runCatching { enterPictureInPictureMode(it) } }
     }
 
-    /**
-     * In PiP the video buffer keeps one size, the video's own in the window's
-     * shape, and the system scales it with the window. Resizing PiP then never
-     * makes mpv reallocate and redraw mid-animation, which flashed a wrong frame.
-     * Full screen goes back to the view's size (aspect modes need it).
-     */
     // Video shape as mpv reports it: kept here so the UI thread never asks a busy mpv.
-    @Volatile private var videoAspect = 0.0
-    @Volatile private var videoW = 0
-    @Volatile private var videoH = 0
+    private val videoAspect = mutableDoubleStateOf(0.0)
+    private fun shownAspect() = videoAspect.doubleValue.takeIf { it > 0 } ?: (16.0 / 9)
 
+    /** The video buffer's size outside PiP. */
+    private var bufferSize by mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)
+
+    /**
+     * In PiP the buffer stays exactly as it was and [PipFrame] places the view so the picture
+     * fills the window. A new buffer size for PiP put one or more frames of the old size on
+     * screen at the new scale, on the way in and out.
+     */
     private fun pipBuffer(on: Boolean) {
         val holder = videoView?.holder ?: return
-        if (!on) { holder.setSizeFromLayout(); return }
-        val ratio = (videoAspect.takeIf { it > 0 } ?: (16.0 / 9))
-            .coerceIn(1 / 2.39, 2.39) // as the PiP window's ratio
-        val dw = videoW.takeIf { it > 0 } ?: 1280
-        val dh = videoH.takeIf { it > 0 } ?: 720
-        // Long side at the video's own resolution, at most 1920 (PiP is small).
-        val long = maxOf(dw, dh).coerceIn(640, 1920)
-        val (w, h) = if (ratio >= 1) long to (long / ratio).toInt() else (long * ratio).toInt() to long
-        holder.setFixedSize(w and 1.inv(), h and 1.inv())
+        val size = bufferSize
+        if (on && size.width > 0 && size.height > 0) holder.setFixedSize(size.width, size.height)
+        else holder.setSizeFromLayout()
+        // Crop and Stretch are for the full screen; the small window has the video's own shape.
+        if (aspect.value == PlayerAspect.CROP || aspect.value == PlayerAspect.STRETCH) {
+            applyAspect(if (on) PlayerAspect.FIT else aspect.value)
+        }
     }
 
+    /** The video's full-size place with the screen upright and sideways, and where it was last drawn. */
+    private var hintUpright: android.graphics.Rect? = null
+    private var hintSideways: android.graphics.Rect? = null
+
+    /** The whole screen's shape; the configuration has only the small window's while in PiP. */
+    @Suppress("DEPRECATION")
+    private fun screenSize() = android.graphics.Point().also { windowManager.defaultDisplay.getRealSize(it) }
+
+    /** The screen turned under the small window: the way back now leads to another place. */
+    private val screenTurned = object : android.hardware.display.DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            val upright = screenSize().let { it.y >= it.x }
+            if (upright == wasUpright) return
+            wasUpright = upright
+            if (inPip.value) updatePip()
+        }
+    }
+    private var wasUpright: Boolean? = null
+
+    private val drawnAt = android.graphics.Rect()
+    private val drawnNow = android.graphics.Rect()
+    private val sendPipHint = Runnable { if (!inPip.value) updatePip() }
+
+    /** Before every frame, so only a compare; the system is told once the video rests. */
+    private fun trackPipHint() {
+        val view = videoView ?: return
+        if (inPip.value || !view.getGlobalVisibleRect(drawnNow) || drawnNow == drawnAt) return
+        drawnAt.set(drawnNow)
+        view.removeCallbacks(sendPipHint)
+        view.postDelayed(sendPipHint, 60)
+    }
+
+    private val retryPip = Runnable { updatePip() }
+
     private fun updatePip() {
+        // Just gone small, but the app's own window size is still the full one: the offset that
+        // [pipHint] takes off is not known yet.
+        if (inPip.value && Build.VERSION.SDK_INT >= 30) {
+            val window = windowManager.currentWindowMetrics.bounds
+            val screen = screenSize()
+            if (window.width() >= screen.x && window.height() >= screen.y) {
+                videoView?.run { removeCallbacks(retryPip); postDelayed(retryPip, 50) }
+                return
+            }
+        }
         if (Build.VERSION.SDK_INT >= 26) pipParams()?.let { runCatching { setPictureInPictureParams(it) } }
     }
 
@@ -1328,6 +1397,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPip.value = isInPictureInPictureMode
         pipBuffer(isInPictureInPictureMode)
+        if (isInPictureInPictureMode) updatePip() // the way back, for the screen as it is now
+        else drawnAt.setEmpty() // and give the real place again once back
         // The library shows behind the small window: give it this episode and spot now.
         if (isInPictureInPictureMode) savePosition()
         // The page went into the small window with its video: the app behind it goes back to
@@ -1396,6 +1467,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         if (pageMode) runCatching { orientationListener.disable() }
         runCatching { unregisterReceiver(pipReceiver) }
+        getSystemService(android.hardware.display.DisplayManager::class.java).unregisterDisplayListener(screenTurned)
         runCatching { unregisterReceiver(becomingNoisyReceiver) }
         abandonAudioFocus()
         runCatching { mediaSession?.isActive = false; mediaSession?.release() }
@@ -1704,7 +1776,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     }
                 },
         ) {
-            AndroidView(factory = surface, modifier = Modifier.fillMaxSize())
+            AndroidView(factory = surface, modifier = Modifier.fillMaxSize().layout { video, c ->
+                val at = if (inPip.value) PipFrame.place(c.maxWidth, c.maxHeight, bufferSize.width, bufferSize.height, shownAspect())
+                    else PipFrame.Place(0, 0, c.maxWidth, c.maxHeight)
+                val placed = video.measure(androidx.compose.ui.unit.Constraints.fixed(at.width, at.height))
+                layout(c.maxWidth, c.maxHeight) { placed.place(at.x, at.y) }
+            })
 
             if (inPip.value) return@Box
             // Gesture layer: tap, double tap, hold for 2x, swipes.
