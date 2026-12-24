@@ -99,10 +99,12 @@ ApplicationWindow {
         const media = inlineMedia
         if (!media || !media.url)
             return
+        // The full player goes on from where the small one is.
+        const at = stack.currentItem && stack.currentItem.saveInline ? stack.currentItem.saveInline() : (media.startMs || 0)
         inlineMedia = null
         if (onPlayer)
             stack.pop()
-        stack.push(playerPage, { media: media })
+        stack.push(playerPage, { media: Object.assign({}, media, { startMs: at }) })
     }
     function toast(text) {
         toastLabel.text = text
@@ -231,6 +233,8 @@ ApplicationWindow {
                 return
             }
             // Otherwise play in the details poster: open the torrent page and bind media there.
+            if (stack.currentItem && stack.currentItem.saveInline)
+                stack.currentItem.saveInline()
             inlineMedia = media
             if (!(stack.currentItem && stack.currentItem.torrentKey === media.key && !stack.currentItem.isPlayer))
                 win.openTorrent(media.key)

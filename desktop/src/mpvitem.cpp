@@ -163,7 +163,7 @@ MpvPlayer::MpvPlayer(QQuickItem *parent) : QQuickFramebufferObject(parent), m_sh
         // The engine already holds the data; mpv needs only a short read-ahead of its own.
         {"demuxer-max-bytes", "32MiB"},
         {"demuxer-max-back-bytes", "16MiB"},
-        {"hr-seek", "no"},
+        {"hr-seek", "yes"}, // for "start": resume at the exact place; seek() names its own precision
         {"hr-seek-framedrop", "yes"},
         {"cache-pause-initial", "no"},
         {"network-timeout", "0"},
@@ -306,6 +306,9 @@ void MpvPlayer::onRenderReady() {
     m_renderReady = true;
     if (m_loadPending)
         loadSource();
+    else if (m_loadedBlind)
+        setProperty("vid", "auto"); // the file opened without a picture: turn it on now
+    m_loadedBlind = false;
 }
 
 void MpvPlayer::loadSource() {
@@ -320,9 +323,11 @@ void MpvPlayer::loadSource() {
                 m_renderWaitOver = true;
                 if (m_loadPending) {
                     qWarning("mpv: no OpenGL render context after 3 s; playing without a picture");
+                    m_loadedBlind = true;
                     loadSource();
                 }
             });
+            update(); // ask for the frame that makes the context, also in an idle window
         }
         return;
     }

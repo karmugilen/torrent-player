@@ -37,7 +37,7 @@ FocusScope {
             Layout.preferredHeight: 32
             visible: list.contentWidth > list.width
             enabled: list.currentIndex > 0
-            iconName: win.rtl ? "next" : "previous"
+            iconName: win.rtl ? "chevron" : "chevronLeft"
             tip: qsTr("Previous")
             focusPolicy: Qt.TabFocus
             onClicked: list.page(-1)
@@ -47,7 +47,7 @@ FocusScope {
             Layout.preferredHeight: 32
             visible: list.contentWidth > list.width
             enabled: list.currentIndex < list.lastFirst
-            iconName: win.rtl ? "previous" : "next"
+            iconName: win.rtl ? "chevronLeft" : "chevron"
             tip: qsTr("Next")
             focusPolicy: Qt.TabFocus
             onClicked: list.page(1)

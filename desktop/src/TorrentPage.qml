@@ -42,6 +42,26 @@ Page {
     readonly property int playingFile: win.inlineMedia && win.inlineMedia.key === torrentKey && !!win.inlineMedia.url
         ? win.inlineMedia.fileIndex : -1
 
+    // The list header makes the player, so the page reaches it through this.
+    property var smallPlayer: null
+    // Keeps the place of the video playing in the picture, as the full player does; returns it in ms.
+    function saveInline() {
+        const media = win.inlineMedia
+        if (playingFile < 0) return 0
+        const opened = smallPlayer !== null && smallPlayer.loaded && smallPlayer.duration > 0
+        const at = opened ? smallPlayer.position : (media.startMs || 0)
+        const ended = opened && (smallPlayer.eof || at > smallPlayer.duration * 0.95)
+        library.savePosition(torrentKey, media.fileIndex, ended ? smallPlayer.duration : at, opened ? smallPlayer.duration : -1)
+        return ended ? 0 : at
+    }
+    function endInline() {
+        if (playingFile < 0) return
+        saveInline()
+        win.inlineMedia = null
+    }
+    StackView.onRemoved: endInline()
+    Component.onDestruction: endInline()
+
     // The library dropped it (removed from another place): go back.
     onInfoChanged: if (info.key === undefined && StackView.status === StackView.Active) StackView.view.pop()
 
@@ -317,6 +337,7 @@ Page {
                             PlayerStats { id: inlineStats }
                             MpvPlayer {
                                 id: inlinePlayer
+                                Component.onCompleted: page.smallPlayer = inlinePlayer
                                 anchors.fill: parent
                                 visible: poster.inlinePlaying
                                 // Bind source only while this page owns the inline session.

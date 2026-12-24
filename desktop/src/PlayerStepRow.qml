@@ -26,7 +26,7 @@ Item {
             font.pixelSize: 14
             elide: Text.ElideRight
         }
-        PlayerButton { implicitHeight: 32; iconName: "remove"; iconSize: 18; tint: win.textColor; tip: row.downTip; onClicked: row.down() }
+        PlayerButton { implicitHeight: 32; iconName: "minus"; iconSize: 18; tint: win.textColor; tip: row.downTip; onClicked: row.down() }
         Label {
             Layout.preferredWidth: 60
             horizontalAlignment: Text.AlignHCenter

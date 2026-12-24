@@ -32,9 +32,11 @@ Item {
         return what + " · " + (speed > 0 ? fmt.speed(speed) : (torrent.peers || 0) > 0 ? qsTr("No data yet") : qsTr("Looking for peers"))
     }
 
+    // `engine: engine` inside PlaybackControl would find its own empty property.
+    readonly property var engineHandle: engine
     PlaybackControl {
         id: playback
-        engine: engine
+        engine: chrome.engineHandle
         media: chrome.media
         durationMs: chrome.player.duration
     }

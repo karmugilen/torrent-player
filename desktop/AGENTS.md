@@ -48,7 +48,7 @@ Only CI compiles these platforms, so keep platform code in small guarded functio
   plus `PR_SET_PDEATHSIG` on Linux. Windows copies the GeoIP file instead of linking it.
 - Linux keeps its own paths (portal picker, D-Bus battery and network, `.desktop`
   autostart, Omarchy theme). Windows and macOS use `NativeFilePicker`, GetSystemPowerStatus or
-  IOKit with QNetworkInformation, HKCU `Run` or a LaunchAgent, and accent `#FFD60A`, radius 8.
+  IOKit with QNetworkInformation, HKCU `Run` or a LaunchAgent, and accent `#FFD60A`, radius 12.
 - macOS: OpenGL 3.2 core profile (set in `main.cpp` before the app exists), bundle
   `src/macos/Info.plist` (magnet and .torrent handlers come in as QFileOpenEvent).
   Icons: `src/icons/torrentplayer.{ico,icns,png}`, made from `pkgbuild/torrentplayer.svg`.

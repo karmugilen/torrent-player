@@ -182,6 +182,7 @@ private:
     bool m_renderReady = false;
     bool m_loadPending = false;
     bool m_renderWaitOver = false;
+    bool m_loadedBlind = false; // opened before the render context was there
     QHash<quint64, QString> m_screenshots;
     QTimer *m_stallTimer = nullptr;
     qint64 m_stallPosition = -1;
