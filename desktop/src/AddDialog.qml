@@ -245,6 +245,9 @@ AppDialog {
                             readonly property var file: dialog.shownFiles[index] || ({})
                             width: ListView.view.width
                             height: 44
+                            // Or the check box, taller than what the padding leaves, hangs below the highlight.
+                            topPadding: 0
+                            bottomPadding: 0
                             onClicked: adder.toggle(row.file.index)
                             contentItem: RowLayout {
                                 spacing: 12
