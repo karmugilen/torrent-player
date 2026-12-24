@@ -193,6 +193,10 @@ MPV=(--default-library shared -Dlibmpv=true -Dcplayer=false -Dbuild-date=false -
   -Diconv=enabled -Duchardet=enabled -Dzlib=enabled)
 
 if [ "$TARGET" = windows ]; then
+  # On ARM, Windows' MemoryBarrier() is a macro, and mpv calls an OpenGL function of that name.
+  gl="$DEPS/mpv/video/out/opengl/ra_gl.c"
+  [ "$ARCH" != aarch64 ] || grep -q '^#undef MemoryBarrier' "$gl" ||
+    sed -i 's/^#include "ra_gl.h"$/&\n#undef MemoryBarrier/' "$gl"
   export LDFLAGS="$LDFLAGS -Wl,--gc-sections $HIDE -static -static-libgcc -static-libstdc++"
   # By name, or the linker takes the DLL version of the C++ library.
   sed -i "s/-lstdc++/$CXXLIB/g" "$PREFIX"/lib/pkgconfig/*.pc
