@@ -11,6 +11,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <algorithm>
 
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
@@ -211,6 +212,46 @@ void Settings::setValue(const QString &key, const QVariant &value) {
     emit changed();
 }
 
+QVariantMap Settings::values() const {
+    QVariantMap out = m_values;
+    if (out.contains("ramCacheMiB"))
+        out.insert("ramCacheMiB", ramCacheMiB());
+    return out;
+}
+
+void Settings::set(const QString &key, const QVariant &value) {
+    if (key == "ramCacheAuto")
+        setRamCacheAuto(value.toBool());
+    else if (key == "ramCacheMiB")
+        setRamCacheMiB(value.toInt());
+    else
+        setValue(key, value);
+}
+
+QVariantList Settings::catalog() const {
+    QVariantList rows;
+    for (const QString &key : keys()) {
+        if (!m_policy.isShown(key))
+            continue;
+        const QVariantMap row = m_policy.catalogRow(key);
+        if (row.isEmpty())
+            qWarning("settings: %s has no kind a settings row can show", qPrintable(key));
+        else
+            rows << row;
+    }
+    // By page, then by place on the page.
+    QStringList pages;
+    for (const QVariant &page : m_policy.categories(rows))
+        pages << page.toMap().value("id").toString();
+    auto place = [&pages](const QVariant &row) {
+        const QVariantMap r = row.toMap();
+        return std::make_pair(pages.indexOf(r.value("category").toString()), r.value("order").toInt());
+    };
+    std::stable_sort(rows.begin(), rows.end(),
+                     [&place](const QVariant &a, const QVariant &b) { return place(a) < place(b); });
+    return rows;
+}
+
 void Settings::setRamCacheAuto(bool v) {
     if (v == ramCacheAuto())
         return;
@@ -409,57 +450,68 @@ static EngineRequest seedingRequest(const Settings &s, const DeviceConditions &c
     }};
 }
 
+// A setting's own request, from the route and field in its catalog entry.
+static EngineRequest directRequest(const QString &key, const Policy::EngineBinding &binding, const Settings &s) {
+    const QVariant value = s.value(key);
+    const bool number = value.typeId() != QMetaType::Bool && value.typeId() != QMetaType::QString;
+    return {binding.route, QJsonObject{{binding.field, number ? QJsonValue(value.toLongLong() * binding.multiply)
+                                                              : QJsonValue::fromVariant(value)}}};
+}
+
+// The setting that a startOrder name stands for: one listing it in "requests", or whose
+// /settings field it is. Empty for the composed requests and the hidden switches.
+static QString settingForRequest(const QString &name, const Settings &s) {
+    for (const QString &key : s.keys()) {
+        const Policy::EngineBinding b = s.policy().engineBinding(key);
+        if (b.isDirect() && (b.requests.isEmpty() ? b.route == "/settings" && b.field == name : b.requests.contains(name)))
+            return key;
+    }
+    return {};
+}
+
+// The request a startOrder name stands for. The first few combine several settings, the
+// device's state or a rule, so they are written out here; the rest come from the catalog.
 static EngineRequest requestForField(const QString &field, const Settings &s, const DeviceConditions &c) {
     const QJsonObject engine = s.policy().engine();
-    if (field == "maxPeers")
-        return settingsRequest(field, s.maxPeers());
-    if (field == "downloadRateBytesSec")
-        return settingsRequest(field, qint64(s.downloadRateKiB()) * 1024);
     if (field == "dialRatePerSec") {
         const bool fast = engine.value("fastPeerSearch").toBool();
         const int rate = engine.value(fast ? "fastPeerSearchDialRatePerSec" : "dialRatePerSec").toInt(30);
         return settingsRequest(field, std::clamp(rate, 10, 80));
     }
-    if (field == "idleDropMinutes")
-        return settingsRequest(field, s.idleDropMinutes());
     if (field == "ramCacheBytes")
         return settingsRequest(field, qint64(s.wantedRamCacheMiB()) * MiB);
     if (field == "seeding")
         return seedingRequest(s, c);
     if (field == "payloadTransfersAllowed")
         return settingsRequest(field, EngineSettings::networkAllowed(s, c) && !EngineSettings::batteryPaused(s, c));
-    if (field == "bypass")
-        return {"/bypass", QJsonObject{{"enabled", s.antiDpiEnabled()}}};
+    const QString key = settingForRequest(field, s);
+    if (!key.isEmpty())
+        return directRequest(key, s.policy().engineBinding(key), s);
     // A hidden engine switch: its value is in the policy.
     return settingsRequest(field, engine.value(field));
 }
 
 QList<EngineRequest> EngineSettings::startRequests(const Settings &s, const DeviceConditions &c) {
     QList<EngineRequest> requests;
-    for (const QJsonValue &field : s.policy().engine().value("startOrder").toArray())
-        requests << requestForField(field.toString(), s, c);
+    const QStringList order = s.policy().engine().value("startOrder").toVariant().toStringList();
+    for (const QString &name : order)
+        requests << requestForField(name, s, c);
+    // Catalog settings the start order does not name.
+    for (const QString &key : s.keys()) {
+        const Policy::EngineBinding b = s.policy().engineBinding(key);
+        if (b.isDirect() && b.requests.isEmpty() && !(b.route == "/settings" && order.contains(b.field)))
+            requests << directRequest(key, b, s);
+    }
     return requests;
 }
 
 QList<EngineRequest> EngineSettings::requestsFor(const QString &key, const Settings &s, const DeviceConditions &c) {
-    QStringList fields;
-    if (key == "maxPeers")
-        fields = {"maxPeers"};
-    else if (key == "downloadRateKiB")
-        fields = {"downloadRateBytesSec"};
-    else if (key == "idleDropMinutes")
-        fields = {"idleDropMinutes"};
-    else if (key == "ramCacheAuto" || key == "ramCacheMiB")
-        fields = {"ramCacheBytes"};
-    else if (key.startsWith("seed"))
-        fields = {"seeding"};
-    else if (key == "antiDpiEnabled")
-        fields = {"bypass"};
-    else if (key == "networkPolicy" || key == "pauseOnLowBattery")
-        fields = {"payloadTransfersAllowed", "seeding"};
+    const Policy::EngineBinding binding = s.policy().engineBinding(key);
     QList<EngineRequest> requests;
-    for (const QString &field : fields)
-        requests << requestForField(field, s, c);
+    for (const QString &name : binding.requests)
+        requests << requestForField(name, s, c);
+    if (binding.requests.isEmpty() && binding.isDirect())
+        requests << directRequest(key, binding, s);
     return requests;
 }
 

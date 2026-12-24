@@ -5,6 +5,25 @@ policy (`shared/policy.json` when present), same version numbers, one release.
 User-visible app features are ported by a Claude session (daily and on demand)
 onto a review branch; you merge only after approving.
 
+## What needs a sync
+
+These reach the desktop by themselves at the next build, with nothing to port:
+
+- **Engine**: every change in `engine-rs/`.
+- **Defaults and tuning**: every value in `shared/policy.json`.
+- **Catalog settings**: a new switch, choice or slider added to `shared/policy.json`. The
+  settings page draws it, saves it and sends it to the engine by its `engine` route and field.
+
+These still need desktop code:
+
+- A setting that exists only in Android's Kotlin code: move it into `shared/policy.json`.
+- A setting that changes the app rather than the engine: the row appears by itself, but
+  desktop code must read the value for it to do anything.
+- Settings that are not a switch, choice or slider (text, buttons, lists).
+- New screens and dialogs, and changes to the library, details, player and add flow.
+
+`shared/README.md` describes the catalog fields.
+
 ## How sync works
 
 1. Marker file `desktop/.android-synced` holds the last ported commit SHA of

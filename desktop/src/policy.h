@@ -38,6 +38,27 @@ public:
     // only options are given and it is not one of them.
     QVariant normalize(const QString &key, const QVariant &value) const;
 
+    // Whether this platform's settings screen shows the setting: 'visible', or named in 'visibleOn'.
+    bool isShown(const QString &key, const QString &platform = "desktop") const;
+    // What a settings screen needs to draw one row, untranslated: key, category, card, order,
+    // kind ("switch", "choice" or "slider"), title, summary, optionSummaries, options,
+    // optionLabels, unit, min, max, step, steps, showWhen. Missing fields are filled in where
+    // the rest of the setting says enough; empty when no row can be drawn from it.
+    QVariantMap catalogRow(const QString &key) const;
+    // The settings pages in order: {id, title, summary, section}. Pages used by these rows
+    // that the policy does not describe come last, titled after their id.
+    QVariantList categories(const QVariantList &rows = {}) const;
+
+    // How the engine hears about a setting (its "engine" object).
+    struct EngineBinding {
+        QString route;         // POST here ...
+        QString field;         // ... as {field: value * multiply}
+        qint64 multiply = 1;
+        QStringList requests;  // or as part of these engine.startOrder requests
+        bool isDirect() const { return !route.isEmpty() && !field.isEmpty(); }
+    };
+    EngineBinding engineBinding(const QString &key) const;
+
     QList<int> ramCacheStepsMiB() const;
     RamRule ramRule() const;
     QJsonObject play() const { return m_root.value("play").toObject(); }

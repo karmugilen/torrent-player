@@ -16,6 +16,14 @@
 // ~/.local/share/torrentplayer/settings.json shortly after each change.
 class Settings : public QObject {
     Q_OBJECT
+    // The settings screen is drawn from the shared catalog (policy.json), so a setting added
+    // there needs no code here; the typed properties below are for the settings that other
+    // desktop code reads. `values` holds every setting by key, as shown (ramCacheMiB is the
+    // size in use); write with set(key, value).
+    Q_PROPERTY(QVariantMap values READ values NOTIFY changed)
+    // Rows this desktop shows, in order (Policy::catalogRow), and the pages they go on.
+    Q_PROPERTY(QVariantList catalog READ catalog CONSTANT)
+    Q_PROPERTY(QVariantList categories READ categories CONSTANT)
     // Downloads: a new torrent starts as Direct Play (true) or a download (false).
     Q_PROPERTY(bool directPlayDefault READ directPlayDefault WRITE setDirectPlayDefault NOTIFY changed)
     // Playback: minutes before an idle Direct Play session is dropped; 0 is off.
@@ -64,6 +72,12 @@ public:
     // Generic access by key; setValue normalizes, saves and notifies.
     QVariant value(const QString &key) const { return m_values.value(key); }
     void setValue(const QString &key, const QVariant &value);
+    QVariantMap values() const;
+    // As a property write: also applies what changing that setting implies (choosing a
+    // memory size turns Auto off).
+    Q_INVOKABLE void set(const QString &key, const QVariant &value);
+    QVariantList catalog() const;
+    QVariantList categories() const { return m_policy.categories(catalog()); }
     // The policy's desktop keys plus the desktop-only ones (desktopOnlyKeys()).
     QStringList keys() const;
     // Settings the desktop keeps that policy.json marks Android-only (Reduce motion).
@@ -213,7 +227,8 @@ public:
     DeviceConditions conditions() const { return m_conditions; }
     void setConditions(const DeviceConditions &conditions);
 
-    // The requests Android sends after the engine starts, in its order.
+    // The requests Android sends after the engine starts, in its order, then one for each
+    // other setting whose catalog entry has an engine route and field.
     static QList<EngineRequest> startRequests(const Settings &settings, const DeviceConditions &conditions);
     // The requests that bring the engine in line after one setting changed.
     static QList<EngineRequest> requestsFor(const QString &key, const Settings &settings, const DeviceConditions &conditions);

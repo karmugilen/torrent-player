@@ -280,9 +280,9 @@ private slots:
         QCOMPARE(settings.maxPeers(), 55);
         QCOMPARE(settings.antiDpiEnabled(), false);
         QCOMPARE(settings.seedingEnabled(), true);
-        QCOMPARE(settings.seedRatioMilli(), 1000);
-        QCOMPARE(settings.seedTimeMinutes(), 60);
-        QCOMPARE(settings.seedUploadKiB(), 256);
+        QCOMPARE(settings.seedRatioMilli(), 2000);
+        QCOMPARE(settings.seedTimeMinutes(), 180);
+        QCOMPARE(settings.seedUploadKiB(), 0);
         QCOMPARE(settings.seedWiFiOnly(), true);
         QCOMPARE(settings.seedChargingOnly(), false);
         QCOMPARE(settings.pauseOnLowBattery(), false);
@@ -401,8 +401,8 @@ private slots:
         QCOMPARE(at(10), QJsonObject({{"deadlineSeek", false}}));
         QCOMPARE(at(11), QJsonObject({{"idleDropMinutes", 15}}));
         QCOMPARE(at(12), QJsonObject({{"ramCacheBytes", 128LL * 1024 * 1024}}));
-        QCOMPARE(at(13), QJsonObject({{"seedingEnabled", true}, {"seedingAllowed", true}, {"seedRatioMilli", 1000},
-                                      {"seedTimeMinutes", 60}, {"uploadRateBytesSec", 256 * 1024}}));
+        QCOMPARE(at(13), QJsonObject({{"seedingEnabled", true}, {"seedingAllowed", true}, {"seedRatioMilli", 2000},
+                                      {"seedTimeMinutes", 180}, {"uploadRateBytesSec", 0}}));
         QCOMPARE(at(14), QJsonObject({{"payloadTransfersAllowed", true}}));
         QCOMPARE(r[15].path, QString("/bypass"));
         QCOMPARE(at(15), QJsonObject({{"enabled", false}}));
@@ -452,6 +452,144 @@ private slots:
         settings.setDirectPlayDefault(true);  // app-only setting
         QTest::qWait(400);
         QVERIFY(sent.isEmpty());
+    }
+
+    // The settings screen draws from the catalog: every shared setting must be drawable there.
+    void policyCatalogIsComplete() {
+        const Policy &policy = Policy::instance();
+        const QStringList order = policy.engine().value("startOrder").toVariant().toStringList();
+        QStringList pages;
+        for (const QVariant &page : policy.categories())
+            pages << page.toMap().value("id").toString();
+        QCOMPARE(pages, (QStringList{"playback", "appearance", "storage", "connections", "seeding",
+                                     "maintenance", "experimental", "about"}));
+        for (const QString &key : policy.settingKeys("android") + policy.settingKeys("desktop")) {
+            const QJsonObject s = policy.setting(key);
+            const QVariantMap row = policy.catalogRow(key);
+            QVERIFY2(!row.isEmpty(), qPrintable(key));
+            QVERIFY2(row.value("kind").toString() == s.value("kind").toString(), qPrintable(key));
+            QVERIFY2(!s.value("title").toString().isEmpty(), qPrintable(key));
+            QVERIFY2(pages.contains(row.value("category").toString()), qPrintable(key));
+            const int options = row.value("options").toList().size();
+            QVERIFY2(row.value("optionLabels").toList().size() == options, qPrintable(key));
+            const int summaries = row.value("optionSummaries").toList().size();
+            QVERIFY2(summaries == 0 || summaries == options, qPrintable(key));
+            const QString parent = row.value("showWhen").toString();
+            QVERIFY2(parent.isEmpty() || policy.defaultValue(parent).typeId() == QMetaType::Bool, qPrintable(key));
+            for (const QString &request : policy.engineBinding(key).requests)
+                QVERIFY2(order.contains(request), qPrintable(key + ": " + request));
+        }
+    }
+
+    void settingsCatalogForTheScreen() {
+        QTemporaryDir dir;
+        Settings settings(dir.filePath("settings.json"));
+        QHash<QString, QVariantMap> rows;
+        QStringList keys;
+        for (const QVariant &row : settings.catalog()) {
+            keys << row.toMap().value("key").toString();
+            rows.insert(keys.last(), row.toMap());
+        }
+        // Everything the desktop showed before the catalog; nothing that is Android's alone.
+        for (const char *key : {"builtInPlayer", "directPlayDefault", "idleDropMinutes", "networkPolicy", "downloadRateKiB",
+                                "maxPeers", "antiDpiEnabled", "seedingEnabled", "seedRatioMilli", "seedTimeMinutes",
+                                "seedUploadKiB", "seedWiFiOnly", "seedChargingOnly", "pauseOnLowBattery", "ramCacheAuto",
+                                "ramCacheMiB", "reducedEffects"})
+            QVERIFY2(keys.contains(key), key);
+        for (const char *key : {"playbackMethod", "rememberBrightness", "darkTheme", "appTheme", "dynamicColors"})
+            QVERIFY2(!keys.contains(key), key);
+        QVERIFY(keys.indexOf("networkPolicy") < keys.indexOf("maxPeers"));
+        QCOMPARE(rows["ramCacheMiB"].value("steps").toList().size(), 13);
+        // Writes from the screen: choosing a memory size turns Auto off.
+        settings.set("ramCacheMiB", 256);
+        QCOMPARE(settings.ramCacheAuto(), false);
+        QCOMPARE(settings.values().value("ramCacheMiB").toInt(), 256);
+        settings.set("ramCacheAuto", true);
+        QCOMPARE(settings.ramCacheAuto(), true);
+        QCOMPARE(settings.values().value("ramCacheMiB").toInt(), settings.ramCacheMiB());
+        settings.set("maxPeers", 9999);
+        QCOMPARE(settings.maxPeers(), 500);
+    }
+
+    // The point of the catalog: settings no C++ knows about, added to policy.json only.
+    void newCatalogSettingNeedsNoCode() {
+        QTemporaryDir dir;
+        QJsonObject root = Policy::instance().root();
+        QJsonObject all = root.value("settings").toObject();
+        all.insert("madeUpSlots", QJsonObject{
+            {"default", 4}, {"visible", true}, {"min", 1}, {"max", 20}, {"unit", "slots"},
+            {"category", "connections"}, {"card", "Network"}, {"order", 35}, {"kind", "slider"},
+            {"title", "Made-up slots"}, {"summary", "Only in this test."},
+            {"engine", QJsonObject{{"route", "/made-up"}, {"field", "slotBytes"}, {"multiply", 1024}}}});
+        // "seed..." and another "enabled" field: neither may be taken for the built-in ones.
+        all.insert("seedMadeUp", QJsonObject{
+            {"default", false}, {"visible", true}, {"kind", "switch"}, {"title", "Made-up switch"}, {"category", "madeUpPage"},
+            {"engine", QJsonObject{{"route", "/seed-made-up"}, {"field", "enabled"}}}});
+        all.insert("madeUpMode", QJsonObject{
+            {"default", "A"}, {"visible", true}, {"options", QJsonArray{"A", "B"}},
+            {"engine", QJsonObject{{"route", "/settings"}, {"field", "madeUpMode"}}}});
+        all.insert("madeUpPhoneOnly", QJsonObject{{"default", true}, {"visible", true}, {"platforms", QJsonArray{"android"}}});
+        root.insert("settings", all);
+        QFile file(dir.filePath("policy.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(root).toJson());
+        file.close();
+        const Policy policy = Policy::load(file.fileName());
+        QVERIFY2(policy.isValid(), qPrintable(policy.error()));
+        const QString path = dir.filePath("settings.json");
+
+        {
+            Settings settings(path, policy);
+            // In the model, in its place, with what the row needs.
+            QHash<QString, QVariantMap> rows;
+            QStringList keys;
+            for (const QVariant &row : settings.catalog()) {
+                keys << row.toMap().value("key").toString();
+                rows.insert(keys.last(), row.toMap());
+            }
+            QCOMPARE(keys.indexOf("madeUpSlots"), keys.indexOf("maxPeers") + 1);
+            QCOMPARE(rows["madeUpSlots"].value("kind").toString(), QString("slider"));
+            QCOMPARE(rows["madeUpSlots"].value("title").toString(), QString("Made-up slots"));
+            QCOMPARE(rows["madeUpSlots"].value("max").toInt(), 20);
+            QCOMPARE(rows["madeUpMode"].value("kind").toString(), QString("choice"));  // told from its options
+            QCOMPARE(rows["madeUpMode"].value("title").toString(), QString("Made up mode"));
+            QVERIFY(!keys.contains("madeUpPhoneOnly"));
+            const QVariantMap page = settings.categories().last().toMap();  // a page nobody described
+            QVERIFY(QStringList({"madeUpPage", "other"}).contains(page.value("id").toString()));
+
+            // The engine hears it at start, after Android's requests ...
+            QList<EngineRequest> sent;
+            EngineSettings engineSettings(&settings, [&](const QString &p, const QJsonObject &body, Engine::Reply) {
+                sent << EngineRequest{p, body};
+            });
+            engineSettings.applyAll();
+            QCOMPARE(sent.size(), 16 + 3);
+            QCOMPARE(sent[15].path, QString("/bypass"));
+            QVERIFY(sent.contains(EngineRequest{"/made-up", {{"slotBytes", 4096}}}));
+            QVERIFY(sent.contains(EngineRequest{"/seed-made-up", {{"enabled", false}}}));
+            QVERIFY(sent.contains(EngineRequest{"/settings", {{"madeUpMode", "A"}}}));
+            // ... and on change, clamped to its range.
+            sent.clear();
+            settings.set("madeUpSlots", 999);
+            settings.set("seedMadeUp", true);
+            settings.set("madeUpMode", "nonsense");
+            QCOMPARE(settings.values().value("madeUpSlots").toInt(), 20);
+            QCOMPARE(settings.values().value("madeUpMode").toString(), QString("A"));
+            QTRY_COMPARE(sent.size(), 2);
+            QVERIFY(sent.contains(EngineRequest{"/made-up", {{"slotBytes", 20480}}}));
+            QVERIFY(sent.contains(EngineRequest{"/seed-made-up", {{"enabled", true}}}));
+            QVERIFY(settings.save());
+        }
+        Settings reloaded(path, policy);
+        QCOMPARE(reloaded.value("madeUpSlots").toInt(), 20);
+        QCOMPARE(reloaded.value("seedMadeUp").toBool(), true);
+        // A saved value outside the range comes back inside it.
+        QFile saved(path);
+        QVERIFY(saved.open(QIODevice::WriteOnly));
+        saved.write(R"({"madeUpSlots": -5})");
+        saved.close();
+        Settings edited(path, policy);
+        QCOMPARE(edited.value("madeUpSlots").toInt(), 1);
     }
 
     void parsesConnectionsSnapshot() {
