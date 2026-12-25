@@ -69,14 +69,14 @@ def history():
 def scale(total, rows):
     """The grid step and its height in whole rows, so the labels are evenly spaced.
 
-    Picks the tallest chart with three to six grid lines, then the one with more.
+    Picks the tallest chart with three to six grid lines (two when nothing else fits).
     """
     fits = []
     for step in (m * 10**e for e in range(9) for m in (1, 2, 2.5, 5)):
-        if step % 1 == 0 and 3 <= total / step <= 6:
+        if step % 1 == 0 and 2 <= total / step <= 6:
             if high := int(rows * step / total):
-                fits.append((total / step * high, total / step, int(step), high))
-    return max(fits)[2:]
+                fits.append((total / step >= 3, total / step * high, total / step, int(step), high))
+    return max(fits)[3:]
 
 
 def chart(out, days, downloads, now):
@@ -115,7 +115,8 @@ def chart(out, days, downloads, now):
                 if q:
                     g.put(9 + i, 21 - r, " ▁▂▃▄▅▆▇█"[q], "g")
         for m in months:
-            g.put(8 + round((m - D[0][0]).days / span * n), 22, (m.strftime("%b %Y") if m.month == 1 else m.strftime("%b")).lower(), "m")
+            name = (m.strftime("%b %Y") if m.month == 1 else m.strftime("%b")).lower()
+            g.put(min(8 + round((m - D[0][0]).days / span * n), 84 - len(name)), 22, name, "m")
         if f >= 37:
             g.put(9 + n - 1, 20 - int(total / grid * high + 0.5) - 1, "★", "p" if f % 6 < 3 else "o")
         return g
