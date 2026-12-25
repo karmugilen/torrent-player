@@ -1,6 +1,7 @@
 package webtor.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -333,7 +334,7 @@ private fun SourceInput(
         }
         if (!engineReady) Text(stringResource(R.string.add_engine_starting), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!alreadyAdded && (connecting || status != null && !ready)) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (connecting) DotRadar(Modifier.fillMaxWidth().height(88.dp).progressSemantics())
             Text(status ?: stringResource(R.string.add_finding), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         when {

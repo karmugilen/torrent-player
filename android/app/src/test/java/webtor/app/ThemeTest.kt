@@ -1,7 +1,6 @@
 package webtor.app
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -80,11 +79,11 @@ class ThemeTest {
         }
     }
 
-    @Test fun defaultLookIsAmoledPureBlack() {
+    @Test fun defaultLookIsWallpaperColorsOverAmoledBlack() {
         val state = UiState()
         assertEquals(AppTheme.AMOLED, state.appTheme)
         assertTrue(state.darkTheme)
-        assertFalse(state.dynamicColors) // wallpaper colors would replace the black palette
+        assertTrue(state.dynamicColors) // AMOLED is the look without wallpaper colors, and below Android 12
         val black = androidx.compose.ui.graphics.Color.Black
         val dark = themeColorScheme(AppTheme.AMOLED, dark = true)
         assertEquals(black, dark.background)

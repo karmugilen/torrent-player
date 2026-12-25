@@ -1,5 +1,7 @@
 package webtor.app
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -310,13 +312,14 @@ fun LibraryScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 64.dp, start = 24.dp, end = 24.dp),
+                                .padding(top = if (state.library.isEmpty()) 8.dp else 64.dp, start = 24.dp, end = 24.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                if (state.library.isEmpty()) DotNight(Modifier.widthIn(max = 340.dp).fillMaxWidth(), onTap = onAdd.takeIf { state.engineReady })
                                 Text(
                                     text = when {
                                         state.library.isEmpty() -> stringResource(R.string.library_empty_title)
@@ -426,7 +429,7 @@ fun LibraryScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 72.dp, start = 16.dp, end = 16.dp),
+                            .padding(top = if (state.library.isEmpty()) 8.dp else 72.dp, start = 16.dp, end = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
@@ -435,6 +438,7 @@ fun LibraryScreen(
                         ) {
                             when {
                                 state.library.isEmpty() -> {
+                                    DotNight(Modifier.widthIn(max = 340.dp).fillMaxWidth(), onTap = onAdd.takeIf { state.engineReady })
                                     Text(
                                         text = stringResource(R.string.library_empty_title),
                                         style = MaterialTheme.typography.headlineSmall,
@@ -688,6 +692,10 @@ private fun BigTorrentRowBody(
                 }
             }
         }
+        else if (!entry.metadataReady) DotRadar(
+            Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+            moving = entry.engineId != null && !entry.paused,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -814,7 +822,8 @@ private fun SmallTorrentRowBody(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
+                if (!entry.metadataReady) DotRadar(Modifier.fillMaxSize(), moving = entry.engineId != null && !entry.paused)
+                else Text(
                     firstGrapheme(entry.title).uppercase(),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -908,8 +917,14 @@ fun VideoPreviewPager(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            Text(stringResource(if (!entry.metadataReady) R.string.home_preview_waiting else if (entry.engineId != null && !entry.paused) R.string.home_preview_preparing else R.string.home_preview_none),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val working = entry.engineId != null && !entry.paused
+            val label = stringResource(when {
+                !entry.metadataReady -> R.string.home_preview_waiting
+                working -> R.string.home_preview_preparing
+                else -> R.string.home_preview_none
+            })
+            if (entry.metadataReady) DotPreview(Modifier.fillMaxSize().semantics { contentDescription = label }, moving = working)
+            else DotRadar(Modifier.fillMaxSize().semantics { contentDescription = label }, moving = working)
         }
         return
     }

@@ -11,12 +11,12 @@ import kotlinx.coroutines.delay
 
 /**
  * Seconds since the dots appeared, about 20 times a second: enough for slow light, easy on
- * the battery. Stands still with Reduce motion on. Read it only while drawing.
+ * the battery. Stands still with Reduce motion on, or when not [moving]. Read it only while drawing.
  */
 @Composable
-internal fun rememberDotClock(): State<Float> {
+internal fun rememberDotClock(moving: Boolean = true): State<Float> {
     val clock = remember { mutableFloatStateOf(0f) }
-    val still = LocalReducedEffects.current
+    val still = LocalReducedEffects.current || !moving
     LaunchedEffect(still) {
         if (still) return@LaunchedEffect
         val start = withFrameMillis { it }

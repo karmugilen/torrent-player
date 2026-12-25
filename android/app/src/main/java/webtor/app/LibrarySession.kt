@@ -204,7 +204,9 @@ class LibrarySession(
                         darkTheme = settings.getBoolean("darkTheme", defaults.darkTheme),
                         appTheme = parseSavedTheme(settings.getString("appTheme", defaults.appTheme.name)),
                         homeLayout = parseSavedHomeLayout(settings.getString("homeLayout", defaults.homeLayout.name)),
-                        dynamicColors = settings.getBoolean("dynamicColors", defaults.dynamicColors),
+                        dynamicColors = settings.getBoolean("dynamicColors",
+                            // On by default, but never over a palette someone picked, nor where Android has no wallpaper colors.
+                            defaults.dynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !settings.contains("appTheme")),
                         reducedEffects = settings.getBoolean("reducedEffects", defaults.reducedEffects),
                         directPlayDefault = settings.getBoolean("directPlayDefault", defaults.directPlayDefault),
                         playbackMethod = PlaybackMethod.entries.firstOrNull {

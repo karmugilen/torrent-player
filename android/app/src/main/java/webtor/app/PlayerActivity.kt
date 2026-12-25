@@ -375,6 +375,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     private val position = mutableDoubleStateOf(0.0)
     private val duration = mutableDoubleStateOf(0.0)
     private val cached = mutableDoubleStateOf(0.0)
+    // Playback ran dry: how full mpv's buffer is (0-100) on the way to playing again.
+    private val refill = androidx.compose.runtime.mutableIntStateOf(0)
+    private val refilling = mutableStateOf(false)
     private val paused = mutableStateOf(false)
     /** Opening, data, seek and length waits: the rules live in [PlaybackGate]. */
     private val waits = mutableStateOf(PlaybackGate.View())
@@ -801,6 +804,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             "container-fps" to MPVLib.MPV_FORMAT_DOUBLE,
             "demuxer-cache-time" to MPVLib.MPV_FORMAT_DOUBLE,
             "pause" to MPVLib.MPV_FORMAT_FLAG,
+            "cache-buffering-state" to MPVLib.MPV_FORMAT_INT64,
             "paused-for-cache" to MPVLib.MPV_FORMAT_FLAG,
             "seeking" to MPVLib.MPV_FORMAT_FLAG,
             "idle-active" to MPVLib.MPV_FORMAT_FLAG,
@@ -867,7 +871,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     // mpv calls these on its own thread.
     override fun eventProperty(property: String) {}
-    override fun eventProperty(property: String, value: Long) {}
+    override fun eventProperty(property: String, value: Long) {
+        if (alive && property == "cache-buffering-state") refill.intValue = value.toInt()
+    }
     override fun eventProperty(property: String, value: Double) {
         if (!alive) return
         when (property) {
@@ -905,7 +911,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     updatePip()
                 }
             }
-            "paused-for-cache" -> gate.cacheWait(value)
+            "paused-for-cache" -> {
+                if (value && refill.intValue >= 100) refill.intValue = 0 // left over from the last wait
+                refilling.value = value
+                gate.cacheWait(value)
+            }
             "seeking" -> gate.mpvSeeking(value)
             "idle-active" -> if (value && firstFileLoaded) runOnUiThread { if (alive) close() }
             "eof-reached" -> runOnUiThread {
@@ -1839,6 +1849,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
 
         // Loading: waiting for data while playing, for the length, or for a seek (paused or not).
+        val refilled = if (refilling.value && cast.tv.value == null) refill.intValue.coerceIn(0, 100) / 100f else null
         val spinning = if (cast.tv.value != null) cast.busy.value
             else wait.spinning(paused = isPaused, scrubbing = scrubOrigin != null || sliderDragging)
         Box(
@@ -2054,7 +2065,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             // Spinner only when controls are hidden; with controls, the play button shows it.
             if (spinning && !controls) {
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(Modifier.size(44.dp), color = Color.White, strokeWidth = 3.dp)
+                    DotRing(refilled, Modifier.size(56.dp))
                     swarm.value?.let {
                         Spacer(Modifier.height(12.dp))
                         Text(it, color = Color.White, fontSize = 13.sp,
@@ -2160,7 +2171,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                 containerColor = Color.Black.copy(alpha = 0.4f), contentColor = Color.White),
                         ) {
                             when {
-                                spinning -> CircularProgressIndicator(Modifier.size(if (compact) 34.dp else 44.dp), color = Color.White, strokeWidth = 3.dp)
+                                spinning -> DotRing(refilled, Modifier.size(if (compact) 36.dp else 48.dp))
                                 isPaused -> Icon(Icons.Filled.PlayArrow, stringResource(R.string.action_play), modifier = Modifier.size(midIcon))
                                 else -> Icon(Icons.Filled.Pause, stringResource(R.string.action_pause), modifier = Modifier.size(midIcon))
                             }

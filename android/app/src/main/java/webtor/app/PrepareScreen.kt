@@ -1,6 +1,7 @@
 package webtor.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +23,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -151,16 +151,12 @@ fun PrepareScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.Start,
             ) {
+                DotRadar(Modifier.fillMaxWidth().height(200.dp).progressSemantics())
                 Text(stringResource(R.string.prepare_finding_files), style = MaterialTheme.typography.headlineSmall)
                 Text(
                     displayPrefetchStatus(draft) ?: stringResource(R.string.prepare_looking_peers),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(4.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
             }
             return@Scaffold

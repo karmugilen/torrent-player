@@ -115,7 +115,7 @@
     "appTheme": { "default": "AMOLED", "visible": true, "group": "appearance", "label": "Palette", "options": ["AMOLED", "AERO", "ANTIQUITY", "RETRO", "WADA"], "optionLabels": ["AMOLED black", "Aero", "Antiquity", "Retro", "Wada"], "platforms": ["android"],
       "category": "appearance", "card": "Theme", "order": 30, "kind": "choice",
       "title": "Palette" },
-    "dynamicColors": { "default": false, "visible": true, "group": "appearance", "label": "Wallpaper colors", "platforms": ["android"],
+    "dynamicColors": { "default": true, "visible": true, "group": "appearance", "label": "Wallpaper colors", "platforms": ["android"],
       "category": "appearance", "card": "Theme", "order": 20, "kind": "switch",
       "title": "Wallpaper colors",
       "summary": "Off uses the palette below." },

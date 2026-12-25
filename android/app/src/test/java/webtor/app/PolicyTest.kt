@@ -32,7 +32,7 @@ class PolicyTest {
         assertEquals(64, s.ramCacheMiB.default)
         assertEquals(true, s.darkTheme.default)
         assertEquals("AMOLED", s.appTheme.default)
-        assertEquals(false, s.dynamicColors.default)
+        assertEquals(true, s.dynamicColors.default)
         assertEquals(false, s.reducedEffects.default)
     }
 
