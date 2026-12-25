@@ -66,21 +66,23 @@ def history():
     return days
 
 
-def nice_step(top):
-    """A round grid step that gives three to five lines."""
-    unit = 1
-    while True:
-        for m in (1, 2, 5):
-            if top / (unit * m) <= 5:
-                return unit * m
-        unit *= 10
+def scale(total, rows):
+    """The grid step and its height in whole rows, so the labels are evenly spaced.
+
+    Picks the tallest chart with three to six grid lines, then the one with more.
+    """
+    fits = []
+    for step in (m * 10**e for e in range(9) for m in (1, 2, 2.5, 5)):
+        if step % 1 == 0 and 3 <= total / step <= 6:
+            if high := int(rows * step / total):
+                fits.append((total / step * high, total / step, int(step), high))
+    return max(fits)[2:]
 
 
 def chart(out, days, downloads, now):
     """Draws the chart. It grows from left to right, then the total gets a glint."""
     D = sorted((datetime.fromisoformat(d).replace(tzinfo=timezone.utc), n) for d, n in days.items())
     total, art, DL = D[-1][1], big(str(D[-1][1])), f"{downloads:,}"
-    grid = nice_step(max(total, 4))
     months, m = [], D[0][0].replace(day=1)
     while m <= D[-1][0]:
         months.append(m)
@@ -97,24 +99,25 @@ def chart(out, days, downloads, now):
         g.put(84 - len(DL), 5, DL, "i")
         g.put(84 - 19, 6, "downloads on GitHub", "m")
         n = 74
-        hh = 12
+        most = max(n for _, n in D)
+        grid, high = scale(max(most, 4), 11.5)
         span = max((D[-1][0] - D[0][0]).days, 1)
-        top = max(max(n for _, n in D) * 1.05, 4)
         for v in range(0, total + 1, grid):
-            y = 21 - round(v / top * hh)
+            y = 21 - v // grid * high
             g.put(4, y, f"{v:>4}", "m")
             g.put(9, y, "·" * n, "d")
         for i in range(min(n, (f + 1) * 2)):
             d = D[0][0] + timedelta(days=span * i / (n - 1))
-            v = [b for a, b in D if a <= d][-1] / top * hh * 8
-            for r in range(hh + 1):
+            # Half a row more, because a label sits in the middle of its row.
+            v = round(([b for a, b in D if a <= d][-1] / grid * high + 0.5) * 8)
+            for r in range(13):
                 q = int(max(0, min(8, v - r * 8)))
                 if q:
                     g.put(9 + i, 21 - r, " ▁▂▃▄▅▆▇█"[q], "g")
         for m in months:
             g.put(8 + round((m - D[0][0]).days / span * n), 22, (m.strftime("%b %Y") if m.month == 1 else m.strftime("%b")).lower(), "m")
         if f >= 37:
-            g.put(9 + n - 1, 21 - hh - 1, "★", "p" if f % 6 < 3 else "o")
+            g.put(9 + n - 1, 20 - int(total / grid * high + 0.5) - 1, "★", "p" if f % 6 < 3 else "o")
         return g
 
     label = f"{total:,} GitHub stars and {downloads:,} downloads, as of {now:%d %B %Y}"
