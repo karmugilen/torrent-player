@@ -133,3 +133,40 @@ fun DownloadEntry.displayStateLabel(): String {
     }
     return stringResource(res)
 }
+
+@Composable
+fun displayTypeLabel(name: String, path: String): String = stringResource(
+    when (detailTypeLabel(name, path)) {
+        "Video" -> R.string.type_video
+        "Subtitle" -> R.string.type_subtitle
+        "Audio" -> R.string.type_audio
+        else -> R.string.type_other
+    },
+)
+
+/** [prefetchStatus] in the user's language and plain words. */
+@Composable
+fun displayPrefetchStatus(draft: PrepareDraft?): String? {
+    val text = prefetchStatus(draft) ?: return null
+    val peers = draft?.torrent?.numPeers ?: 0
+    return when {
+        text.startsWith("Files ready") -> stringResource(R.string.add_files_ready, formatPeers(peers))
+        peers > 0 -> stringResource(R.string.add_connecting, formatPeers(peers))
+        else -> stringResource(R.string.add_finding)
+    }
+}
+
+@Composable
+fun DownloadEntry.displayLeftOff(): String? {
+    val file = resumeFile() ?: return null
+    val leftOff = stringResource(R.string.left_off_at, playbackTime(file.playbackPositionMs))
+    return if (hasMultipleVideos()) "$leftOff · ${fileTitle(file.name)}" else leftOff
+}
+
+@Composable
+internal fun displayUpNext(preload: webtor.core.NextPreload?, fileIndex: Int): String? = when {
+    preload == null || preload.fileIndex != fileIndex -> null
+    preload.ready -> stringResource(R.string.file_next_ready)
+    preload.active -> stringResource(R.string.file_next_loading)
+    else -> stringResource(R.string.file_next_later)
+}

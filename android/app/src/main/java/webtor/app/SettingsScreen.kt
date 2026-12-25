@@ -23,6 +23,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Folder
@@ -375,6 +377,43 @@ private val HubGroups = listOf(
     ),
 )
 
+/** Every setting by name and help text, with the page it is on. */
+private val SettingsIndex: List<Triple<Int, Int?, SettingsCategory>> = listOf(
+    Triple(R.string.settings_video_player, R.string.settings_player_external_sub, SettingsCategory.Playback),
+    Triple(R.string.settings_remember_brightness, R.string.settings_remember_brightness_on, SettingsCategory.Playback),
+    Triple(R.string.settings_when_adding, R.string.settings_when_adding_direct, SettingsCategory.Playback),
+    Triple(R.string.settings_idle_direct_play, R.string.settings_idle_direct_play_sub, SettingsCategory.Playback),
+    Triple(R.string.settings_how_players, R.string.settings_how_players_stream, SettingsCategory.Playback),
+    Triple(R.string.settings_pause_battery, null, SettingsCategory.Playback),
+    Triple(R.string.settings_home_layout, R.string.settings_home_big_sub, SettingsCategory.Appearance),
+    Triple(R.string.settings_no_library, R.string.settings_no_library_sub, SettingsCategory.Appearance),
+    Triple(R.string.settings_dark_mode, R.string.settings_group_theme, SettingsCategory.Appearance),
+    Triple(R.string.settings_wallpaper_colors, R.string.settings_group_theme, SettingsCategory.Appearance),
+    Triple(R.string.settings_palette, R.string.settings_group_theme, SettingsCategory.Appearance),
+    Triple(R.string.settings_reduce_motion, R.string.settings_reduce_motion_sub, SettingsCategory.Appearance),
+    Triple(R.string.settings_save_folder, R.string.settings_storage_sub, SettingsCategory.Storage),
+    Triple(R.string.settings_memory_per_torrent, R.string.settings_memory_auto, SettingsCategory.Storage),
+    Triple(R.string.settings_transfer_on, R.string.network_wifi, SettingsCategory.Connections),
+    Triple(R.string.settings_download_limit, null, SettingsCategory.Connections),
+    Triple(R.string.settings_peers_per_torrent, R.string.settings_peers_sub, SettingsCategory.Connections),
+    Triple(R.string.settings_incoming_port, null, SettingsCategory.Connections),
+    Triple(R.string.settings_tracker_dns, R.string.dns_intro, SettingsCategory.Connections),
+    Triple(R.string.settings_seed_finished, R.string.settings_seed_finished_sub, SettingsCategory.Seeding),
+    Triple(R.string.settings_stop_ratio, R.string.settings_stop_ratio_sub, SettingsCategory.Seeding),
+    Triple(R.string.settings_when_to_seed, R.string.settings_seeding_sub, SettingsCategory.Seeding),
+    Triple(R.string.settings_export, R.string.settings_export_sub, SettingsCategory.Maintenance),
+    Triple(R.string.settings_import, R.string.settings_import_sub, SettingsCategory.Maintenance),
+    Triple(R.string.settings_clear_cache, null, SettingsCategory.Maintenance),
+    Triple(R.string.settings_stop_all, R.string.settings_stop_all_sub, SettingsCategory.Maintenance),
+    Triple(R.string.settings_shut_down, R.string.settings_shut_down_sub, SettingsCategory.Maintenance),
+    Triple(R.string.settings_delete_all, null, SettingsCategory.Maintenance),
+    Triple(R.string.settings_anti_dpi, R.string.settings_anti_dpi_off, SettingsCategory.Experimental),
+    Triple(R.string.settings_privacy, R.string.settings_privacy_sub, SettingsCategory.About),
+    Triple(R.string.settings_source, R.string.settings_source_sub, SettingsCategory.About),
+    Triple(R.string.settings_licenses, R.string.settings_licenses_sub, SettingsCategory.About),
+    Triple(R.string.settings_version, null, SettingsCategory.About),
+)
+
 @Composable
 private fun SettingsHub(
     modifier: Modifier = Modifier,
@@ -382,11 +421,58 @@ private fun SettingsHub(
     contentPadding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
     onSelect: (SettingsCategory) -> Unit,
 ) {
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    val isTv = LocalIsTv.current
+    val hits = remember(query, context) {
+        val q = query.trim()
+        if (q.isEmpty()) emptyList() else SettingsIndex.filter { (title, sub, page) ->
+            listOfNotNull(title, sub, page.titleRes).any { context.getString(it).contains(q, ignoreCase = true) }
+        }.sortedByDescending { context.getString(it.first).contains(q, ignoreCase = true) }
+    }
     LazyColumn(
         modifier = modifier,
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
+        // Not on a TV: moving through the list would open the keyboard, and all pages fit on screen.
+        if (!isTv) item(key = "search") {
+            androidx.compose.material3.OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.settings_search)) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) ({
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Filled.Clear, contentDescription = stringResource(R.string.action_clear_search))
+                    }
+                }) else null,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+            )
+        }
+        if (query.isNotBlank()) {
+            item(key = "hits") {
+                if (hits.isEmpty()) Text(
+                    stringResource(R.string.settings_search_none, query.trim()),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                ) else SettingsGroup(stringResource(R.string.action_settings)) {
+                    hits.forEachIndexed { index, (title, _, page) ->
+                        if (index > 0) GroupDivider()
+                        ListItem(
+                            leadingContent = { Icon(page.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            headlineContent = { Text(stringResource(title)) },
+                            supportingContent = { Text(stringResource(page.titleRes)) },
+                            colors = RowColors,
+                            modifier = Modifier.fillMaxWidth().clickable { onSelect(page) },
+                        )
+                    }
+                }
+            }
+            return@LazyColumn
+        }
         HubGroups.forEach { (groupTitle, categories) ->
             item(key = groupTitle) {
                 SettingsGroup(stringResource(groupTitle)) {

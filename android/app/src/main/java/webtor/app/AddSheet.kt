@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -54,12 +55,10 @@ fun AddSheet(
     val selection = draft?.selected.orEmpty()
     val selectedBytes = files.filter { it.index in selection }.sumOf { it.length }
     var query by rememberSaveable(draft?.engineId) { mutableStateOf("") }
-    var videosOnly by rememberSaveable(draft?.engineId) { mutableStateOf(false) }
-    val visibleFiles = remember(files, query, videosOnly) {
-        files.filter { (!videosOnly || it.name.isVideoName()) && (query.isBlank() || it.path.contains(query.trim(), ignoreCase = true) || it.name.contains(query.trim(), ignoreCase = true)) }
+    val visibleFiles = remember(files, query) {
+        files.filter { query.isBlank() || it.path.contains(query.trim(), ignoreCase = true) || it.name.contains(query.trim(), ignoreCase = true) }
     }
     val hasVideo = files.any { it.name.isVideoName() }
-    val hiddenByVideosOnly = if (videosOnly) files.count { !it.name.isVideoName() } else 0
     val storageKnown = freeBytes >= 0
     val insufficientSpace = storageKnown && freeBytes < selectedBytes
     // Only a magnet can be saved before its file list arrives.
@@ -84,14 +83,14 @@ fun AddSheet(
         topBar = {
             TopAppBar(
                 modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
-                title = { Text("Add download", style = MaterialTheme.typography.titleLarge) },
+                title = { Text(stringResource(R.string.add_title), style = MaterialTheme.typography.titleLarge) },
                 actions = {
                     IconButton(
                         onClick = onDismiss,
                         enabled = !busy,
                         modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.CircleShape),
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -110,12 +109,12 @@ fun AddSheet(
                     Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = horizontalPad, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("$destination · ${if (storageKnown) "${formatBytes(freeBytes)} free" else "Free space unavailable"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (storageKnown) stringResource(R.string.add_free_space, destination, formatBytes(freeBytes)) else stringResource(R.string.add_free_unavailable, destination), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     when {
-                        existingEntry != null -> Text("This torrent is already in your library.", style = MaterialTheme.typography.bodyMedium)
-                        insufficientSpace -> Text("Not enough storage to download ${formatBytes(selectedBytes)}.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        selection.isEmpty() && ready -> Text("Select at least one file to continue.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        canAddPending -> Text("No peers yet. Save this magnet and keep trying in the background.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        existingEntry != null -> Text(stringResource(R.string.add_already_in_library), style = MaterialTheme.typography.bodyMedium)
+                        insufficientSpace -> Text(stringResource(R.string.storage_not_enough, formatBytes(selectedBytes)), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        selection.isEmpty() && ready -> Text(stringResource(R.string.add_select_one), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        canAddPending -> Text(stringResource(R.string.add_no_peers_save), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (existingEntry != null) {
                         Button(
@@ -125,14 +124,9 @@ fun AddSheet(
                                 .focusRequester(primaryActionFocus)
                                 .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
                         ) {
-                            Text("Open existing torrent")
+                            Text(stringResource(R.string.add_open_existing))
                         }
                     } else {
-                        if (ready) Text(
-                            "Download writes the selected files into the destination folder. Direct Play keeps the video in RAM and does not save the movie.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         val primaryButton: @Composable (Modifier) -> Unit = { mod ->
                             Button(
                                 onClick = { if (directPlayDefault && ready) onDirectPlay?.invoke() else onDownload?.invoke() },
@@ -141,7 +135,7 @@ fun AddSheet(
                                     .focusRequester(primaryActionFocus)
                                     .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
                             ) {
-                                Text(if (canAddPending) "Save and wait for peers" else if (directPlayDefault) "Watch now (Direct Play)" else "Save for offline (Download)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (canAddPending) stringResource(R.string.add_save_wait) else if (directPlayDefault) stringResource(R.string.add_watch_now) else stringResource(R.string.add_save_offline), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         val secondaryButton: @Composable (Modifier) -> Unit = { mod ->
@@ -152,7 +146,7 @@ fun AddSheet(
                                     .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
                             ) {
                                 Text(
-                                    if (directPlayDefault) "Save for offline (Download)" else "Watch now (Direct Play)",
+                                    if (directPlayDefault) stringResource(R.string.add_save_offline) else stringResource(R.string.add_watch_now),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -189,36 +183,30 @@ fun AddSheet(
                 item { draft?.let { DraftVideoPreview(it) } }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(torrent?.name ?: "Choose files", style = MaterialTheme.typography.titleMedium)
-                        Text("${selection.size} of ${files.size} files selected · ${formatBytes(selectedBytes)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Videos and matching subtitles start selected.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(torrent?.name ?: stringResource(R.string.prepare_choose_files), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.add_files_selected, selection.size, files.size, formatBytes(selectedBytes)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            TextButton(onClick = { onSelectAll?.invoke() }, enabled = !busy, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Select all") }
-                            TextButton(onClick = { onSelectNone?.invoke() }, enabled = !busy, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Select none") }
-                            TextButton(onClick = { onSelectVideos?.invoke() }, enabled = !busy && hasVideo, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Videos") }
-                            FilterChip(selected = videosOnly, onClick = { videosOnly = !videosOnly }, label = { Text("Videos only") }, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)))
+                            Text(stringResource(R.string.add_select), Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { onSelectAll?.invoke() }, enabled = !busy, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text(stringResource(R.string.add_select_all)) }
+                            TextButton(onClick = { onSelectNone?.invoke() }, enabled = !busy, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text(stringResource(R.string.add_select_none)) }
+                            TextButton(onClick = { onSelectVideos?.invoke() }, enabled = !busy && hasVideo, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text(stringResource(R.string.add_videos)) }
                         }
-                        if (hiddenByVideosOnly > 0) Text(
-                            if (hiddenByVideosOnly == 1) "Videos only hides 1 file." else "Videos only hides $hiddenByVideosOnly files.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         if (files.size >= 8 || query.isNotEmpty()) OutlinedTextField(
                             value = query, onValueChange = { query = it }, singleLine = true,
-                            modifier = Modifier.fillMaxWidth(), label = { Text("Search files") },
+                            modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.library_search_files)) },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = if (query.isNotEmpty()) ({
                                 IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                    Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.action_clear_search))
                                 }
                             }) else null,
                         )
                     }
                 }
-                if (visibleFiles.isEmpty()) item { Text("No files match your search or filter.", style = MaterialTheme.typography.bodyMedium) }
+                if (visibleFiles.isEmpty()) item { Text(stringResource(R.string.add_no_files_match), style = MaterialTheme.typography.bodyMedium) }
                 items(visibleFiles, key = { it.index }) { file ->
                     val selected = file.index in selection
                     Column {
@@ -232,9 +220,9 @@ fun AddSheet(
                             Checkbox(checked = selected, onCheckedChange = null, enabled = !busy)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(file.path.ifBlank { file.name }, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                FileNames(file.name, file.path)
                                 Text(
-                                    "${fileKindLabel(file.name, file.path)} · ${formatBytes(file.length)}",
+                                    "${displayTypeLabel(file.name, file.path)} · ${formatBytes(file.length)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -263,12 +251,14 @@ private fun SourceInput(
         keyboard?.hide()
         focusManager.clearFocus()
     }
+    val clipboardEmpty = stringResource(R.string.add_clipboard_empty)
+    val clipboardNoLink = stringResource(R.string.add_clipboard_no_link)
     fun pasteFromClipboard() {
         val clipText = clipboard.getText()?.text?.trim().orEmpty()
         val link = extractTorrentLink(clipText)
         pasteHint = when {
-            clipText.isEmpty() -> "The clipboard is empty. Copy a magnet link or a .torrent link first."
-            link == null -> "The clipboard has no magnet link or .torrent link."
+            clipText.isEmpty() -> clipboardEmpty
+            link == null -> clipboardNoLink
             else -> null
         }
         if (link != null) {
@@ -286,7 +276,7 @@ private fun SourceInput(
     }
     val fromFile = sourceFileName != null && magnet.isEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!ready && !alreadyAdded && !fromFile) Text("Paste a magnet link or a link to a .torrent file, or open a .torrent file from your device.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!ready && !alreadyAdded && !fromFile) Text(stringResource(R.string.add_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (fromFile) {
             // A torrent opened from a file has no link to show; name the file instead.
             OutlinedCard(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
@@ -295,11 +285,11 @@ private fun SourceInput(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Torrent file", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.add_torrent_file), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(sourceFileName.orEmpty(), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { onMagnet("") }, enabled = !busy) {
-                        Icon(Icons.Default.Clear, contentDescription = "Remove this torrent file")
+                        Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.add_cd_remove_torrent_file))
                     }
                 }
             }
@@ -312,17 +302,17 @@ private fun SourceInput(
                 if (fullLinkWasPasted) pastedSourceToHide = value
             },
             enabled = !busy, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Magnet link or torrent URL") }, placeholder = { Text("magnet:?xt=urn:btih:… or btmh:…") },
+            label = { Text(stringResource(R.string.add_magnet_label)) }, placeholder = { Text(stringResource(R.string.add_magnet_placeholder)) },
             trailingIcon = {
                 if (magnet.isNotEmpty()) {
                     IconButton(onClick = { onMagnet("") }, enabled = !busy) {
-                        Icon(Icons.Default.Clear, contentDescription = "Clear link")
+                        Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.add_cd_clear_link))
                     }
                 } else {
                     IconButton(onClick = ::pasteFromClipboard, enabled = !busy) {
                         Icon(
                             painter = painterResource(R.drawable.ic_content_paste),
-                            contentDescription = "Paste from clipboard",
+                            contentDescription = stringResource(R.string.add_cd_paste_clipboard),
                         )
                     }
                 }
@@ -341,10 +331,10 @@ private fun SourceInput(
         pasteHint?.takeIf { magnet.isEmpty() }?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        if (!engineReady) Text("Starting download engine…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!engineReady) Text(stringResource(R.string.add_engine_starting), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!alreadyAdded && (connecting || status != null && !ready)) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(status ?: "Finding torrent metadata…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(status ?: stringResource(R.string.add_finding), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         when {
             alreadyAdded || ready || fromFile -> Unit
@@ -356,33 +346,36 @@ private fun SourceInput(
                 ) {
                     Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Paste link", maxLines = 1)
+                    Text(stringResource(R.string.add_paste_link), maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onOpenFile, enabled = engineReady && !busy,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Open file", maxLines = 1) }
+                ) { Text(stringResource(R.string.add_open_file), maxLines = 1) }
             }
             else -> {
                 if (magnet.isNotBlank() && !looksLikeTorrentSource(magnet)) Text(
-                    "This is not a magnet link or a link to a .torrent file.",
+                    stringResource(R.string.add_not_a_link),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                 )
                 Button(
                     onClick = onAdd, enabled = engineReady && looksLikeTorrentSource(magnet) && !connecting && !busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) { Text(if (connecting) "Reading torrent…" else "Find files") }
+                ) { Text(if (connecting) stringResource(R.string.add_reading) else stringResource(R.string.add_find_files)) }
                 TextButton(onClick = onOpenFile, enabled = engineReady && !busy, modifier = Modifier.fillMaxWidth()) {
-                    Text("Open a torrent file instead")
+                    Text(stringResource(R.string.add_open_torrent_instead))
                 }
             }
         }
     }
 }
 
-private fun fileKindLabel(name: String, path: String): String = when {
-    name.isVideoName() || path.isVideoName() -> "Video"
-    name.isSubtitleName() || path.isSubtitleName() -> "Subtitle"
-    name.isAudioName() || path.isAudioName() -> "Audio"
-    else -> "Other"
+/** Short readable name, with the full file name under it when they differ. */
+@Composable
+internal fun FileNames(name: String, path: String) {
+    val full = path.ifBlank { name }
+    val short = fileTitle(name.ifBlank { path })
+    Text(short, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+    if (short != full) Text(full, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

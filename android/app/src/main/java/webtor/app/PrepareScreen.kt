@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,13 +68,13 @@ fun PrepareScreen(
         topBar = {
             TopAppBar(
                 modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
-                title = { Text("Choose files", style = MaterialTheme.typography.titleLarge) },
+                title = { Text(stringResource(R.string.prepare_choose_files), style = MaterialTheme.typography.titleLarge) },
                 navigationIcon = {
                     IconButton(
                         onClick = onCancel,
                         modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.CircleShape),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -96,7 +97,7 @@ fun PrepareScreen(
                 ) {
                     if (insufficientSpace) {
                         Text(
-                            "Not enough storage to download ${formatBytes(selectedSize)}.",
+                            stringResource(R.string.storage_not_enough, formatBytes(selectedSize)),
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -110,7 +111,7 @@ fun PrepareScreen(
                                 .heightIn(min = 48.dp)
                                 .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
                         ) {
-                            Text(if (directPlayDefault) "Watch now (Direct Play)" else "Save for offline (Download)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (directPlayDefault) stringResource(R.string.add_watch_now) else stringResource(R.string.add_save_offline), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     val secondaryButton: @Composable (Modifier) -> Unit = { mod ->
@@ -122,7 +123,7 @@ fun PrepareScreen(
                                 .tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)),
                         ) {
                             Text(
-                                if (directPlayDefault) "Save for offline (Download)" else "Watch now (Direct Play)",
+                                if (directPlayDefault) stringResource(R.string.add_save_offline) else stringResource(R.string.add_watch_now),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -150,9 +151,9 @@ fun PrepareScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.Start,
             ) {
-                Text("Finding files", style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.prepare_finding_files), style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    prefetchStatus(draft) ?: "Looking for peers…",
+                    displayPrefetchStatus(draft) ?: stringResource(R.string.prepare_looking_peers),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -173,19 +174,19 @@ fun PrepareScreen(
             item { DraftVideoPreview(draft) }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(torrent.name ?: "Torrent", style = MaterialTheme.typography.titleLarge)
+                    Text(torrent.name ?: stringResource(R.string.prepare_untitled), style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "${draft.selected.size} of ${torrent.files.size} files selected · ${formatBytes(selectedSize)}" +
-                            if (storageKnown) " · ${formatBytes(freeBytes)} free" else "",
+                        if (storageKnown) stringResource(R.string.prepare_files_selected_free, draft.selected.size, torrent.files.size, formatBytes(selectedSize), formatBytes(freeBytes))
+                        else stringResource(R.string.prepare_files_selected, draft.selected.size, torrent.files.size, formatBytes(selectedSize)),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        "Videos are selected by default. Select matching subtitle files to include them in supported players.",
+                        stringResource(R.string.prepare_subtitle_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    prefetchStatus(draft)?.let { status ->
+                    displayPrefetchStatus(draft)?.let { status ->
                         Text(
                             status,
                             style = MaterialTheme.typography.bodySmall,
@@ -196,8 +197,8 @@ fun PrepareScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
                     ) {
-                        TextButton(onClick = onSelectAll, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Select all") }
-                        TextButton(onClick = onSelectNone, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text("Select none") }
+                        TextButton(onClick = onSelectAll, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text(stringResource(R.string.action_select_all)) }
+                        TextButton(onClick = onSelectNone, modifier = Modifier.tvFocusRing(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) { Text(stringResource(R.string.action_select_none)) }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -223,12 +224,7 @@ private fun FileRow(file: TorrentFile, checked: Boolean, onToggle: () -> Unit) {
     ) {
         Checkbox(checked = checked, onCheckedChange = null)
         Column(Modifier.weight(1f)) {
-            Text(
-                file.path.ifBlank { file.name },
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            FileNames(file.name, file.path)
             Text(
                 formatBytes(file.length),
                 style = MaterialTheme.typography.bodySmall,

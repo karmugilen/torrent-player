@@ -28,18 +28,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewModule
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -80,6 +78,7 @@ fun LibraryScreen(
     onPlay: (DownloadEntry, Int?) -> Unit,
     onOpen: (DownloadEntry) -> Unit,
     onDelete: (DownloadEntry) -> Unit,
+    onDetails: (DownloadEntry) -> Unit,
     onRetry: (DownloadEntry) -> Unit,
     onMessageShown: () -> Unit,
     onPauseBatch: ((Set<String>) -> Unit)? = null,
@@ -93,7 +92,6 @@ fun LibraryScreen(
     var sort by rememberSaveable { mutableStateOf(LibrarySort.RECENT) }
     var selectedKeys by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
 
     val inSelectionMode = selectedKeys.isNotEmpty()
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
@@ -122,8 +120,11 @@ fun LibraryScreen(
         }
     }
     val activityLine = libraryActivityLine(state.library)
+    val showTools = state.library.size >= 4 || query.isNotEmpty() || filter != LibraryFilter.ALL
+    val continueTargets = remember(state.library) { state.library.continueRow() }
+    val showContinue = continueTargets.isNotEmpty() && !inSelectionMode && query.isEmpty() && filter == LibraryFilter.ALL
 
-    CompactDensity {
+    HomeDensity {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -304,30 +305,11 @@ fun LibraryScreen(
                         )
                     }
                 }
-                if (state.library.size >= 4 || query.isNotEmpty() || filter != LibraryFilter.ALL) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            LibraryFilter.entries.forEach { kind ->
-                                FilterChip(
-                                    selected = filter == kind,
-                                    onClick = { filter = kind },
-                                    modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
-                                    label = {
-                                        Text(
-                                            "${kind.displayLabel()} ${filterCounts[kind] ?: 0}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
+                if (showContinue) item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
+                    ContinueWatchingRow(continueTargets) { entry, index -> onPlay(entry, index) }
+                }
+                if (showTools) item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
+                    LibraryTools(query, { query = it }, filter, { filter = it }, sort, { sort = it }, filterCounts)
                 }
                 if (visible.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -342,13 +324,20 @@ fun LibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = if (state.library.isEmpty()) stringResource(R.string.library_empty_title) else filter.displayEmptyTitle(),
+                                    text = when {
+                                        state.library.isEmpty() -> stringResource(R.string.library_empty_title)
+                                        query.isNotBlank() -> stringResource(R.string.library_no_match_title)
+                                        else -> filter.displayEmptyTitle()
+                                    },
                                     style = MaterialTheme.typography.headlineSmall,
                                     textAlign = TextAlign.Center,
                                 )
                                 Text(
-                                    text = if (state.library.isEmpty()) stringResource(R.string.library_empty_body)
-                                    else stringResource(R.string.library_filter_empty_body),
+                                    text = when {
+                                        state.library.isEmpty() -> stringResource(R.string.library_empty_body)
+                                        query.isNotBlank() -> stringResource(R.string.library_no_match_body, query)
+                                        else -> stringResource(R.string.library_filter_empty_body)
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -399,6 +388,7 @@ fun LibraryScreen(
                             }
                         },
                         onDelete = { onDelete(entry) },
+                        onDetails = { onDetails(entry) },
                         onRetry = { onRetry(entry) },
                     )
                 }
@@ -432,94 +422,13 @@ fun LibraryScreen(
                 }
             }
 
+            if (showContinue) item(key = "continue") {
+                ContinueWatchingRow(continueTargets) { entry, index -> onPlay(entry, index) }
+            }
+
             // A short list needs no search box or filters.
-            if (state.library.size >= 4 || query.isNotEmpty() || filter != LibraryFilter.ALL) item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                stringResource(R.string.library_search_downloads),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                        trailingIcon = if (query.isNotEmpty()) ({
-                            IconButton(onClick = { query = "" }) {
-                                Icon(
-                                    Icons.Default.Clear,
-                                    contentDescription = stringResource(R.string.action_clear_search),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }) else null,
-                        shape = RoundedCornerShape(12.dp),
-                    )
-
-                    // Filters and Sorting controls
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            LibraryFilter.entries.forEach { kind ->
-                                FilterChip(
-                                    selected = filter == kind,
-                                    onClick = { filter = kind },
-                                    label = {
-                                        Text(
-                                            "${kind.displayLabel()} ${filterCounts[kind] ?: 0}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.width(8.dp))
-
-                        Box {
-                            TextButton(onClick = { sortMenuOpen = true }) {
-                                Text(
-                                    stringResource(R.string.sort_prefix, sort.displayLabel()),
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = sortMenuOpen,
-                                onDismissRequest = { sortMenuOpen = false },
-                            ) {
-                                LibrarySort.entries.forEach { s ->
-                                    DropdownMenuItem(
-                                        text = { Text(s.displayLabel()) },
-                                        onClick = {
-                                            sort = s
-                                            sortMenuOpen = false
-                                        },
-                                        leadingIcon = if (sort == s) {
-                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                        } else null,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            if (showTools) item(key = "tools") {
+                LibraryTools(query, { query = it }, filter, { filter = it }, sort, { sort = it }, filterCounts)
             }
 
             // Distinct empty states
@@ -612,6 +521,7 @@ fun LibraryScreen(
                         }
                     },
                     onDelete = { onDelete(entry) },
+                        onDetails = { onDetails(entry) },
                     onRetry = { onRetry(entry) },
                 )
             }
@@ -678,6 +588,7 @@ private fun TorrentRow(
     onPlay: () -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
+    onDetails: () -> Unit,
     onRetry: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -724,6 +635,7 @@ private fun TorrentRow(
                 onPause = onPause,
                 onResume = onResume,
                 onDelete = onDelete,
+                onDetails = onDetails,
                 onRetry = onRetry,
             )
             HomeLayout.Big -> BigTorrentRowBody(
@@ -739,6 +651,7 @@ private fun TorrentRow(
                 onPause = onPause,
                 onResume = onResume,
                 onDelete = onDelete,
+                onDetails = onDetails,
                 onRetry = onRetry,
             )
         }
@@ -759,9 +672,11 @@ private fun BigTorrentRowBody(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
+    onDetails: () -> Unit,
     onRetry: () -> Unit,
 ) {
     val isTv = LocalIsTv.current
+    val onAction = cardActions(onPause, onResume, onRetry)
     Column(
         modifier = Modifier.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -784,7 +699,7 @@ private fun BigTorrentRowBody(
                             .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
                             .background(Color.White.copy(alpha = 0.3f)),
                     ) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Color(0xFFE53935)))
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(WatchedRed))
                     }
                 }
             }
@@ -818,20 +733,8 @@ private fun BigTorrentRowBody(
                         modifier = Modifier.weight(1f),
                     )
                     StatusMark(entry)
-                    // Material 3 tonal icon button, pill shaped: dark grey with a white icon.
-                    // Hidden on TV so each grid card stays a single D-pad target (Delete lives in Details).
-                    if (!inSelectionMode && !isTv) FilledTonalIconButton(
-                        onClick = onDelete,
-                        enabled = !busy,
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = Color.White.copy(alpha = 0.10f),
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.size(width = 52.dp, height = 40.dp),
-                    ) {
-                        Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.cd_remove_download), modifier = Modifier.size(22.dp))
-                    }
+                    // On TV each card stays a single D-pad target; the same actions are in Details.
+                    if (!inSelectionMode && !isTv) CardMenu(entry, busy, onAction, onDetails, onDelete)
                 }
                 Text(
                     text = entryTelemetry(entry),
@@ -840,10 +743,10 @@ private fun BigTorrentRowBody(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                entry.leftOffCaption()?.let { caption ->
+                entry.displayLeftOff()?.let { caption ->
                     Text(
                         text = caption,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -870,13 +773,10 @@ private fun BigTorrentRowBody(
         }
         // Direct Play has no buttons: it streams while you watch and pauses when you leave.
         if (!inSelectionMode && !entry.directPlay) {
-            TorrentRowActions(
-                entry = entry,
-                busy = busy,
-                onPause = onPause,
-                onResume = onResume,
-                onRetry = onRetry,
-            )
+            if (busy) OutlinedButton(onClick = {}, enabled = false) { Text(entry.displayStateLabel()) }
+            else entry.cardAction()?.let { action ->
+                OutlinedButton(onClick = { onAction(action) }) { Text(action.label()) }
+            }
         }
     }
 }
@@ -895,12 +795,14 @@ private fun SmallTorrentRowBody(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
+    onDetails: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val onAction = cardActions(onPause, onResume, onRetry)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -943,7 +845,7 @@ private fun SmallTorrentRowBody(
             Text(
                 text = entry.title,
                 style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Row(
@@ -953,7 +855,7 @@ private fun SmallTorrentRowBody(
                 StatusMark(entry)
                 Text(
                     text = entryTelemetry(entry),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -979,63 +881,30 @@ private fun SmallTorrentRowBody(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!inSelectionMode && !entry.directPlay) {
-                TorrentRowActions(
-                    entry = entry,
-                    busy = busy,
-                    onPause = onPause,
-                    onResume = onResume,
-                    onRetry = onRetry,
-                    compact = true,
-                )
-            }
         }
-        if (!inSelectionMode) {
-            IconButton(
-                onClick = onDelete,
-                enabled = !busy,
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(
-                    Icons.Outlined.Delete,
-                    contentDescription = stringResource(R.string.cd_remove_download),
-                    modifier = Modifier.size(20.dp),
-                )
+        if (!inSelectionMode) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CardMenu(entry, busy, onAction, onDetails, onDelete)
+            entry.cardAction()?.let { action ->
+                IconButton(onClick = { onAction(action) }) {
+                    Icon(
+                        when (action) {
+                            CardAction.PAUSE -> Icons.Default.Pause
+                            CardAction.RETRY -> Icons.Default.Refresh
+                            else -> Icons.Default.Download
+                        },
+                        contentDescription = action.label(),
+                    )
+                }
             }
         }
     }
 }
 
-@Composable
-private fun TorrentRowActions(
-    entry: DownloadEntry,
-    busy: Boolean,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onRetry: () -> Unit,
-    compact: Boolean = false,
-) {
-    val pad = if (compact) PaddingValues(horizontal = 10.dp, vertical = 0.dp) else PaddingValues(horizontal = 14.dp, vertical = 0.dp)
-    val height = if (compact) 28.dp else 32.dp
-    val mod = Modifier.height(height)
-    val labelStyle = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium
-    when {
-        busy -> OutlinedButton(onClick = {}, enabled = false, contentPadding = pad, modifier = mod) {
-            Text(entry.displayStateLabel(), style = labelStyle)
-        }
-        entry.error != null -> OutlinedButton(onClick = onRetry, contentPadding = pad, modifier = mod) {
-            Text(stringResource(R.string.action_retry), style = labelStyle)
-        }
-        entry.complete -> Unit
-        entry.paused || (entry.engineId == null && entry.lifecycleState != EntryLifecycleState.DOWNLOADING) -> {
-            val hasAnyUri = entry.files.any { it.index in entry.selected && !it.uri.isNullOrBlank() }
-            OutlinedButton(onClick = onResume, contentPadding = pad, modifier = mod) {
-                Text(if (!hasAnyUri) stringResource(R.string.library_download) else stringResource(R.string.action_resume), style = labelStyle)
-            }
-        }
-        else -> OutlinedButton(onClick = onPause, contentPadding = pad, modifier = mod) {
-            Text(stringResource(R.string.action_pause), style = labelStyle)
-        }
+private fun cardActions(onPause: () -> Unit, onResume: () -> Unit, onRetry: () -> Unit): (CardAction) -> Unit = { action ->
+    when (action) {
+        CardAction.PAUSE -> onPause()
+        CardAction.RESUME, CardAction.DOWNLOAD -> onResume()
+        CardAction.RETRY -> onRetry()
     }
 }
 
@@ -1056,7 +925,7 @@ fun VideoPreviewPager(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            Text(if (!entry.metadataReady) "Waiting for file information" else if (entry.engineId != null && !entry.paused) "Preparing preview…" else "No preview yet",
+            Text(stringResource(if (!entry.metadataReady) R.string.home_preview_waiting else if (entry.engineId != null && !entry.paused) R.string.home_preview_preparing else R.string.home_preview_none),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return

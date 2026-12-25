@@ -95,3 +95,21 @@ object TrackPrefs {
         prefs(context).edit().clear().apply()
     }
 }
+
+private val groupTag = Regex("""^-\S+$""")
+
+/**
+ * File name as people read it: "Show.S01E02.The.Heist.1080p.WEB.mkv" becomes
+ * "S01E02 · The Heist". Without an episode name it is [episodeTitle].
+ */
+fun fileTitle(fileName: String): String {
+    val base = fileName.substringAfterLast('/')
+    if (!base.isVideoName()) return base
+    val spaced = base.substringBeforeLast('.').replace(Regex("[._]+"), " ").trim()
+    val code = seasonEpisode.find(spaced) ?: crossEpisode.find(spaced) ?: return episodeTitle(fileName)
+    val rest = spaced.substring(code.range.last + 1)
+    if (groupTag.matches(rest)) return episodeTitle(fileName)
+    val name = tidy(rest.substring(0, releaseTag.find(rest)?.range?.first ?: rest.length))
+    if (name.count(Char::isLetter) < 2) return episodeTitle(fileName)
+    return episodeTitle(fileName).substringBefore(" · ") + " · " + name
+}

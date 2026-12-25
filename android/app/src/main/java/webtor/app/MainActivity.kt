@@ -228,7 +228,7 @@ class MainActivity : ComponentActivity() {
                             magnet = state.magnetDraft,
                             engineReady = state.engineReady,
                             error = state.error,
-                            status = state.sourceStatus ?: prefetchStatus(prefetch),
+                            status = state.sourceStatus ?: displayPrefetchStatus(prefetch),
                             connecting = state.sourceStatus != null ||
                                 prefetch != null && prefetch.torrent?.ready != true && existing == null,
                             sourceFileName = prefetch?.source?.takeIf(::isTorrentFileSource)?.let(::torrentFileName),
@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
             onPlay = { entry, index -> session.play(entry, index) },
             onOpen = ::openCard,
             onDelete = session::requestDelete,
+            onDetails = session::showFiles,
             onRetry = session::retry,
             onMessageShown = session::consumeMessage,
             onPauseBatch = session::pauseBatch,

@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -125,6 +126,7 @@ fun TorrentFilesScreen(
     val status = entry.status
     val busy = entry.controlsBusy()
 
+    var tab by rememberSaveable(entry.key) { mutableStateOf(DetailTab.FILES) }
     var fileQuery by rememberSaveable(entry.key) { mutableStateOf("") }
     var naturalOrder by rememberSaveable(entry.key) { mutableStateOf(true) }
     var fileFilter by rememberSaveable(entry.key) { mutableStateOf(DetailFileFilter.ALL) }
@@ -176,36 +178,36 @@ fun TorrentFilesScreen(
         topBar = {
             if (!embedded) TopAppBar(
                 modifier = if (isTv) Modifier.padding(horizontal = 28.dp, vertical = 8.dp) else Modifier,
-                title = { Text("Details", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)) },
+                title = { Text(stringResource(R.string.details_title), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)) },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier.tvFocusRing(shape = CircleShape),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
                     if (!busy && entry.directPlay && entry.engineId != null) {
                         TextButton(onClick = onDrop, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
-                            Text("Drop")
+                            Text(stringResource(R.string.details_drop))
                         }
                     }
                     if (!busy && !entry.complete && !entry.directPlay) {
                         if (entry.paused || (entry.engineId == null && entry.lifecycleState != EntryLifecycleState.DOWNLOADING)) {
                             TextButton(onClick = onResume, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
-                                Text("Resume")
+                                Text(stringResource(R.string.action_resume))
                             }
                         } else {
                             TextButton(onClick = onPause, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
-                                Text("Pause")
+                                Text(stringResource(R.string.action_pause))
                             }
                         }
                     }
                     IconButton(onClick = onDelete, enabled = !busy, modifier = Modifier.tvFocusRing(shape = CircleShape)) {
                         Icon(
                             Icons.Default.Delete,
-                            contentDescription = "Remove download",
+                            contentDescription = stringResource(R.string.cd_remove_download),
                         )
                     }
                 },
@@ -244,10 +246,21 @@ fun TorrentFilesScreen(
                     },
                 )
             }
-            // UI-03: Playable files and episode playback precede diagnostics
-            item {
+            item(key = "tabs") {
+                TabRow(selectedTabIndex = tab.ordinal, containerColor = Color.Transparent) {
+                    DetailTab.entries.forEach { kind ->
+                        Tab(
+                            selected = tab == kind,
+                            onClick = { tab = kind },
+                            text = { Text(stringResource(kind.title), maxLines = 1) },
+                            modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
+                        )
+                    }
+                }
+            }
+            if (tab == DetailTab.FILES) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionTitle("Files", "${entry.selected.size} of ${files.size} selected")
+                    SectionTitle(stringResource(R.string.details_tab_files), stringResource(R.string.details_n_selected, entry.selected.size, files.size))
                     // A handful of files needs no search box or filters.
                     if (files.size >= 8 || fileQuery.isNotEmpty()) OutlinedTextField(
                         value = fileQuery,
@@ -255,12 +268,12 @@ fun TorrentFilesScreen(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        placeholder = { Text("Search files and episodes", style = MaterialTheme.typography.bodyMedium) },
+                        placeholder = { Text(stringResource(R.string.details_search), style = MaterialTheme.typography.bodyMedium) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = if (fileQuery.isNotEmpty()) {
                             {
                                 IconButton(onClick = { fileQuery = "" }) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                    Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.action_clear_search))
                                 }
                             }
                         } else null,
@@ -273,42 +286,42 @@ fun TorrentFilesScreen(
                         FilterChip(
                             selected = fileFilter == DetailFileFilter.ALL,
                             onClick = { fileFilter = DetailFileFilter.ALL },
-                            label = { Text("All") },
+                            label = { Text(stringResource(R.string.filter_all)) },
                             modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                         FilterChip(
                             selected = fileFilter == DetailFileFilter.VIDEOS,
                             onClick = { fileFilter = DetailFileFilter.VIDEOS },
-                            label = { Text("Videos") },
+                            label = { Text(stringResource(R.string.details_videos)) },
                             modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                         FilterChip(
                             selected = fileFilter == DetailFileFilter.SUBTITLES,
                             onClick = { fileFilter = DetailFileFilter.SUBTITLES },
-                            label = { Text("Subtitles") },
+                            label = { Text(stringResource(R.string.details_subtitles)) },
                             modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                         Spacer(Modifier.width(8.dp))
                         FilterChip(
                             selected = naturalOrder,
                             onClick = { naturalOrder = !naturalOrder },
-                            label = { Text(if (naturalOrder) "Episode order" else "Torrent order") },
+                            label = { Text(stringResource(if (naturalOrder) R.string.details_order_episode else R.string.details_order_original)) },
                             modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
                         )
                     }
                 }
             }
-            if (displayedFiles.isEmpty()) {
+            if (tab == DetailTab.FILES && displayedFiles.isEmpty()) {
                 item {
                     Text(
-                        "No files match your search or filter.",
+                        stringResource(R.string.add_no_files_match),
                         modifier = Modifier.padding(vertical = 12.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
                 }
             }
-            items(displayedFiles, key = { it.index }) { file ->
+            if (tab == DetailTab.FILES) items(displayedFiles, key = { it.index }) { file ->
                 val stem = file.path.substringBeforeLast('.').lowercase(Locale.ROOT)
                 TorrentFileRow(
                     file = file,
@@ -322,15 +335,16 @@ fun TorrentFilesScreen(
                     focused = entry.focusedFile == file.index,
                     canToggle = !busy && !entry.checking && entry.metadataReady,
                     pairedSubtitles = subtitleMap[stem].orEmpty(),
-                    upNext = if (entry.paused) null else upNextLabel(entry.liveStatus()?.nextPreload, file.index),
+                    upNext = if (entry.paused) null else displayUpNext(entry.liveStatus()?.nextPreload, file.index),
                     playing = file.index == playingIndex,
                 )
             }
-            // Diagnostics follow files
-            item { TransferSection(entry) }
-            item { ConnectionMapSection(entry, client) }
-            item { TrackerDetailsSection(status) }
-            item {
+            if (tab == DetailTab.PEERS) {
+                item { TransferSection(entry) }
+                item { ConnectionMapSection(entry, client) }
+            }
+            if (tab == DetailTab.INFO) item { TrackerDetailsSection(status) }
+            if (tab == DetailTab.INFO) item {
                 PieceHeatGridSection(
                     map = telemetry,
                     frozen = entry.paused || entry.complete,
@@ -338,9 +352,13 @@ fun TorrentFilesScreen(
                     memoryBuffer = entry.directPlay,
                 )
             }
-            item { TechnicalSection(entry, status, telemetry, entry.selected.size) }
+            if (tab == DetailTab.INFO) item { TechnicalSection(entry, status, telemetry, entry.selected.size) }
         }
     }
+}
+
+private enum class DetailTab(val title: Int) {
+    FILES(R.string.details_tab_files), PEERS(R.string.details_tab_peers), INFO(R.string.details_tab_info)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -381,7 +399,7 @@ private fun DownloadSummary(
             // No big picture here: a library card opens its video playing, with this page under it.
             // A series shows the episode playing now, large, with the torrent's name under it.
             val episode = playingIndex?.takeIf { entry.hasMultipleVideos() }
-                ?.let { i -> entry.files.find { it.index == i } }?.let { episodeTitle(it.name) }
+                ?.let { i -> entry.files.find { it.index == i } }?.let { fileTitle(it.name) }
             if (episode != null) {
                 Text(
                     episode,
@@ -413,12 +431,12 @@ private fun DownloadSummary(
                 color = labelColor,
             )
             Text(
-                if (entry.checking) "Checking saved data · ${entry.checkPercent}%"
-                else if (!entry.metadataReady) "Fetching file list…"
-                else if (entry.directPlay && entry.engineId == null) "Stopped · peers disconnected and RAM freed. Play starts it again."
-                else if (entry.directPlay && entry.liveStatus()?.resting == true) "Resting · peers released while idle. Reconnects when playback resumes."
-                else if (entry.directPlay) "${formatBytes(entry.downloaded)} cached · video stays in RAM"
-                else "${formatBytes(entry.downloaded)} of ${formatBytes(entry.total)} · $percent%",
+                if (entry.checking) stringResource(R.string.details_checking, entry.checkPercent)
+                else if (!entry.metadataReady) stringResource(R.string.details_getting_list)
+                else if (entry.directPlay && entry.engineId == null) stringResource(R.string.details_stopped)
+                else if (entry.directPlay && entry.liveStatus()?.resting == true) stringResource(R.string.details_resting)
+                else if (entry.directPlay) stringResource(R.string.details_streamed, formatBytes(entry.downloaded))
+                else stringResource(R.string.details_progress, formatBytes(entry.downloaded), formatBytes(entry.total), percent),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -451,9 +469,9 @@ private fun DownloadSummary(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         when {
-                            resume != null -> "Continue at ${playbackTime(resume.playbackPositionMs)}"
-                            isVideo -> "Play"
-                            else -> "Open"
+                            resume != null -> stringResource(R.string.details_continue_at, playbackTime(resume.playbackPositionMs))
+                            isVideo -> stringResource(R.string.action_play)
+                            else -> stringResource(R.string.details_open)
                         },
                         maxLines = 1,
                     )
@@ -467,23 +485,23 @@ private fun DownloadSummary(
                 TextButton(onClick = onShareMagnet, enabled = magnetAvailable, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Share magnet")
+                    Text(stringResource(R.string.details_share_magnet))
                 }
                 TextButton(onClick = onCopyMagnet, enabled = magnetAvailable, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp))) {
-                    Text(if (copiedMagnet) "Copied" else "Copy magnet")
+                    Text(stringResource(if (copiedMagnet) R.string.details_copied else R.string.details_copy_link))
                 }
-                TextButton(
+                if (embedded) TextButton(
                     onClick = onDelete,
                     enabled = deleteEnabled,
                     modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Delete")
+                    Text(stringResource(R.string.action_delete))
                 }
             }
             if (!magnetAvailable) {
-                Text("Magnet link not available yet", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Text(stringResource(R.string.details_magnet_unavailable), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
         }
         }
@@ -511,26 +529,26 @@ private fun DownloadSummary(
 private fun TransferSection(entry: DownloadEntry) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionTitle("Transfer")
+        SectionTitle(stringResource(R.string.details_speed))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TransferCard(
-                label = "Download",
+                label = stringResource(R.string.option_download),
                 value = entry.liveDownloadSpeed()?.let(::formatSpeed) ?: "—",
                 modifier = Modifier.weight(1f),
             )
             TransferCard(
-                label = "Upload",
+                label = stringResource(R.string.details_upload),
                 value = entry.liveUploadSpeed()?.let(::formatSpeed) ?: "—",
                 modifier = Modifier.weight(1f),
             )
             TransferCard(
-                label = "ETA",
+                label = stringResource(R.string.details_time_left),
                 value = formatEta(entry.selectedEta()) ?: "—",
                 modifier = Modifier.weight(1f),
             )
         }
         Text(
-            entry.liveStatus()?.let { formatPeers(it.numPeers) } ?: "Peers —",
+            entry.liveStatus()?.let { formatPeers(it.numPeers) } ?: stringResource(R.string.details_no_peers),
             style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant,
             modifier = Modifier.padding(start = 2.dp),
@@ -586,19 +604,19 @@ private fun TrackerDetailsSection(status: webtor.core.TorrentStatus?) {
             ) {
                 Text(
                     when {
-                        trackers.isEmpty() -> "Connection details · unavailable"
-                        else -> "Connection details · $working/${trackers.size} trackers responding"
+                        trackers.isEmpty() -> stringResource(R.string.details_trackers_none)
+                        else -> stringResource(R.string.details_trackers, working, trackers.size)
                     },
                     modifier = Modifier.weight(1f),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Start,
                     color = colors.onSurface,
                 )
-                Text(if (expanded) "Hide" else "Show", color = colors.primary)
+                Text(stringResource(if (expanded) R.string.details_hide else R.string.details_show), color = colors.primary)
             }
             if (expanded) {
                 if (trackers.isEmpty()) {
                     Text(
-                        "Tracker status is not available yet.",
+                        stringResource(R.string.details_trackers_wait),
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -693,21 +711,23 @@ private fun TorrentFileRow(
         null
     }
     val statusText = when {
-        !isSelected -> "Not selected"
-        directPlay -> if (paused) "Direct Play · paused" else "Direct Play"
-        file.uri.isNullOrBlank() -> "Not downloaded"
-        complete -> "Ready"
-        paused -> "Paused"
-        else -> "Downloading"
+        !isSelected -> stringResource(R.string.file_not_selected)
+        directPlay -> stringResource(if (paused) R.string.file_streaming_paused else R.string.file_streaming)
+        file.uri.isNullOrBlank() -> stringResource(R.string.file_not_downloaded)
+        complete -> stringResource(R.string.file_ready)
+        paused -> stringResource(R.string.state_paused)
+        else -> stringResource(R.string.state_downloading)
     }
 
+    val title = fileTitle(file.name)
+    val playLabel = stringResource(R.string.details_play_file, title)
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.015f)
             .clip(MaterialTheme.shapes.medium)
             .then(
-                if (rowTapPlays) Modifier.clickable(onClickLabel = "Play ${file.name}", onClick = onPlay)
+                if (rowTapPlays) Modifier.clickable(onClickLabel = playLabel, onClick = onPlay)
                 else Modifier
             ),
         shape = MaterialTheme.shapes.medium,
@@ -738,21 +758,28 @@ private fun TorrentFileRow(
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            file.name,
+                            title,
                             modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            detailTypeLabel(file.name, file.path),
+                            displayTypeLabel(file.name, file.path),
                             modifier = Modifier.padding(top = 2.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }
+                    if (title != file.name) Text(
+                        file.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     folder?.let {
                         Text(
                             it,
@@ -766,11 +793,11 @@ private fun TorrentFileRow(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = colors.primary, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Playing", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.primary)
+                            Text(stringResource(R.string.details_playing), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.primary)
                         }
                     }
                     if (priorityDownload) {
-                        Text("Priority download", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                        Text(stringResource(R.string.details_priority), style = MaterialTheme.typography.labelSmall, color = colors.primary)
                     }
                     upNext?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.tertiary) }
                     if (!isVideo) watched?.let { fraction ->
@@ -791,13 +818,13 @@ private fun TorrentFileRow(
                     }
                     Text(
                         if (directPlay) "${formatBytes(file.length)} · $statusText"
-                        else "${formatBytes((file.length * file.progress).toLong())} of ${formatBytes(file.length)} · $statusText",
+                        else stringResource(R.string.file_size_status, formatBytes((file.length * file.progress).toLong()), formatBytes(file.length), statusText),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
                     )
                     if (pairedSubtitles.isNotEmpty()) {
                         Text(
-                            "Subtitles: ${pairedSubtitles.joinToString(", ")}",
+                            stringResource(R.string.file_subtitles, pairedSubtitles.joinToString(", ")),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.primary,
                             maxLines = 1,
@@ -805,7 +832,7 @@ private fun TorrentFileRow(
                         )
                     } else if (isSub) {
                         Text(
-                            "External subtitle",
+                            stringResource(R.string.file_external_subtitle),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.tertiary,
                         )
@@ -826,15 +853,13 @@ private fun TorrentFileRow(
                         onClick = onPlay,
                         enabled = canPlay,
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.height(36.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     ) {
                         if (isVideo) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                         }
                         Text(
-                            if (isVideo) "Play" else "Open",
+                            stringResource(if (isVideo) R.string.action_play else R.string.details_open),
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                         )
@@ -855,29 +880,29 @@ private fun TechnicalSection(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val infoHash = status?.infoHash ?: entry.key.takeIf { it.length == 40 } ?: "—"
-    val pieceDetails = telemetry?.let { "${it.totalPieces} pieces · ${formatBytes(it.pieceLength)} each" } ?: "—"
+    val pieceDetails = telemetry?.let { stringResource(R.string.info_pieces_value, it.totalPieces, formatBytes(it.pieceLength)) } ?: "—"
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionTitle("Technical information")
+        SectionTitle(stringResource(R.string.info_title))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TechnicalCard(
-                label = "Files",
-                value = "$selectedCount of ${entry.files.size} selected",
+                label = stringResource(R.string.info_files),
+                value = stringResource(R.string.details_n_selected, selectedCount, entry.files.size),
                 modifier = Modifier.weight(1f),
             )
             TechnicalCard(
-                label = "Pieces",
+                label = stringResource(R.string.info_pieces),
                 value = pieceDetails,
                 modifier = Modifier.weight(1f),
             )
         }
         TechnicalCard(
-            label = "Destination",
+            label = stringResource(R.string.info_destination),
             value = entry.destination,
             modifier = Modifier.fillMaxWidth(),
         )
         TechnicalCard(
-            label = "Info hash (tap to copy)",
+            label = stringResource(R.string.info_hash),
             value = infoHash,
             modifier = Modifier
                 .fillMaxWidth()
