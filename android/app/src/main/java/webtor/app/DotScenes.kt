@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -102,6 +103,54 @@ fun DotRadar(modifier: Modifier = Modifier, moving: Boolean = true) {
         levels.draw(this, cols, rows, step, start, color) { x, y -> if (peer(x, y)) -1f else light(x, y) }
         levels.draw(this, cols, rows, step, start, found) { x, y -> if (peer(x, y)) 0.25f + 0.75f * light(x, y) else -1f }
         drawCircle(color, step * (0.75f + 0.12f * sin(t * 4f)), Offset(size.width / 2, size.height / 2))
+    }
+}
+
+/**
+ * A picture is on its way: hills under a small sun, in faint dots. Nothing travels across it,
+ * moving bands were tiring to look at: the sun glows slowly and a few stars come and go.
+ */
+@Composable
+fun DotLandscape(modifier: Modifier = Modifier, moving: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    val clock = rememberDotClock(moving)
+    val levels = remember { DotLevels(12) }
+    Canvas(modifier) {
+        // Small cards get smaller dots.
+        val step = (size.width / 44f).coerceIn(4.dp.toPx(), 9.dp.toPx())
+        val cols = (size.width / step).toInt()
+        val rows = (size.height / step).toInt()
+        if (cols < 3 || rows < 3) return@Canvas
+        val start = Offset((size.width - cols * step) / 2, (size.height - rows * step) / 2)
+        val t = clock.value
+        val sunX = cols * 0.7f
+        val sunY = rows * 0.3f
+        val sun = rows * 0.12f
+        fun far(x: Int, y: Int) = hypot(x + 0.5f - sunX, y + 0.5f - sunY)
+        fun back(x: Int) = rows * (0.62f - 0.13f * sin(x / cols.toFloat() * 5.2f + 0.6f))
+        fun front(x: Int) = rows * (0.78f - 0.1f * sin(x / cols.toFloat() * 4.1f + 3.4f))
+        fun star(x: Int, y: Int) = (x * 57 + y * 131 + x * y * 7) % 37 == 5 && y < back(x) - 1.5f && far(x, y) > sun * 2.4f
+        // Hills, a little lighter in front. They never change.
+        levels.draw(this, cols, rows, step, start, colors.onSurfaceVariant) { x, y ->
+            if (y >= front(x)) 0.3f else if (y >= back(x)) 0.15f else if (far(x, y) <= sun * 2.4f || star(x, y)) -1f else 0.02f
+        }
+        // One slow breath of the sun takes 7 seconds.
+        val breath = 0.5f - 0.5f * cos(t * 0.9f)
+        levels.draw(this, cols, rows, step, start, colors.primary) { x, y ->
+            val away = far(x, y)
+            when {
+                y >= back(x) || away > sun * 2.4f -> -1f
+                away <= sun -> 0.5f + 0.12f * breath
+                else -> (1f - (away - sun) / (sun * 1.4f)) * (0.12f + 0.16f * breath)
+            }
+        }
+        // Each star has its own slow pace.
+        levels.draw(this, cols, rows, step, start, colors.primary) { x, y ->
+            if (!star(x, y)) -1f else {
+                val shine = 0.5f + 0.5f * sin(t * (0.5f + x % 4 * 0.12f) + x * 1.7f + y * 2.3f)
+                0.04f + 0.34f * shine * shine
+            }
+        }
     }
 }
 

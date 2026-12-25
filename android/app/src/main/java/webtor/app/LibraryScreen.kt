@@ -910,18 +910,57 @@ fun VideoPreviewPager(
 ) {
     val shape = RoundedCornerShape(if (large) 12.dp else 8.dp)
     val ready = frames.orEmpty()
-    if (ready.isEmpty()) {
-        Box(
-            modifier = modifier
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(stringResource(if (!entry.metadataReady) R.string.home_preview_waiting else if (entry.engineId != null && !entry.paused) R.string.home_preview_preparing else R.string.home_preview_none),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
+    // Saved pictures are read in a moment: only a real wait gets the dots.
+    var waited by remember { mutableStateOf(false) }
+    if (ready.isEmpty()) LaunchedEffect(Unit) { delay(200); waited = true }
+    Box(modifier) {
+        if (ready.isNotEmpty()) PreviewPictures(entry, ready, Modifier.fillMaxSize(), shape, large, tvSlideable)
+        // On top, so the dots fade away over the picture.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = ready.isEmpty(),
+            modifier = Modifier.fillMaxSize(),
+            enter = androidx.compose.animation.EnterTransition.None,
+            exit = if (waited) androidx.compose.animation.fadeOut(tween(350)) else androidx.compose.animation.ExitTransition.None,
+        ) { PreviewWaiting(entry, shape, dots = waited) }
     }
+}
+
+/** No picture yet: a calm dotted landscape while one is on its way, still dots when none is. */
+@Composable
+private fun PreviewWaiting(entry: DownloadEntry, shape: RoundedCornerShape, dots: Boolean) {
+    val fetching = entry.engineId != null && !entry.paused
+    // With no picture for minutes the peers are not there: stop moving. It still shows up when it comes.
+    var stale by remember(fetching) { mutableStateOf(false) }
+    if (fetching) LaunchedEffect(Unit) { delay(PREVIEW_WAIT_MS); stale = true }
+    val moving = fetching && !stale
+    BoxWithConstraints(Modifier.fillMaxSize().clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)) {
+        val small = maxHeight < 100.dp
+        if (dots) DotLandscape(Modifier.fillMaxSize(), moving)
+        if (!small) Text(
+            stringResource(when {
+                !entry.metadataReady -> R.string.home_preview_waiting
+                moving -> R.string.home_preview_preparing
+                else -> R.string.home_preview_none
+            }),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f), RoundedCornerShape(100))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+private const val PREVIEW_WAIT_MS = 3 * 60_000L
+
+@Composable
+private fun PreviewPictures(
+    entry: DownloadEntry,
+    ready: List<android.graphics.Bitmap>,
+    modifier: Modifier,
+    shape: RoundedCornerShape,
+    large: Boolean,
+    tvSlideable: Boolean,
+) {
     val pager = rememberPagerState(pageCount = { ready.size })
     val scope = rememberCoroutineScope()
     val slideMod = if (tvSlideable && ready.size > 1) {

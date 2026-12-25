@@ -99,7 +99,7 @@ fun PieceHeatGridSection(
         val layout = remember(buckets.size) { pieceHeatLayout(buckets.size) }
         // Blocks being fetched breathe between two amber strengths so activity is visible.
         val breathing = summary.selectedReceiving > 0 && !frozen
-        val clock = rememberDotClock()
+        val clock = rememberDotClock(moving = !frozen)
         val markers = remember(files, map.pieceLength, buckets) {
             fileBoundaryMarkers(files, map.pieceLength, buckets)
         }
@@ -352,7 +352,7 @@ private fun PlaybackBufferSection(model: PlaybackBufferModel, pieceLength: Long,
     val density = LocalDensity.current
     val heightDp = remember(bufferLayout, widthPx, density) { pieceHeatHeightDp(bufferLayout, widthPx, density.density).dp }
     var peek by remember(model) { mutableStateOf<Int?>(null) }
-    val clock = rememberDotClock()
+    val clock = rememberDotClock(moving = !frozen)
     val ahead = model.readyAhead * pieceLength
     val behind = model.readyBehind * pieceLength
 

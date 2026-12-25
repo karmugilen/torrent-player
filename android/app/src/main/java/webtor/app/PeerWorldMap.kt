@@ -17,7 +17,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -56,7 +58,7 @@ private fun project(longitude: Float, latitude: Float, size: Size): Offset =
 
 /** The world as a grid of dots: which country each dot is in, or -1 for sea. */
 private class DotMap(val owner: IntArray, val cells: Map<String, List<Int>>) {
-    // Reused every frame.
+    // Reused by every drawing.
     val sky = DotLevels(LEVELS)
     val ground = DotLevels(LEVELS)
     val lit = DotLevels(3)
@@ -178,13 +180,13 @@ fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = e
         peers.filter { it.country != null && it.connectionKey() in activity }
             .groupBy { it.country!! }.mapValues { (_, from) -> from.any { activity[it.connectionKey()] == true } }
     }
-    val clock = rememberDotClock()
+    val clock = rememberDotClock(moving = mapped.isNotEmpty())
     val moving = !LocalReducedEffects.current
     val locatedCount = mapped.sumOf { counts[it.code] ?: 0 }
     val unknown = peers.size - locatedCount
     val summary = mapped.sortedByDescending { counts[it.code] }.joinToString { "${it.name}: ${counts[it.code]}" }
     val spoken = stringResource(R.string.map_cd, summary, unknown)
-    Canvas(
+    Box(
         Modifier.fillMaxWidth().aspectRatio(COLS.toFloat() / ROWS)
             .clip(MaterialTheme.shapes.medium)
             .background(colors.surfaceContainerLowest)
@@ -199,22 +201,26 @@ fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = e
                 }
             },
     ) {
+    // Sea and land, in a few brightness steps. Kept as a picture of its own: it never reads the
+    // clock, so the moving dots above do not redraw these thousands of dots.
+    Canvas(Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+        val map = world?.dots ?: return@Canvas
+        val step = size.width / COLS
+        map.sky.clear()
+        map.ground.clear()
+        for (y in 0 until ROWS) for (x in 0 until COLS) {
+            val cloud = (sin(x * 0.13f + y * 0.21f) + sin(x * 0.07f - y * 0.29f)) / 4f + 0.5f
+            (if (map.owner[y * COLS + x] < 0) map.sky else map.ground).add(cloud, (x + 0.5f) * step, (y + 0.5f) * step)
+        }
+        map.sky.flush(this, colors.primary, { 0.05f + 0.17f * it }, { step * (0.3f + 0.2f * it) })
+        map.ground.flush(this, colors.onSurfaceVariant, { 0.38f + 0.22f * it }, { step * 0.68f })
+    }
+    Canvas(Modifier.matchParentSize()) {
         val map = world?.dots ?: return@Canvas
         val step = size.width / COLS
         val t = clock.value
         fun at(cell: Int) = Offset((cell % COLS + 0.5f) * step, (cell / COLS + 0.5f) * step)
         fun dot(cell: Int, color: Color, width: Float) = drawCircle(color, step * width / 2, at(cell))
-
-        // Sea and land in a few brightness steps, each drawn in one call. Two slow waves
-        // crossing each other light the dots like clouds passing over.
-        map.sky.clear()
-        map.ground.clear()
-        for (y in 0 until ROWS) for (x in 0 until COLS) {
-            val cloud = (sin(x * 0.13f + y * 0.21f - t * 0.35f) + sin(x * 0.07f - y * 0.29f - t * 0.22f)) / 4f + 0.5f
-            (if (map.owner[y * COLS + x] < 0) map.sky else map.ground).add(cloud, (x + 0.5f) * step, (y + 0.5f) * step)
-        }
-        map.sky.flush(this, colors.primary, { 0.05f + 0.17f * it }, { step * (0.3f + 0.2f * it) })
-        map.ground.flush(this, colors.onSurfaceVariant, { 0.38f + 0.22f * it }, { step * 0.68f })
 
         // Countries with peers glow, and a ring of dots spreads out from each.
         mapped.forEach { country ->
@@ -264,6 +270,7 @@ fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = e
         drawLine(colors.tertiary, star - Offset(step * 1.7f * twinkle, 0f), star + Offset(step * 1.7f * twinkle, 0f), step * 0.45f, StrokeCap.Round)
         drawLine(colors.tertiary, star - Offset(0f, step * 1.7f * twinkle), star + Offset(0f, step * 1.7f * twinkle), step * 0.45f, StrokeCap.Round)
         drawCircle(colors.tertiary, step * 0.8f, star)
+    }
     }
     val selected = mapped.firstOrNull { it.code == selectedCode }
     Text(

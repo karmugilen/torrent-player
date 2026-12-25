@@ -749,6 +749,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         MPVLib.setOptionString("config", "yes")
         val look0 = subtitleLook.value.mpv().toMap()
         MPVLib.setOptionString("config-dir", mpvDir.path)
+        val roomy = roomForLargeBuffer()
+        android.util.Log.i("webtor-player", "player buffer: ${if (roomy) "64+48" else "32+16"} MiB")
         listOf(
             // Same base as mpvEx: fast profile, hardware decode with software fallback.
             "profile" to "fast",
@@ -766,10 +768,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             "audio-set-media-role" to "yes",
             "tls-verify" to "no",
             "cache" to "yes",
-            // The torrent engine already holds the data on the phone; mpv needs only a short
-            // read-ahead of its own, not a second large copy in memory.
-            "demuxer-max-bytes" to "32MiB",
-            "demuxer-max-back-bytes" to "16MiB",
+            // A jump inside mpv's own buffer needs nothing from the engine. The engine holds the
+            // data too, so the larger size is only for phones with memory to spare.
+            "demuxer-max-bytes" to if (roomy) "64MiB" else "32MiB",
+            "demuxer-max-back-bytes" to if (roomy) "48MiB" else "16MiB",
             "hr-seek" to "no",
             "hr-seek-framedrop" to "yes",
             "cache-pause-initial" to "no",
@@ -891,7 +893,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 if (value > 0) android.util.Log.i("webtor-player", "length on screen: $value s")
                 if (value > 0) { reportLength(); obey(gate.lengthKnown(value)); updateMediaSessionMetadata() }
             }
-            "demuxer-cache-time" -> if (!casting) cached.doubleValue = value
+            // Also reported many times a second while the buffer fills.
+            "demuxer-cache-time" -> if (!casting) {
+                val step = if (inPip.value) 1.0 else 0.25
+                if (kotlin.math.abs(value - cached.doubleValue) >= step) cached.doubleValue = value
+            }
         }
     }
     override fun eventProperty(property: String, value: Boolean) {
@@ -1060,6 +1066,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         mpvSend { MPVLib.command(arrayOf("seek", seconds.toString(), "relative+keyframes")) }
         updateMediaSessionState()
     }
+    /** At least 1.5 GiB free above Android's low-memory mark, on a phone with about 6 GB or more. */
+    private fun roomForLargeBuffer(): Boolean = runCatching {
+        val manager = getSystemService(android.app.ActivityManager::class.java)
+        val memory = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        !manager.isLowRamDevice && !memory.lowMemory && memory.totalMem >= 5L shl 30 &&
+            memory.availMem - memory.threshold >= 3L shl 29
+    }.getOrDefault(false)
+
     fun seekTo(seconds: Double) {
         if (casting) { position.doubleValue = seconds; cast.seek(seconds); updateMediaSessionState(); return }
         gate.seekRequested()
@@ -1590,7 +1604,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     private fun libraryEntry(id: String): DownloadEntry? =
         (application as WebtorApp).session.ui.value.library.find { it.engineId == id }
 
-    private fun refreshTorrentInfo() {
+    /** Peers, speed and progress; [withPieces] also reads which parts of the file are ready. */
+    private fun refreshTorrentInfo(withPieces: Boolean) {
         val item = items.getOrNull(playlistPos.intValue) ?: return
         val (id, fileIndex) = torrentOf(item.uri) ?: run { spans.value = emptyList(); swarm.value = null; fileDone.value = null; return }
         val client = (application as WebtorApp).engineClient
@@ -1603,6 +1618,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         fileDone.value = (file.progress * 100).toInt().coerceIn(0, 100)
         if (file.progress >= 1.0) { spans.value = listOf(Span(0f, 1f, 1f)); return }
         currentFile = Triple(id, fileIndex, file.length)
+        if (!withPieces) return
         val offset = files.takeWhile { it.index != fileIndex }.sumOf { it.length }
         val pieces = runCatching { client.pieces(id, 4096) }.getOrNull() ?: return
         val pl = pieces.pieceLength.takeIf { it > 0 } ?: return
@@ -1782,8 +1798,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         LaunchedEffect(compact, nextCard.value) { if (locked && (compact || nextCard.value != null)) unlockTouch() }
         var guide by remember { mutableStateOf(!tv && !GestureGuide.seen(this@PlayerActivity)) }
-        LaunchedEffect(isPaused) {
-            if (!isPaused) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Opening a file also holds mpv paused; the screen stays on for that.
+        LaunchedEffect(isPaused, wait.waitingForLength) {
+            // Paused: the screen may turn off after the phone's own timeout.
+            if (isPaused && !wait.waitingForLength) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
         BackHandler(onBack = onBack)
@@ -1800,10 +1819,16 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         LaunchedEffect(controls) { controlsVisible = controls }
         val currentPlaylistPos by playlistPos
-        LaunchedEffect(controls, currentPlaylistPos) {
+        // The piece list is the costly part and only a drag needs it fresh: read it as a drag
+        // starts and every second during it, otherwise now and then.
+        val dragging = scrubOrigin != null || sliderDragging
+        LaunchedEffect(controls, currentPlaylistPos, dragging) {
+            var round = 0
             while (true) {
-                withContext(Dispatchers.IO) { refreshTorrentInfo() }
-                delay(if (controls) 1_000L else 15_000L)
+                val withPieces = dragging || !controls || round % 3 == 0
+                withContext(Dispatchers.IO) { refreshTorrentInfo(withPieces) }
+                round++
+                delay(when { dragging -> 1_000L; controls -> 2_000L; else -> 15_000L })
             }
         }
 
@@ -1839,8 +1864,16 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
 
         // Loading: waiting for data while playing, for the length, or for a seek (paused or not).
-        val spinning = if (cast.tv.value != null) cast.busy.value
+        val waiting = if (cast.tv.value != null) cast.busy.value
             else wait.spinning(paused = isPaused, scrubbing = scrubOrigin != null || sliderDragging)
+        // A wait shorter than this shows nothing, so a quick jump does not flash the circle.
+        // Opening a file shows it at once.
+        var waitedLong by remember { mutableStateOf(waiting) }
+        LaunchedEffect(waiting, wait.waitingForLength) {
+            if (waiting && !waitedLong && !wait.waitingForLength) delay(250)
+            waitedLong = waiting
+        }
+        val spinning = waiting && waitedLong
         Box(
             Modifier.fillMaxSize()
                 .background(Color.Black)
@@ -2225,6 +2258,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         SeekBar(
                             fraction = if (dur > 0) (shown / dur).toFloat().coerceIn(0f, 1f) else 0f,
                             cachedFraction = if (dur > 0) (cached.doubleValue / dur).toFloat().coerceIn(0f, 1f) else 0f,
+                            ready = remember(spans.value) { readyRanges(spans.value) },
                             onDrag = { f ->
                                 sliderDragging = true; sliderValue = (f * dur).toFloat()
                                 seekPopup(sliderValue.toDouble()); touchTick++
@@ -2398,14 +2432,27 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
     }
 
+    /** The stretches of the file that are fully here, neighbours joined, positions 0..1. */
+    private fun readyRanges(list: List<Span>): List<ClosedFloatingPointRange<Float>> {
+        val out = ArrayList<ClosedFloatingPointRange<Float>>()
+        for (span in list) {
+            if (span.done < 0.99f) continue
+            val last = out.lastOrNull()
+            if (last != null && span.from - last.endInclusive < 0.0001f) out[out.lastIndex] = last.start..span.to
+            else out += span.from..span.to
+        }
+        return out
+    }
+
     /**
-     * Seek bar: dim track, light where the player has it buffered, white for
-     * what was played. Download progress is shown as a number below it.
+     * Seek bar: dim track, a little lighter where the torrent has the video ready, light where
+     * the player has it buffered, white for what was played.
      */
     @Composable
     private fun SeekBar(
         fraction: Float,
         cachedFraction: Float,
+        ready: List<ClosedFloatingPointRange<Float>>,
         onDrag: (Float) -> Unit,
         onDragEnd: () -> Unit,
         onStepSeek: (Int) -> Unit = {},
@@ -2452,6 +2499,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             val y = size.height / 2 - h / 2
             val r = CornerRadius(h / 2)
             drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(0f, y), Size(size.width, h), r)
+            for (part in ready) {
+                val width = ((part.endInclusive - part.start) * size.width).coerceAtLeast(1f)
+                drawRoundRect(Color.White.copy(alpha = 0.24f), Offset(part.start * size.width, y), Size(width, h),
+                    if (width > h) r else CornerRadius.Zero)
+            }
             if (cachedFraction > fraction) drawRect(Color.White.copy(alpha = 0.45f),
                 Offset(fraction * size.width, y), Size((cachedFraction - fraction) * size.width, h))
             drawRoundRect(Color.White, Offset(0f, y), Size(fraction * size.width, h), r)
