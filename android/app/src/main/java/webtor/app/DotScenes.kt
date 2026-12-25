@@ -1,10 +1,9 @@
 package webtor.app
 
+import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.progressSemantics
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -13,14 +12,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PointMode
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -29,25 +26,51 @@ import kotlin.math.sin
 
 private const val STEPS = 6
 
-/** Dots sorted by brightness, so each brightness is one draw call. Reused every frame. */
-private class DotLevels {
-    private val levels = List(STEPS) { ArrayList<Offset>() }
+/**
+ * Dots sorted into brightness levels; each level is one native draw call. Compose's own
+ * drawPoints makes one call per dot, which is slow for thousands. Reused every frame.
+ */
+internal class DotLevels(private val count: Int = STEPS) {
+    private val points = Array(count) { FloatArray(256) }
+    private val used = IntArray(count)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+
+    fun clear() = used.fill(0)
+
+    /** [value] 0 to 1 picks the level. */
+    fun add(value: Float, x: Float, y: Float) {
+        val level = (value * count).toInt().coerceIn(0, count - 1)
+        val at = used[level]
+        if (at + 2 > points[level].size) points[level] = points[level].copyOf(at * 2)
+        points[level][at] = x
+        points[level][at + 1] = y
+        used[level] = at + 2
+    }
+
+    /** Draws every level; [alpha] and [width] get its brightness, 0 to 1. */
+    inline fun flush(scope: DrawScope, color: Color, alpha: (Float) -> Float, width: (Float) -> Float) {
+        for (level in 0 until size()) {
+            val bright = if (size() == 1) 1f else level / (size() - 1f)
+            paint(scope, level, color.copy(alpha = alpha(bright).coerceIn(0f, 1f)), width(bright))
+        }
+    }
+
+    fun size() = count
+    fun paint(scope: DrawScope, level: Int, color: Color, width: Float) {
+        if (used[level] == 0) return
+        paint.color = color.toArgb()
+        paint.strokeWidth = width
+        scope.drawContext.canvas.nativeCanvas.drawPoints(points[level], 0, used[level], paint)
+    }
 
     /** Draws the dots of a [cols] x [rows] grid; [light] is a dot's brightness 0 to 1, or negative for no dot. */
     inline fun draw(scope: DrawScope, cols: Int, rows: Int, step: Float, start: Offset, color: Color, light: (Int, Int) -> Float) {
         clear()
         for (y in 0 until rows) for (x in 0 until cols) {
             val value = light(x, y)
-            if (value >= 0f) add(value, Offset(start.x + (x + 0.5f) * step, start.y + (y + 0.5f) * step))
+            if (value >= 0f) add(value, start.x + (x + 0.5f) * step, start.y + (y + 0.5f) * step)
         }
-        flush(scope, step, color)
-    }
-
-    fun clear() = levels.forEach { it.clear() }
-    fun add(value: Float, at: Offset) { levels[(value * STEPS).toInt().coerceIn(0, STEPS - 1)].add(at) }
-    fun flush(scope: DrawScope, step: Float, color: Color) = levels.forEachIndexed { index, dots ->
-        val bright = index / (STEPS - 1f)
-        scope.drawPoints(dots, PointMode.Points, color.copy(alpha = 0.12f + 0.88f * bright), step * (0.3f + 0.5f * bright), StrokeCap.Round)
+        flush(scope, color, { 0.12f + 0.88f * it }, { step * (0.3f + 0.5f * it) })
     }
 }
 
@@ -79,62 +102,6 @@ fun DotRadar(modifier: Modifier = Modifier, moving: Boolean = true) {
         levels.draw(this, cols, rows, step, start, color) { x, y -> if (peer(x, y)) -1f else light(x, y) }
         levels.draw(this, cols, rows, step, start, found) { x, y -> if (peer(x, y)) 0.25f + 0.75f * light(x, y) else -1f }
         drawCircle(color, step * (0.75f + 0.12f * sin(t * 4f)), Offset(size.width / 2, size.height / 2))
-    }
-}
-
-/** No picture yet: a quiet field of dots with a play shape in it. */
-@Composable
-fun DotPreview(modifier: Modifier = Modifier, moving: Boolean = false) {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    val play = MaterialTheme.colorScheme.primary
-    val clock = rememberDotClock(moving)
-    val levels = remember { DotLevels() }
-    Canvas(modifier) {
-        val step = (size.height / 17f).coerceIn(4.dp.toPx(), 9.dp.toPx())
-        val cols = (size.width / step).toInt()
-        val rows = (size.height / step).toInt()
-        val start = Offset((size.width - cols * step) / 2, (size.height - rows * step) / 2)
-        val t = clock.value
-        val half = rows * 0.24f
-        fun inPlay(x: Int, y: Int): Boolean {
-            val dx = x + 0.5f - cols / 2f + half * 0.7f
-            return dx >= 0 && abs(y + 0.5f - rows / 2f) <= half - dx * 0.55f
-        }
-        levels.draw(this, cols, rows, step, start, color) { x, y ->
-            if (inPlay(x, y)) -1f else 0.12f + 0.12f * sin(x * 0.35f + y * 0.5f - t * 0.8f)
-        }
-        levels.draw(this, cols, rows, step, start, play) { x, y ->
-            if (inPlay(x, y)) 0.72f + 0.2f * sin(x * 0.35f + y * 0.35f - t * 1.6f) else -1f
-        }
-    }
-}
-
-/**
- * Video loading, white because it sits on the video. With [progress] (0 to 1) the ring fills;
- * without one, light runs around it.
- */
-@Composable
-fun DotRing(progress: Float?, modifier: Modifier = Modifier) {
-    // A ring that neither moves nor fills would look stuck, so Reduce motion keeps the standard one here.
-    if (progress == null && LocalReducedEffects.current) {
-        CircularProgressIndicator(modifier, color = Color.White, strokeWidth = 3.dp)
-        return
-    }
-    val clock = rememberDotClock(progress == null)
-    Canvas(if (progress == null) modifier.progressSemantics() else modifier.progressSemantics(progress)) {
-        val count = 16
-        val dot = size.minDimension * 0.055f
-        val radius = size.minDimension / 2 - dot * 1.3f
-        val head = clock.value * 14f
-        repeat(count) { index ->
-            val lit = if (progress != null) (progress * count - index).coerceIn(0f, 1f)
-                else 1f - ((head - index).mod(count.toFloat()) / 10f).coerceAtMost(1f)
-            val angle = (index.toFloat() / count) * 2 * PI.toFloat() - PI.toFloat() / 2
-            drawCircle(
-                Color.White.copy(alpha = 0.28f + 0.72f * lit), dot * (0.8f + 0.5f * lit),
-                Offset(center.x + cos(angle) * radius, center.y + sin(angle) * radius),
-            )
-        }
     }
 }
 

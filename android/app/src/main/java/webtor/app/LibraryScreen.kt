@@ -917,14 +917,8 @@ fun VideoPreviewPager(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            val working = entry.engineId != null && !entry.paused
-            val label = stringResource(when {
-                !entry.metadataReady -> R.string.home_preview_waiting
-                working -> R.string.home_preview_preparing
-                else -> R.string.home_preview_none
-            })
-            if (entry.metadataReady) DotPreview(Modifier.fillMaxSize().semantics { contentDescription = label }, moving = working)
-            else DotRadar(Modifier.fillMaxSize().semantics { contentDescription = label }, moving = working)
+            Text(stringResource(if (!entry.metadataReady) R.string.home_preview_waiting else if (entry.engineId != null && !entry.paused) R.string.home_preview_preparing else R.string.home_preview_none),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }

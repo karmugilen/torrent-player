@@ -17,7 +17,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +30,8 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import webtor.core.PeerConnection
@@ -56,8 +57,11 @@ private fun project(longitude: Float, latitude: Float, size: Size): Offset =
 /** The world as a grid of dots: which country each dot is in, or -1 for sea. */
 private class DotMap(val owner: IntArray, val cells: Map<String, List<Int>>) {
     // Reused every frame.
-    val sky = List(LEVELS) { ArrayList<Offset>() }
-    val ground = List(LEVELS) { ArrayList<Offset>() }
+    val sky = DotLevels(LEVELS)
+    val ground = DotLevels(LEVELS)
+    val lit = DotLevels(3)
+    val quiet = DotLevels(1)
+    val busy = DotLevels(LEVELS)
     private val routes = HashMap<Pair<Int, Int>, List<Int>>()
 
     fun center(country: MapCountry): Int {
@@ -113,23 +117,18 @@ private class DotMap(val owner: IntArray, val cells: Map<String, List<Int>>) {
     }
 }
 
-/** Country of the mobile network or SIM; null on devices without one, and then no routes are drawn. */
-private fun networkCountry(context: Context): String? = runCatching {
-    val phone = context.getSystemService(TelephonyManager::class.java)
-    phone.networkCountryIso.ifBlank { phone.simCountryIso }.uppercase(Locale.ROOT).ifBlank { null }
-}.getOrNull()
+private class World(val countries: List<MapCountry>, val dots: DotMap)
 
-@Composable
-fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = emptyMap()) {
-    val context = LocalContext.current
-    var countries by remember { mutableStateOf<List<MapCountry>?>(null) }
-    var loadFailed by remember { mutableStateOf(false) }
-    var selectedCode by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        countries = withContext(Dispatchers.IO) {
-            runCatching {
+/** The world file, read and turned into dots once per app run. */
+private object WorldFile {
+    @Volatile var ready: World? = null
+    private val once = Mutex()
+
+    suspend fun load(context: Context): World? = withContext(Dispatchers.Default) {
+        once.withLock {
+            ready ?: runCatching {
                 val json = context.assets.open("world-map.json").bufferedReader().use { JSONArray(it.readText()) }
-                List(json.length()) { index ->
+                val countries = List(json.length()) { index ->
                     val country = json.getJSONObject(index)
                     val rings = country.getJSONArray("rings")
                     MapCountry(
@@ -144,13 +143,32 @@ fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = e
                         },
                     )
                 }
-            }.getOrNull()
+                World(countries, DotMap.of(countries))
+            }.getOrNull()?.also { ready = it }
         }
-        loadFailed = countries == null
     }
-    val dots by produceState<DotMap?>(null, countries) {
-        value = countries?.let { withContext(Dispatchers.Default) { DotMap.of(it) } }
+}
+
+/** Gets the map ready before its tab is opened. */
+internal suspend fun preloadWorldMap(context: Context) { WorldFile.load(context.applicationContext) }
+
+/** Country of the mobile network or SIM; null on devices without one, and then no routes are drawn. */
+private fun networkCountry(context: Context): String? = runCatching {
+    val phone = context.getSystemService(TelephonyManager::class.java)
+    phone.networkCountryIso.ifBlank { phone.simCountryIso }.uppercase(Locale.ROOT).ifBlank { null }
+}.getOrNull()
+
+@Composable
+fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = emptyMap()) {
+    val context = LocalContext.current
+    var world by remember { mutableStateOf(WorldFile.ready) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var selectedCode by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        if (world == null) world = WorldFile.load(context)
+        loadFailed = world == null
     }
+    val countries = world?.countries
     val colors = MaterialTheme.colorScheme
     val counts = remember(peers) { peers.mapNotNull { it.country }.groupingBy { it }.eachCount() }
     val mapped = remember(countries, counts) { countries.orEmpty().filter { it.code in counts } }
@@ -181,7 +199,7 @@ fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = e
                 }
             },
     ) {
-        val map = dots ?: return@Canvas
+        val map = world?.dots ?: return@Canvas
         val step = size.width / COLS
         val t = clock.value
         fun at(cell: Int) = Offset((cell % COLS + 0.5f) * step, (cell / COLS + 0.5f) * step)
@@ -189,28 +207,24 @@ fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = e
 
         // Sea and land in a few brightness steps, each drawn in one call. Two slow waves
         // crossing each other light the dots like clouds passing over.
-        map.sky.forEach { it.clear() }
-        map.ground.forEach { it.clear() }
-        for (cell in 0 until COLS * ROWS) {
-            val x = cell % COLS
-            val y = cell / COLS
+        map.sky.clear()
+        map.ground.clear()
+        for (y in 0 until ROWS) for (x in 0 until COLS) {
             val cloud = (sin(x * 0.13f + y * 0.21f - t * 0.35f) + sin(x * 0.07f - y * 0.29f - t * 0.22f)) / 4f + 0.5f
-            val level = (cloud * LEVELS).toInt().coerceIn(0, LEVELS - 1)
-            (if (map.owner[cell] < 0) map.sky else map.ground)[level].add(at(cell))
+            (if (map.owner[y * COLS + x] < 0) map.sky else map.ground).add(cloud, (x + 0.5f) * step, (y + 0.5f) * step)
         }
-        for (level in 0 until LEVELS) {
-            val bright = level / (LEVELS - 1f)
-            drawPoints(map.sky[level], PointMode.Points, colors.primary.copy(alpha = 0.05f + 0.17f * bright), step * (0.3f + 0.2f * bright), StrokeCap.Round)
-            drawPoints(map.ground[level], PointMode.Points, colors.onSurfaceVariant.copy(alpha = 0.38f + 0.22f * bright), step * 0.68f, StrokeCap.Round)
-        }
+        map.sky.flush(this, colors.primary, { 0.05f + 0.17f * it }, { step * (0.3f + 0.2f * it) })
+        map.ground.flush(this, colors.onSurfaceVariant, { 0.38f + 0.22f * it }, { step * 0.68f })
 
         // Countries with peers glow, and a ring of dots spreads out from each.
         mapped.forEach { country ->
             val center = map.center(country)
             val tone = if (country.code == selectedCode) colors.tertiary else colors.primary
+            map.lit.clear()
             map.cells[country.code].orEmpty().forEach { cell ->
-                dot(cell, tone.copy(alpha = 0.55f + 0.3f * dotShimmer(t, cell % COLS, cell / COLS)), 0.82f)
+                map.lit.add((dotShimmer(t, cell % COLS, cell / COLS) - 0.7f) / 0.3f, (cell % COLS + 0.5f) * step, (cell / COLS + 0.5f) * step)
             }
+            map.lit.flush(this, tone, { 0.7f + 0.2f * it }, { step * 0.82f })
             if (moving) {
                 val phase = (t / 2.6f + country.longitude / 90f).mod(1f)
                 val reach = 1f + phase * 7f
@@ -229,16 +243,21 @@ fun PeerWorldMap(peers: List<PeerConnection>, activity: Map<String, Boolean> = e
         // Routes: grid dots along an arc to this phone's country, with a bright train on the ones carrying data.
         val base = countries?.firstOrNull { it.code == home } ?: return@Canvas
         val end = map.center(base)
-        mapped.filter { it.code != home }.forEach { country ->
+        map.quiet.clear()
+        map.busy.clear()
+        mapped.forEach { country ->
+            if (country.code == home) return@forEach
             val route = map.route(map.center(country), end)
             val inbound = flows[country.code]
             route.forEachIndexed { index, cell ->
                 val head = if (inbound == true) index else route.size - 1 - index
                 val behind = (t * 14f - head).mod(12f)
                 val glow = if (inbound == null || !moving) 0f else (1f - behind / 5f).coerceAtLeast(0f)
-                dot(cell, colors.tertiary.copy(alpha = (if (inbound == null) 0.16f else 0.32f) + 0.65f * glow), 0.42f + 0.45f * glow)
+                (if (inbound == null) map.quiet else map.busy).add(glow, (cell % COLS + 0.5f) * step, (cell / COLS + 0.5f) * step)
             }
         }
+        map.quiet.flush(this, colors.tertiary, { 0.16f }, { step * 0.42f })
+        map.busy.flush(this, colors.tertiary, { 0.32f + 0.65f * it }, { step * (0.42f + 0.45f * it) })
         // A small star marks this phone.
         val twinkle = 0.75f + 0.25f * sin(t * 3f)
         val star = at(end)

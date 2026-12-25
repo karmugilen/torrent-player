@@ -127,6 +127,8 @@ fun TorrentFilesScreen(
     val busy = entry.controlsBusy()
 
     var tab by rememberSaveable(entry.key) { mutableStateOf(DetailTab.FILES) }
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { preloadWorldMap(appContext) }
     var fileQuery by rememberSaveable(entry.key) { mutableStateOf("") }
     var naturalOrder by rememberSaveable(entry.key) { mutableStateOf(true) }
     var fileFilter by rememberSaveable(entry.key) { mutableStateOf(DetailFileFilter.ALL) }

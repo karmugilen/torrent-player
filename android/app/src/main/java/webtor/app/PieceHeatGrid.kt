@@ -1,10 +1,5 @@
 package webtor.app
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -47,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.sin
 import webtor.core.PieceTelemetry
 
 /**
@@ -102,15 +98,7 @@ fun PieceHeatGridSection(
         val buffer = remember(map) { map.playbackDetail?.let { playbackBufferModel(it, map.playback) } }
         val layout = remember(buckets.size) { pieceHeatLayout(buckets.size) }
         // Blocks being fetched breathe between two amber strengths so activity is visible.
-        val pulse = if (summary.selectedReceiving > 0 && !frozen) {
-            val transition = rememberInfiniteTransition(label = "pieceReceiving")
-            transition.animateFloat(
-                initialValue = 0.55f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(durationMillis = 700), RepeatMode.Reverse),
-                label = "pieceReceivingAlpha",
-            )
-        } else null
+        val breathing = summary.selectedReceiving > 0 && !frozen
         val clock = rememberDotClock()
         val markers = remember(files, map.pieceLength, buckets) {
             fileBoundaryMarkers(files, map.pieceLength, buckets)
@@ -213,7 +201,7 @@ fun PieceHeatGridSection(
                         val radius = CornerRadius(cell / 2)
                         val stroke = Stroke(width = 1.1f)
                         val activeStroke = Stroke(width = 1.8f)
-                        val receivingAlpha = pulse?.value ?: 1f
+                        val receivingAlpha = if (breathing) 0.78f + 0.22f * sin(clock.value * 4.5f) else 1f
 
                         // One solid color per tile: state and progress are read from color,
                         // so tiles stay small and legible at the dense 32-column layout.
@@ -357,13 +345,6 @@ private fun PlaybackBufferSection(model: PlaybackBufferModel, pieceLength: Long,
     val colors = MaterialTheme.colorScheme
     val pieceColors = LocalPieceColors.current
     val receiving = model.tiles.any { it.receiving > 0 }
-    val pulse = if (receiving && !frozen) {
-        rememberInfiniteTransition(label = "bufferReceiving").animateFloat(
-            initialValue = 0.5f, targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(durationMillis = 600), RepeatMode.Reverse),
-            label = "bufferReceivingAlpha",
-        )
-    } else null
     val layout = remember(model.tiles.size) { pieceHeatLayout(model.tiles.size.coerceAtMost(MAX_PIECE_HEAT_CELLS)).copy(cellCount = model.tiles.size) }
     val rows = (model.tiles.size + layout.columns - 1) / layout.columns
     val bufferLayout = layout.copy(rows = rows)
@@ -418,7 +399,7 @@ private fun PlaybackBufferSection(model: PlaybackBufferModel, pieceLength: Long,
                     val tint = tile.tier?.let { pieceColors.playback(it) } ?: (pieceColors.done ?: colors.primary)
                     when {
                         tile.receiving > 0 -> {
-                            drawRoundRect(pieceColors.getting.copy(alpha = pulse?.value ?: 1f), origin, cellSize, radius)
+                            drawRoundRect(pieceColors.getting.copy(alpha = if (receiving && !frozen) 0.75f + 0.25f * sin(clock.value * 5f) else 1f), origin, cellSize, radius)
                             drawRoundRect(tint, origin, cellSize, radius, style = waiting)
                         }
                         tile.done -> {
