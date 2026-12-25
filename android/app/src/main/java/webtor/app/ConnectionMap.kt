@@ -125,7 +125,7 @@ fun ConnectionMapSection(entry: DownloadEntry, client: EngineClient) {
                 HudTab("World map", worldView, Modifier.weight(1f)) { worldView = true }
                 HudTab("Connections", !worldView, Modifier.weight(1f)) { worldView = false }
             }
-            if (worldView) PeerWorldMap(peers)
+            if (worldView) PeerWorldMap(peers, activity)
             else {
                 ConnectionReactor(
                     peers = peers, activity = activity, countKnown = snapshot != null || entry.paused || entry.engineId == null,

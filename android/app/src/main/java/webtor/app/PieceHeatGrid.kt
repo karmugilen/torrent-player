@@ -50,8 +50,8 @@ import androidx.compose.ui.unit.dp
 import webtor.core.PieceTelemetry
 
 /**
- * Material 3 soft-tile heat grid for torrent piece telemetry.
- * Dense rounded cells with clear waiting contrast; mixed bands share one clip.
+ * Material 3 dot grid for torrent piece telemetry.
+ * Dense round dots with clear waiting contrast; mixed bands share one clip.
  */
 @Composable
 fun PieceHeatGridSection(
@@ -111,6 +111,7 @@ fun PieceHeatGridSection(
                 label = "pieceReceivingAlpha",
             )
         } else null
+        val clock = rememberDotClock()
         val markers = remember(files, map.pieceLength, buckets) {
             fileBoundaryMarkers(files, map.pieceLength, buckets)
         }
@@ -209,10 +210,7 @@ fun PieceHeatGridSection(
                         val cols = layout.columns
                         val (cell, gap) = pieceHeatSquareCell(size.width, size.height, layout)
                         if (cell <= 0f) return@Canvas
-                        val radius = CornerRadius(
-                            x = (cell * 0.28f).coerceIn(2.5f, 6f),
-                            y = (cell * 0.28f).coerceIn(2.5f, 6f),
-                        )
+                        val radius = CornerRadius(cell / 2)
                         val stroke = Stroke(width = 1.1f)
                         val activeStroke = Stroke(width = 1.8f)
                         val receivingAlpha = pulse?.value ?: 1f
@@ -243,7 +241,7 @@ fun PieceHeatGridSection(
 
                             val fill = when {
                                 working -> receivingColor.copy(alpha = receivingAlpha)
-                                progress >= 1f -> tint
+                                progress >= 1f -> tint.copy(alpha = tint.alpha * dotShimmer(clock.value, col, row))
                                 // Partial blocks deepen toward the done color as pieces land.
                                 progress > 0f -> tint.copy(alpha = 0.22f + 0.6f * progress)
                                 priority != null -> tint.copy(alpha = 0.16f)
@@ -373,6 +371,7 @@ private fun PlaybackBufferSection(model: PlaybackBufferModel, pieceLength: Long,
     val density = LocalDensity.current
     val heightDp = remember(bufferLayout, widthPx, density) { pieceHeatHeightDp(bufferLayout, widthPx, density.density).dp }
     var peek by remember(model) { mutableStateOf<Int?>(null) }
+    val clock = rememberDotClock()
     val ahead = model.readyAhead * pieceLength
     val behind = model.readyBehind * pieceLength
 
@@ -411,7 +410,7 @@ private fun PlaybackBufferSection(model: PlaybackBufferModel, pieceLength: Long,
                 val cols = bufferLayout.columns
                 val (cell, gap) = pieceHeatSquareCell(size.width, size.height, bufferLayout)
                 if (cell <= 0f) return@Canvas
-                val radius = CornerRadius((cell * 0.28f).coerceIn(2.5f, 6f))
+                val radius = CornerRadius(cell / 2)
                 val waiting = Stroke(width = 1.4f)
                 model.tiles.forEachIndexed { index, tile ->
                     val origin = Offset((index % cols) * (cell + gap), (index / cols) * (cell + gap))
@@ -423,7 +422,7 @@ private fun PlaybackBufferSection(model: PlaybackBufferModel, pieceLength: Long,
                             drawRoundRect(tint, origin, cellSize, radius, style = waiting)
                         }
                         tile.done -> {
-                            drawRoundRect(tint, origin, cellSize, radius)
+                            drawRoundRect(tint.copy(alpha = tint.alpha * dotShimmer(clock.value, index % cols, index / cols)), origin, cellSize, radius)
                             if (tile.savedOnly) {
                                 // Saved on storage: a small inner mark distinguishes it from RAM.
                                 val inset = cell * 0.32f

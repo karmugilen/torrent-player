@@ -312,7 +312,6 @@ class MainActivity : ComponentActivity() {
             onPlay = { entry, index -> session.play(entry, index) },
             onOpen = ::openCard,
             onDelete = session::requestDelete,
-            onDetails = session::showFiles,
             onRetry = session::retry,
             onMessageShown = session::consumeMessage,
             onPauseBatch = session::pauseBatch,

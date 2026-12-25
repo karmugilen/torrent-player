@@ -374,10 +374,6 @@
     <string name="cast_cannot_play">%1$s could not play this video. It may not support the format.</string>
     <string name="cast_not_this_video">This video cannot be played on a TV.</string>
 
-    <string name="home_continue">Continue watching</string>
-    <string name="home_time_left">%1$s left</string>
-    <string name="home_details">Details</string>
-    <string name="home_more">More options for %1$s</string>
     <string name="home_preview_waiting">Finding video details…</string>
     <string name="home_preview_preparing">Preparing preview…</string>
     <string name="home_preview_none">No preview yet</string>
@@ -470,4 +466,10 @@
     <string name="guide_seek">Swipe sideways: move through the video.</string>
     <string name="guide_levels">Swipe up or down: brightness on the left, volume on the right.</string>
     <string name="guide_ok">Got it</string>
+    <string name="map_loading">Loading world map…</string>
+    <string name="map_unavailable">World map unavailable</string>
+    <string name="map_selected">%1$s · %2$d connected</string>
+    <string name="map_summary">%1$d countries · %2$d peers placed · %3$d unknown</string>
+    <string name="map_none">No peer locations yet</string>
+    <string name="map_you">Moving dots are data right now · ✦ is your country</string>
 </resources>

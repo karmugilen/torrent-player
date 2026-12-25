@@ -376,10 +376,6 @@
     <string name="cast_cannot_play">%1$s não conseguiu reproduzir este vídeo. O formato pode não ser compatível.</string>
     <string name="cast_not_this_video">Este vídeo não pode ser reproduzido em uma TV.</string>
 
-    <string name="home_continue">Continuar assistindo</string>
-    <string name="home_time_left">faltam %1$s</string>
-    <string name="home_details">Detalhes</string>
-    <string name="home_more">Mais opções para %1$s</string>
     <string name="home_preview_waiting">Buscando detalhes do vídeo…</string>
     <string name="home_preview_preparing">Preparando prévia…</string>
     <string name="home_preview_none">Ainda sem prévia</string>
@@ -472,4 +468,10 @@
     <string name="guide_seek">Deslizar para os lados: avança ou volta o vídeo.</string>
     <string name="guide_levels">Deslizar para cima ou para baixo: brilho à esquerda, volume à direita.</string>
     <string name="guide_ok">Entendi</string>
+    <string name="map_loading">Carregando mapa-múndi…</string>
+    <string name="map_unavailable">Mapa-múndi indisponível</string>
+    <string name="map_selected">%1$s · %2$d conectados</string>
+    <string name="map_summary">%1$d países · %2$d peers localizados · %3$d desconhecidos</string>
+    <string name="map_none">Ainda sem localização de peers</string>
+    <string name="map_you">Pontos em movimento são dados agora · ✦ é o seu país</string>
 </resources>

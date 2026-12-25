@@ -78,7 +78,6 @@ fun LibraryScreen(
     onPlay: (DownloadEntry, Int?) -> Unit,
     onOpen: (DownloadEntry) -> Unit,
     onDelete: (DownloadEntry) -> Unit,
-    onDetails: (DownloadEntry) -> Unit,
     onRetry: (DownloadEntry) -> Unit,
     onMessageShown: () -> Unit,
     onPauseBatch: ((Set<String>) -> Unit)? = null,
@@ -121,8 +120,6 @@ fun LibraryScreen(
     }
     val activityLine = libraryActivityLine(state.library)
     val showTools = state.library.size >= 4 || query.isNotEmpty() || filter != LibraryFilter.ALL
-    val continueTargets = remember(state.library) { state.library.continueRow() }
-    val showContinue = continueTargets.isNotEmpty() && !inSelectionMode && query.isEmpty() && filter == LibraryFilter.ALL
 
     HomeDensity {
     Scaffold(
@@ -305,9 +302,6 @@ fun LibraryScreen(
                         )
                     }
                 }
-                if (showContinue) item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
-                    ContinueWatchingRow(continueTargets) { entry, index -> onPlay(entry, index) }
-                }
                 if (showTools) item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
                     LibraryTools(query, { query = it }, filter, { filter = it }, sort, { sort = it }, filterCounts)
                 }
@@ -388,7 +382,6 @@ fun LibraryScreen(
                             }
                         },
                         onDelete = { onDelete(entry) },
-                        onDetails = { onDetails(entry) },
                         onRetry = { onRetry(entry) },
                     )
                 }
@@ -420,10 +413,6 @@ fun LibraryScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            }
-
-            if (showContinue) item(key = "continue") {
-                ContinueWatchingRow(continueTargets) { entry, index -> onPlay(entry, index) }
             }
 
             // A short list needs no search box or filters.
@@ -521,7 +510,6 @@ fun LibraryScreen(
                         }
                     },
                     onDelete = { onDelete(entry) },
-                        onDetails = { onDetails(entry) },
                     onRetry = { onRetry(entry) },
                 )
             }
@@ -588,7 +576,6 @@ private fun TorrentRow(
     onPlay: () -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
-    onDetails: () -> Unit,
     onRetry: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -635,7 +622,6 @@ private fun TorrentRow(
                 onPause = onPause,
                 onResume = onResume,
                 onDelete = onDelete,
-                onDetails = onDetails,
                 onRetry = onRetry,
             )
             HomeLayout.Big -> BigTorrentRowBody(
@@ -651,7 +637,6 @@ private fun TorrentRow(
                 onPause = onPause,
                 onResume = onResume,
                 onDelete = onDelete,
-                onDetails = onDetails,
                 onRetry = onRetry,
             )
         }
@@ -672,7 +657,6 @@ private fun BigTorrentRowBody(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
-    onDetails: () -> Unit,
     onRetry: () -> Unit,
 ) {
     val isTv = LocalIsTv.current
@@ -733,8 +717,8 @@ private fun BigTorrentRowBody(
                         modifier = Modifier.weight(1f),
                     )
                     StatusMark(entry)
-                    // On TV each card stays a single D-pad target; the same actions are in Details.
-                    if (!inSelectionMode && !isTv) CardMenu(entry, busy, onAction, onDetails, onDelete)
+                    // On TV each card stays a single D-pad target; Delete is in Details.
+                    if (!inSelectionMode && !isTv) DeleteButton(enabled = !busy, onDelete)
                 }
                 Text(
                     text = entryTelemetry(entry),
@@ -795,7 +779,6 @@ private fun SmallTorrentRowBody(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
-    onDetails: () -> Unit,
     onRetry: () -> Unit,
 ) {
     val onAction = cardActions(onPause, onResume, onRetry)
@@ -883,7 +866,7 @@ private fun SmallTorrentRowBody(
             }
         }
         if (!inSelectionMode) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CardMenu(entry, busy, onAction, onDetails, onDelete)
+            DeleteButton(enabled = !busy, onDelete)
             entry.cardAction()?.let { action ->
                 IconButton(onClick = { onAction(action) }) {
                     Icon(
