@@ -106,7 +106,7 @@ class EngineHost(private val context: Context) : EngineTransport {
 
 // The asset is zip-compressed in the APK, so openFd cannot size it.
 // The filename carries the database version; a new release ships a new name.
-internal const val GEOIP_ASSET = "geoip-country-2026-10.bin"
+internal const val GEOIP_ASSET = "geoip-country-2026-10.dat"
 
 /** Copies an asset once, via a temporary file and an atomic rename. */
 internal fun installAsset(destination: File, open: () -> InputStream): Boolean {

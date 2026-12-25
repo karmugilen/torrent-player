@@ -11,9 +11,9 @@ fn test_offline_peer_countries() {
     let tmp = crate::support::engine::temp_dir();
     let download_dir = tmp.path().to_path_buf();
     let geoip_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../android/app/src/main/assets/geoip-country-2026-10.bin");
+        .join("../../../android/app/src/main/assets/geoip-country-2026-10.dat");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&geoip_src, download_dir.join("geoip-country-2026-10.bin"))
+    std::os::unix::fs::symlink(&geoip_src, download_dir.join("geoip-country-2026-10.dat"))
         .expect("symlink geoip");
 
     let server = engine::EngineServer::new(0, &download_dir, 55).expect("EngineServer::new");

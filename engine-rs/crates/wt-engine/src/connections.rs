@@ -133,7 +133,7 @@ impl GeoIpResolver {
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue; };
-            if name.starts_with("geoip-country") && name.ends_with(".bin") {
+            if name.starts_with("geoip-country") && name.ends_with(".dat") {
                 if let Some(table) = std::fs::read(&path).ok().and_then(|b| CountryTable::parse(&b)) {
                     *self.table.write() = Some(table);
                     return;

@@ -121,7 +121,7 @@ void Engine::fail(const QString &message) {
     emit stateChanged();
 }
 
-// The engine looks up peer countries in a geoip-country*.bin inside its data folder,
+// The engine looks up peer countries in a geoip-country*.dat inside its data folder,
 // as on Android, where the app copies the database from its assets. Here the package
 // installs it once and the data folder gets a link, so updates replace it in one place.
 // Windows gets a copy (links there need admin rights), refreshed when the source changes.
@@ -130,7 +130,7 @@ static void linkCountryDatabase(const QString &dataDirectory) {
         Platform::current(), QCoreApplication::applicationDirPath(), qEnvironmentVariable("TORRENTPLAYER_GEOIP_DIR"));
     QString source;
     for (const QString &dir : dirs) {
-        QStringList found = QDir(dir).entryList({"geoip-country*.bin"}, QDir::Files, QDir::Name);
+        QStringList found = QDir(dir).entryList({"geoip-country*.dat"}, QDir::Files, QDir::Name);
         if (!found.isEmpty()) {
             source = QDir::cleanPath(QDir(dir).absoluteFilePath(found.last()));  // the newest month sorts last
             break;
@@ -140,7 +140,7 @@ static void linkCountryDatabase(const QString &dataDirectory) {
         return;  // Optional: without it peers just have no country.
     const QDir data(dataDirectory);
     const QString target = data.filePath(QFileInfo(source).fileName());
-    for (const QString &name : data.entryList({"geoip-country*.bin", "geoip-country*.mmdb"}, QDir::Files | QDir::System))
+    for (const QString &name : data.entryList({"geoip-country*.dat", "geoip-country*.mmdb"}, QDir::Files | QDir::System))
         if (data.filePath(name) != target)
             QFile::remove(data.filePath(name));
     if (Platform::geoipCopiesFile(Platform::current())) {

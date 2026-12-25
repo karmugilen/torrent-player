@@ -177,8 +177,8 @@ android {
         applicationId = providers.gradleProperty("webtor.applicationId").getOrElse("webtor.app")
         minSdk = 26
         targetSdk = 36
-        versionCode = 119
-        versionName = "2.8.5"
+        versionCode = 118
+        versionName = "2.8.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             targetAbis.forEach { abiFilters.add(it) }

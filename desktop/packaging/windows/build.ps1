@@ -117,7 +117,7 @@ foreach ($style in 'FluentWinUI3', 'Fusion', 'Imagine', 'Universal', 'Windows') 
 }
 Get-ChildItem -Recurse "$Stage\qml" -Filter '*.qmltypes' | Remove-Item -Force
 Copy-Item "$Root\engine-rs\target\release\engine-host.exe" $Stage
-Copy-Item "$Root\android\app\src\main\assets\geoip-country-*.bin" $Stage
+Copy-Item "$Root\android\app\src\main\assets\geoip-country-*.dat" $Stage
 Copy-Item "$Root\desktop\LICENSE" "$Stage\LICENSE.txt"
 
 if (-not (Test-Path "$Stage\platforms\qwindows.dll")) {

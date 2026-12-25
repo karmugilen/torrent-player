@@ -3,7 +3,7 @@
 
     pip install maxminddb
     scripts/build-geoip.py dbip-country-lite-2026-10.mmdb \
-        android/app/src/main/assets/geoip-country-2026-10.bin
+        android/app/src/main/assets/geoip-country-2026-10.dat
 
 Same countries as the source: IPv4 to the single address, IPv6 to the /64 (the
 smallest network a provider hands out). The few /64s split between countries, links
