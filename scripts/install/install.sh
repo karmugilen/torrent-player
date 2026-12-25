@@ -121,7 +121,7 @@ tmpdir_create() {
 sums_has_desktop_assets() {
   sums_file=$1
   grep -E \
-    'TorrentPlayer-.*-(linux-x86_64\.AppImage|windows-x64-setup\.exe|macos-(arm64|x64)\.dmg)|torrentplayer-.*-x86_64\.pkg\.tar\.zst' \
+    'TorrentPlayer-.*-(linux-x86_64\.AppImage|windows-x64-setup\.exe|macos-arm64\.dmg)|torrentplayer-.*-x86_64\.pkg\.tar\.zst' \
     "$sums_file" >/dev/null 2>&1
 }
 
@@ -378,15 +378,13 @@ install_macos() {
     arm64|aarch64)
       suffix=macos-arm64
       ;;
-    x86_64|amd64)
-      suffix=macos-x64
-      ;;
     *)
-      die "Unsupported macOS arch: $ARCH"
+      die "The Mac app needs Apple silicon (M1 or newer); this Mac is $ARCH"
       ;;
   esac
 
   name="TorrentPlayer-${version}-${suffix}.dmg"
+  grep -qF "$name" "$sums" || die "Release $version has no Mac app"
   url=$(asset_url "$version" "$name")
   dest="$work/$name"
   printf 'Downloading %s…\n' "$name"

@@ -44,15 +44,14 @@ gh run watch -R karmugilen/torrent-player "$(gh run list -R karmugilen/torrent-p
 | `TorrentPlayer-V-windows-x64-portable.zip` | same | unzip and run `TorrentPlayer\torrentplayer.exe` |
 | `TorrentPlayer-V-windows-arm64-setup.exe`, `-portable.zip` | windows-11-arm | Windows on ARM |
 | `TorrentPlayer-V-macos-arm64.dmg` | macos-15 | Apple silicon |
-| `TorrentPlayer-V-macos-x64.dmg` | macos-15-intel | Intel Macs |
 | `SHA256SUMS-desktop.txt` | | `sha256sum -c SHA256SUMS-desktop.txt --ignore-missing` |
 
 libmpv is built from source by `desktop/packaging/mpv.sh` for the AppImage and Windows
 (the versions the Android app uses, one file with FFmpeg inside; the Windows DLL is
-cross-built on Linux in the `mpv-windows` job), and comes from Arch (package) and Homebrew (macOS). The macOS builds need at least the macOS
-version of the runner that built them (Homebrew bottles target it): macOS 14 on
-Apple silicon, macOS 15 on Intel. GitHub retired its macos-13 image in December
-2025, so macos-15-intel is the oldest Intel runner left.
+cross-built on Linux in the `mpv-windows` job), and comes from Arch (package) and Homebrew (macOS). The macOS build needs at least the macOS version of the runner
+that built it (Homebrew bottles target it): macOS 15. There is no Intel build:
+Homebrew stopped making bottles for Intel Macs, so mpv and 60 more packages would
+compile from source for hours.
 
 The packaging scripts the workflow runs are in `desktop/packaging/`:
 `linux/appimage.sh` (also works locally: `desktop/packaging/linux/appimage.sh 2.6.0 dist`

@@ -353,13 +353,10 @@ jobs:
           # macos-14 was retired 2026-11-02; macos-15 is the arm64 image.
           - runner: macos-15
             arch: arm64
-          # macos-13 was GitHub's last x64 image until its retirement in
-          # December 2025; macos-15-intel replaces it.
-          - runner: macos-15-intel
-            arch: x64
+          # No Intel Macs: Homebrew has no ready-made packages for them any more, so mpv
+          # would compile for hours.
     runs-on: ${{ matrix.runner }}
-    # Homebrew has no ready-made packages for Intel Macs any more: there it compiles for hours,
-    # and the checksums wait for this job.
+    # The checksums wait for this job.
     timeout-minutes: 45
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -424,8 +421,7 @@ jobs:
             "TorrentPlayer-$VERSION-windows-x64-portable.zip" \
             "TorrentPlayer-$VERSION-windows-arm64-setup.exe" \
             "TorrentPlayer-$VERSION-windows-arm64-portable.zip" \
-            "TorrentPlayer-$VERSION-macos-arm64.dmg" \
-            "TorrentPlayer-$VERSION-macos-x64.dmg"; do
+            "TorrentPlayer-$VERSION-macos-arm64.dmg"; do
             if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$f" --clobber && [ -f "$f" ]; then
               sha256sum -- "$f" >>SHA256SUMS-desktop.txt
             else

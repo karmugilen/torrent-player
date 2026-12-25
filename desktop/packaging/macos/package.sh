@@ -57,6 +57,10 @@ pbset CFBundleShortVersionString "$VERSION"
 pbset CFBundleVersion "$VERSION"
 pbset CFBundleIconFile torrentplayer.icns
 pbset NSHumanReadableCopyright "MIT (app), MPL-2.0 (engine)"
+# Homebrew's libraries need the macOS they were made on: say so, or older ones crash at the start.
+MIN_OS="$(vtool -show-build "$MPV/lib/libmpv.2.dylib" | awk '/minos/ {print $2; exit}')"
+[ -n "$MIN_OS" ] || { echo "could not read the macOS version libmpv needs" >&2; exit 1; }
+pbset LSMinimumSystemVersion "$MIN_OS"
 pb "Delete :NSHighResolutionCapable" 2>/dev/null || true
 pb "Add :NSHighResolutionCapable bool true"
 
