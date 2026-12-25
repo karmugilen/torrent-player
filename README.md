@@ -124,6 +124,8 @@ Open a section for the full list.
   - **Seek bar** shows what the player has buffered, with download progress as a number below it. Dragging fetches the new spot from the torrent first, and the pop-up says if it still has to buffer.
   - **Gestures:** swipe left for brightness and right for volume, swipe sideways to seek, double tap to skip, hold for 2x and slide to pick 0.25x–4x.
   - **Top bar:** audio and subtitle tracks, aspect ratio (Fit, Crop, Stretch, 16:9, 4:3), rotation lock, next episode, and downloaded % · peers · speed under the title.
+  - **Play on TV:** sends the video to a DLNA TV on the same Wi-Fi, if the TV supports the format.
+  - **Also:** playback speed, sleep timer, touch lock, and subtitle size, position and delay.
   - **Picture-in-picture**, library previews from frames you watched, and automatic bookmark saves every 20 seconds (10 seconds in PiP).
   - **Audio focus & media controls:** pauses automatically on calls or unplugged headphones/Bluetooth, responds to headset and lock-screen controls, and matches the display refresh rate seamlessly on Android 11+.
   - A new video waits until its length is known before it starts, so the end time always shows.
@@ -218,8 +220,6 @@ F-Droid and GitHub builds are signed with the same key, so either one updates th
 | Windows 11 | ARM64 | `windows-arm64-setup.exe`, or the portable zip |
 | Mac | Apple chip (M1 or newer), macOS 15 or newer | `macos-arm64.dmg` |
 
-> The new design shown above, the ARM64 files and the Mac app arrive with the next release, planned for 27 December 2026. Until then, the commands below install 2.8.4 on x64 Linux and Windows.
-
 **Linux and Mac**, in a terminal:
 
 ```sh
@@ -282,7 +282,7 @@ Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretor
 | IP filtering | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ |
 | Tracker / peer proxy | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
 | Android TV | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Cast / DLNA / UPnP media server | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ |
+| Cast / DLNA / UPnP media server | ✅ | ❌ | ✅ | ❌ | ✅ | ❌ |
 | 35+ UI languages | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Remote control of a PC/NAS client | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
 | On f-droid.org | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ |
@@ -450,6 +450,7 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 
 Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player/releases).
 
+- **2.8.5**: Play on a DLNA TV, speed button, sleep timer, touch lock and subtitle size, position and delay; picture-in-picture size fix; faster previews; dotted world map. Desktop: new design, plus Linux ARM64, Windows ARM64 and Apple silicon Mac builds.
 - **2.8.4**: Full 32-bit ARM (`armeabi-v7a`) support for older Android 8/9 TV boxes and devices (NEON-accelerated built-in player + 64-bit file offsets for >2 GB torrents), plus `universal` and `armeabi-v7a` GitHub APKs and dual-ABI Google Play bundles.
 - **2.8.3**: Non-blocking player teardown, audio focus / headphone unplug / Bluetooth & lock-screen MediaSession controls, seamless refresh-rate matching (Android 11+), automatic 20-second bookmark saves, No library mode, JSON settings & magnet backup, Thai torrent/file name decoding, and lower battery use.
 - **2.8.2**: Re-release of 2.8.1 for F-Droid reproducible build verification.

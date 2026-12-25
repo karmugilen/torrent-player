@@ -1,0 +1,7 @@
+• Play on TV: send a video to a DLNA TV on the same Wi-Fi
+• Player: speed button, sleep timer, touch lock, subtitle size, position and delay
+• Fixed the wrong picture size when entering or leaving picture-in-picture
+• Previews appear sooner, with a calm dotted picture while they load
+• Dotted peer world map, simpler Add screen, clearer torrent details
+• The screen can turn off when a video is paused
+• Peer countries for IPv6 too, in a smaller app
