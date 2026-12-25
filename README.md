@@ -252,71 +252,74 @@ All files are on the [releases page](https://github.com/karmugilen/torrent-playe
 
 ## How it compares
 
-Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretorrent), [Transmission for Android](https://github.com/AndreyPavlenko/transmissionbtc) and [Transdroid](https://github.com/erickok/transdroid). Each app was checked against its own code or documentation (November 2026).
+Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretorrent), [Transmission for Android](https://github.com/AndreyPavlenko/transmissionbtc), [Transdroid](https://github.com/erickok/transdroid), [TorrServe](https://github.com/YouROK/TorrServe) and [Gopeed](https://github.com/GopeedLab/gopeed). Each app was checked against its own code or documentation (November 2026; TorrServe and Gopeed in December 2026). The tables compare the Android apps.
 
 <details>
 <summary><strong>Features</strong></summary>
 
 ✅ supported &nbsp;·&nbsp; ❌ not supported
 
-| Feature | Torrent Player | LibreTorrent | Transmission | Transdroid |
-| --- | :---: | :---: | :---: | :---: |
-| Runs the swarm on the phone | ✅ | ✅ | ✅ | ❌ |
-| Magnets and `.torrent` files | ✅ | ✅ | ✅ | ✅ |
-| Selective file download | ✅ | ✅ | ✅ | ✅ |
-| Stream to a player while downloading | ✅ | ✅ | ✅ | ❌ |
-| Built-in video player | ✅ | ❌ | ❌ | ❌ |
-| Seek-first for external players | ✅ | ❌ | ❌ | ❌ |
-| Direct Play (RAM + small disk cache) | ✅ | ❌ | ❌ | ❌ |
-| Continue watching | ✅ | ❌ | ❌ | ❌ |
-| Play next with prefetch | ✅ | ❌ | ❌ | ❌ |
-| Episode playlist + subtitles | ✅ | ❌ | ❌ | ❌ |
-| Offline peer world map | ✅ | ❌ | ❌ | ❌ |
-| Piece heat / swarm details | ✅ | ❌ | ❌ | ❌ |
-| Seeding limits (ratio / time) | ✅ | ✅ | ✅ | ✅ |
-| BitTorrent 2.0 | ✅ | ✅ | ❌ | ❌ |
-| Native Rust engine | ✅ | ❌ | ❌ | ❌ |
-| Create torrents | ❌ | ✅ | ❌ | ❌ |
-| RSS / auto-download | ❌ | ✅ | ❌ | ✅ |
-| Download scheduling | ❌ | ✅ | ❌ | ❌ |
-| IP filtering | ❌ | ✅ | ❌ | ❌ |
-| Tracker / peer proxy | ❌ | ✅ | ✅ | ❌ |
-| Android TV | ✅ | ✅ | ✅ | ✅ |
-| Cast / DLNA / UPnP media server | ❌ | ❌ | ✅ | ❌ |
-| 35+ UI languages | ❌ | ✅ | ❌ | ❌ |
-| Remote control of a PC/NAS client | ❌ | ❌ | ❌ | ✅ |
-| On f-droid.org | ✅ | ✅ | ❌ | ✅ |
-| No ads, no telemetry | ✅ | ✅ | ✅ | ✅ |
-| GitHub and F-Droid share a signing key | ✅ | ❌ | ❌ | ❌ |
+| Feature | Torrent Player | LibreTorrent | Transmission | Transdroid | TorrServe | Gopeed |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Runs the swarm on the phone | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Magnets and `.torrent` files | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Selective file download | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Stream to a player while downloading | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ |
+| Built-in video player | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Seek-first for external players | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |
+| Direct Play (RAM + small disk cache) | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |
+| Continue watching | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |
+| Play next with prefetch | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Episode playlist + subtitles | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |
+| Offline peer world map | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Piece heat grid and peer diagram | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Seeding limits (ratio / time) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| BitTorrent 2.0 | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| Native Rust engine | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Create torrents | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| RSS / auto-download | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| Download scheduling | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| IP filtering | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ |
+| Tracker / peer proxy | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android TV | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Cast / DLNA / UPnP media server | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ |
+| 35+ UI languages | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Remote control of a PC/NAS client | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| On f-droid.org | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ |
+| No ads, no telemetry | ✅ | ✅ | ✅ | ✅ | F-Droid version | ❌ |
+| GitHub and F-Droid share a signing key | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 </details>
 
 <details>
 <summary><strong>Protocols</strong></summary>
 
-| Protocol | Torrent Player | LibreTorrent | Transmission | Transdroid |
-| --- | :---: | :---: | :---: | :---: |
-| HTTP(S) and UDP trackers | ✅ | ✅ | ✅ | ❌ |
-| WebSocket trackers (WebTorrent) | ✅ | ✅ | ❌ | ❌ |
-| DHT | ✅ | ✅ | ✅ | ❌ |
-| PEX (peer exchange) | ✅ | ✅ | ✅ | ❌ |
-| LSD (same Wi-Fi) | ✅ | ✅ | ✅ | ❌ |
-| Cached public tracker list | ✅ | ❌ | ❌ | ❌ |
-| TCP and uTP | ✅ | ✅ | ✅ | ❌ |
-| WebRTC | ✅ | ✅ | ❌ | ❌ |
-| Web seeds (`url-list`) | ✅ | ✅ | ✅ | ❌ |
-| Encryption (MSE/PE) | ✅ | ✅ | ✅ | ❌ |
-| Extension protocol and Fast extension | ✅ | ✅ | ✅ | ❌ |
-| UPnP / NAT-PMP port mapping | ✅ | ✅ | ✅ | ❌ |
-| Hole punching (BEP 55) | ✅ | ✅ | ❌ | ❌ |
+| Protocol | Torrent Player | LibreTorrent | Transmission | Transdroid | TorrServe | Gopeed |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| HTTP(S) and UDP trackers | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| WebSocket trackers (WebTorrent) | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| DHT | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| PEX (peer exchange) | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| LSD (same Wi-Fi) | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ |
+| Cached public tracker list | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ |
+| TCP and uTP | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| WebRTC | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| Web seeds (`url-list`) | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Encryption (MSE/PE) | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Extension protocol and Fast extension | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| UPnP / NAT-PMP port mapping | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Hole punching (BEP 55) | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 
 </details>
 
 **Notes**
 - Transdroid is a remote control for a client on a PC or NAS and has no torrent engine of its own, so it has no protocol support of its own.
 - Transmission for Android is distributed through IzzyOnDroid and GitHub, not f-droid.org.
-- *Seek-first* means the swarm fetches the new playhead before anything else and moves late blocks to faster peers. Plain sequential download is not the same.
-- *Seeding limits*: Torrent Player stops seeding by ratio, time or speed. For LibreTorrent and Transdroid the row means speed and related controls.
+- TorrServe streams the file you pick to another player and keeps it in a cache, not as a saved download. It downloads its engine, [TorrServer](https://github.com/YouROK/TorrServer), on first use, or connects to one on another device. TorrServer has a proxy option, but the Android app has no setting for it. Continue watching works with the players that report their position. The GitHub version includes Firebase analytics and a promo banner; the F-Droid version has both removed.
+- Gopeed is a general download manager that also handles HTTP, FTP, HLS and ed2k, on phones and computers. It opens a file once the download is complete. Its proxy covers HTTP trackers. Its release builds are set up to send anonymous usage statistics, with a switch in settings.
+- LibreTorrent, Gopeed and TorrServe (on its web page) also show pieces, in a simpler view.
+- *Seek-first* means the swarm fetches the new playhead before anything else. Torrent Player also moves late blocks to faster peers. Plain sequential download is not the same.
+- *Seeding limits*: Torrent Player stops seeding by ratio, time or speed. For LibreTorrent, Transdroid and TorrServe the row means speed and related controls.
 
 ---
 
