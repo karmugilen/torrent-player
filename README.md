@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/v/release/karmugilen/torrent-player?style=flat-square&labelColor=00005c&color=00005c" alt="Latest release"></a>
-  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/downloads/karmugilen/torrent-player/total?style=flat-square&labelColor=00005c&color=00005c" alt="Downloads"></a>
-  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://img.shields.io/github/stars/karmugilen/torrent-player?style=flat-square&labelColor=00005c&color=00005c" alt="GitHub stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2B%20MPL--2.0-00005c?style=flat-square&labelColor=00005c" alt="License: MIT, engine MPL-2.0"></a>
+  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/v/release/karmugilen/torrent-player?style=flat-square&labelColor=2b1546&color=2b1546" alt="Latest release"></a>
+  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/downloads/karmugilen/torrent-player/total?style=flat-square&labelColor=2b1546&color=2b1546" alt="Downloads"></a>
+  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://img.shields.io/github/stars/karmugilen/torrent-player?style=flat-square&labelColor=2b1546&color=2b1546" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2B%20MPL--2.0-2b1546?style=flat-square&labelColor=2b1546" alt="License: MIT, engine MPL-2.0"></a>
 </p>
 
 <p align="center">
