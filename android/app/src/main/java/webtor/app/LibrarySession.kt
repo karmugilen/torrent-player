@@ -2561,6 +2561,7 @@ class LibrarySession(
     }
 
     private fun newDraft(engineId: String, source: String, torrent: TorrentStatus?, committed: Boolean = false): PrepareDraft {
+        ThumbnailRepository.noteAdded(engineId)
         return PrepareDraft(
             engineId = engineId,
             source = source,

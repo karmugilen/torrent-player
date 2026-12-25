@@ -20,19 +20,23 @@ use std::time::Duration;
 use wt_core::PiecePriority;
 
 use crate::playback::PlaybackHost;
-use crate::seek_index::{thumb_keyframe_set, video_index, KEYFRAME_FETCH_BYTES};
+use crate::seek_index::{thumb_keyframe_set, video_index, KEYFRAME_FETCH_BYTES, SPREAD_PIECE_MAX};
 use crate::server::{EngineServer, TorrentRecord};
 
 const POLL: Duration = Duration::from_millis(300);
+/// Someone is looking at an empty card: look often until the first frame, for a while.
+const POLL_FIRST: Duration = Duration::from_millis(100);
+const POLL_FIRST_FOR: Duration = Duration::from_secs(60);
 /// Give up after this long without a new index or frame. Paused time does
 /// not count: a pause ends the planner and resume starts it again.
 const MAX_IDLE: Duration = Duration::from_secs(15 * 60);
-/// About every 2 s (passes are 300 ms apart).
-const WAKE_EVERY_PASSES: usize = 7;
-static WAKE_TICK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-/// While the index is unknown, fetch the file's ends too: moov / cues live there.
+const WAKE_EVERY: Duration = Duration::from_secs(2);
+/// Both ends of the file, where a player reads first: fetched on the Add screen
+/// after the pictures, so Play starts sooner.
 const HEAD_BYTES: i64 = 2 << 20;
 const TAIL_BYTES: i64 = 4 << 20;
+/// The part of the head asked for first: it says where the index is, or holds it.
+const HEAD_FIRST_BYTES: i64 = 1 << 20;
 
 /// Pieces of a torrent a decoder reads to show the keyframe at `abs`: from
 /// `read_from` (its Matroska cluster start, else `abs`) to the frame's end.
@@ -53,6 +57,31 @@ fn span_pieces(start: i64, end: i64, piece_length: i64) -> impl Iterator<Item = 
         (start / piece_length, (end - 1) / piece_length)
     };
     (first..=last).map(|p| p as u32)
+}
+
+/// What to fetch, as a range in the file, when the index search is stuck at `(at, len)`.
+/// Near the start it is the head, which says where the index is or holds it. Near the
+/// end it is everything to the end: an index there runs to about the last byte.
+fn index_wanted((at, len): (i64, i64), length: i64) -> (i64, i64) {
+    let end = (at + len).min(length);
+    if at < HEAD_FIRST_BYTES {
+        (0, end.max(HEAD_FIRST_BYTES).min(length))
+    } else if length - at <= TAIL_BYTES {
+        (at, length)
+    } else {
+        (at, end)
+    }
+}
+
+/// The missing pieces of each frame, with the frame that needs the fewest first:
+/// one picture early beats three together later.
+fn frame_demand(missing: &[Vec<usize>], first: PiecePriority, rest: PiecePriority) -> HashMap<u32, PiecePriority> {
+    let mut out: HashMap<u32, PiecePriority> =
+        missing.iter().flatten().map(|&p| (p as u32, rest)).collect();
+    if let Some(nearest) = missing.iter().filter(|m| !m.is_empty()).min_by_key(|m| m.len()) {
+        out.extend(nearest.iter().map(|&p| (p as u32, first)));
+    }
+    out
 }
 
 /// The one video to plan, as for a single-video torrent: the first episode
@@ -123,6 +152,8 @@ struct FilePlan {
     index_pieces: Vec<usize>,
     /// Pieces of the file head a decoder reads on open (Matroska first cluster).
     head_pieces: Vec<usize>,
+    /// A frame was published.
+    shown: bool,
 }
 
 impl EngineServer {
@@ -139,7 +170,9 @@ impl EngineServer {
             let mut plans: HashMap<usize, FilePlan> = HashMap::new();
             let mut last_progress = std::time::Instant::now();
             let mut gave_up = false;
-            while let Some((done, progressed)) = plan_once(&weak, &id, &mut plans) {
+            let started = std::time::Instant::now();
+            let mut last_wake = started;
+            while let Some((done, progressed)) = plan_once(&weak, &id, &mut plans, &mut last_wake) {
                 if progressed {
                     last_progress = std::time::Instant::now();
                 }
@@ -150,7 +183,8 @@ impl EngineServer {
                     gave_up = true;
                     break;
                 }
-                std::thread::sleep(POLL);
+                let empty = !plans.values().any(|p| p.shown || p.unindexed);
+                std::thread::sleep(if empty && started.elapsed() < POLL_FIRST_FOR { POLL_FIRST } else { POLL });
             }
             if let Some(server) = weak.upgrade() {
                 if let Some(record) = server.record_by_id(&id) {
@@ -184,7 +218,12 @@ impl EngineServer {
 /// One planning pass. `None` ends the planner (torrent gone or paused; resume
 /// starts it again); else (every target has its keyframes or has none to find,
 /// this pass found a new index or frame).
-fn plan_once(weak: &std::sync::Weak<EngineServer>, id: &str, plans: &mut HashMap<usize, FilePlan>) -> Option<(bool, bool)> {
+fn plan_once(
+    weak: &std::sync::Weak<EngineServer>,
+    id: &str,
+    plans: &mut HashMap<usize, FilePlan>,
+    last_wake: &mut std::time::Instant,
+) -> Option<(bool, bool)> {
     let server = weak.upgrade()?;
     let record = server.record_by_id(id)?;
     let (files, targets, mode, piece_length, hash, coordinator, playing) = {
@@ -278,16 +317,12 @@ fn plan_once(weak: &std::sync::Weak<EngineServer>, id: &str, plans: &mut HashMap
                 }
                 None => {
                     all_done = false;
-                    let ends = [
-                        (offset, offset + HEAD_BYTES.min(length)),
-                        (offset + (length - TAIL_BYTES).max(0), offset + length),
-                    ];
-                    let missing = miss.get().map(|(abs, len)| (offset + abs, offset + abs + len));
-                    for (start, end) in ends.into_iter().chain(missing) {
-                        for p in span_pieces(start, end, piece_length) {
-                            if !storage.piece_complete(p as usize) {
-                                demand.insert(p, priority);
-                            }
+                    // Ask only for what the search is stuck on: anything else fills the peers'
+                    // queues and the picture waits behind it.
+                    let (start, end) = index_wanted(miss.get().unwrap_or((0, 0)), length);
+                    for p in span_pieces(offset + start, offset + end, piece_length) {
+                        if !storage.piece_complete(p as usize) {
+                            demand.insert(p, priority);
                         }
                     }
                     continue;
@@ -331,14 +366,27 @@ fn plan_once(weak: &std::sync::Weak<EngineServer>, id: &str, plans: &mut HashMap
             .filter(|(_, ps)| ps.iter().all(|&p| storage.piece_complete(p)))
             .map(|(&(_, _, secs), _)| secs)
             .collect();
-        let missing: Vec<usize> = pieces.iter().copied().filter(|&p| !storage.piece_complete(p)).collect();
-        if !missing.is_empty() {
+        let missing: Vec<Vec<usize>> = per_frame.iter()
+            .map(|ps| ps.iter().copied().filter(|&p| !storage.piece_complete(p)).collect())
+            .collect();
+        if missing.iter().any(|m| !m.is_empty()) {
             all_done = false;
-        }
-        if !missing.is_empty() {
-            demand.extend(missing.into_iter().map(|p| (p as u32, priority)));
+            demand.extend(frame_demand(&missing, priority, PiecePriority::High));
+        } else if !configured && piece_length <= SPREAD_PIECE_MAX {
+            for (start, end) in [
+                (offset, offset + HEAD_BYTES.min(length)),
+                (offset + (length - TAIL_BYTES).max(0), offset + length),
+            ] {
+                for p in span_pieces(start, end, piece_length) {
+                    if !storage.piece_complete(p as usize) {
+                        demand.insert(p, PiecePriority::High);
+                        all_done = false;
+                    }
+                }
+            }
         }
         if !have.is_empty() {
+            plan.shown = true;
             ready.push((index, Some(have)));
         }
     }
@@ -350,7 +398,8 @@ fn plan_once(weak: &std::sync::Weak<EngineServer>, id: &str, plans: &mut HashMap
     server.publish_demand(id, &coordinator.effective());
     // Unchanged priorities wake nobody: after a configure an idle peer can sit
     // unasked forever. Wake peers now and then while the thumbnail waits.
-    if waiting && WAKE_TICK.fetch_add(1, Ordering::Relaxed) % WAKE_EVERY_PASSES == 0 {
+    if waiting && last_wake.elapsed() >= WAKE_EVERY {
+        *last_wake = std::time::Instant::now();
         record.read().torrent.bump_change();
     }
     if !ready.is_empty() {
@@ -402,6 +451,27 @@ mod tests {
         assert_eq!(thumb_pieces(10 * mib - 10, 10 * mib - 10, mib, 0, 10 * mib), vec![9]);
         assert!(thumb_pieces(-1, -1, mib, 0, 10 * mib).is_empty());
         assert!(thumb_pieces(5, 5, 0, 0, 10).is_empty());
+    }
+
+    #[test]
+    fn the_index_search_asks_for_no_more_than_it_needs() {
+        let mib = 1 << 20;
+        assert_eq!(index_wanted((0, 12), 900 * mib), (0, mib));
+        assert_eq!(index_wanted((40, 3 * mib), 900 * mib), (0, 3 * mib + 40)); // moov at the front
+        assert_eq!(index_wanted((898 * mib, 16), 900 * mib), (898 * mib, 900 * mib)); // moov at the end
+        assert_eq!(index_wanted((500 * mib, 16), 900 * mib), (500 * mib, 500 * mib + 16));
+        assert_eq!(index_wanted((0, 12), 1000), (0, 1000));
+    }
+
+    #[test]
+    fn the_nearest_frame_is_fetched_first() {
+        use PiecePriority::{High, Now};
+        // The shared head piece (0) belongs to the first frame too.
+        let got = frame_demand(&[vec![0, 5, 6], vec![0, 9], vec![0, 12, 13]], Now, High);
+        assert_eq!(got, HashMap::from([(0, Now), (9, Now), (5, High), (6, High), (12, High), (13, High)]));
+        // A frame that is here does not count as the nearest.
+        assert_eq!(frame_demand(&[vec![], vec![7]], Now, High), HashMap::from([(7, Now)]));
+        assert!(frame_demand(&[vec![], vec![]], Now, High).is_empty());
     }
 
     #[test]

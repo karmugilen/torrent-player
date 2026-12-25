@@ -203,6 +203,7 @@ class ThumbnailRepository(
         capturedGlobal: Long,
         capturedEntry: Long,
     ): List<Bitmap> {
+        entry.engineId?.takeIf(addedAt::containsKey)?.let { detailsAt.putIfAbsent(it, SystemClock.elapsedRealtime()) }
         val token = when {
             state.keyframesUs.isNotEmpty() -> "kf:${state.keyframesUs.joinToString(",")}"
             state.keyframeUs != null -> "kf:${state.keyframeUs}"
@@ -224,6 +225,7 @@ class ThumbnailRepository(
             }
         }
         val engineId = entry.engineId ?: return knownFrames(key)
+        val decodeFrom = SystemClock.elapsedRealtime()
         val frames = extractSlots.withPermit {
             withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
                 val lock = synchronized(keyLocks) { keyLocks.getOrPut(key) { Any() } }
@@ -234,6 +236,11 @@ class ThumbnailRepository(
             }
         }.orEmpty()
         if (frames.isEmpty()) return knownFrames(key)
+        addedAt.remove(engineId)?.let { added ->
+            val now = SystemClock.elapsedRealtime()
+            android.util.Log.i("webtor-preview", "first picture ${now - added} ms after adding, " +
+                "${now - (detailsAt.remove(engineId) ?: added)} ms after details, decode ${now - decodeFrom} ms")
+        }
         return synchronized(publicationLock) {
             if (isStale(capturedGlobal, capturedEntry, entry.key)) return@synchronized emptyList()
             persistFramesAtomically(key, frames, complete = false)
@@ -773,6 +780,11 @@ class ThumbnailRepository(
     }
 
     companion object {
+        /** When a torrent was added and its details arrived, until its first picture is logged. */
+        private val addedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val detailsAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        fun noteAdded(engineId: String) { addedAt[engineId] = SystemClock.elapsedRealtime(); detailsAt.remove(engineId) }
+
         private const val LIVE_REFRESH_MS = 12_000L
         private const val EXTRACT_TIMEOUT_MS = 10_000L
         private const val ALGORITHM = "v12"

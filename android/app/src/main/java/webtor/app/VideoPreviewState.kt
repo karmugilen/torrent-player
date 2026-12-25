@@ -21,6 +21,7 @@ fun rememberVideoPreviews(entry: DownloadEntry, fileIndex: Int? = null): List<Bi
     LaunchedEffect(identity, video?.isVerifiedComplete, entry.complete, entry.paused, entry.engineId, owner) {
         if (video == null) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val since = android.os.SystemClock.elapsedRealtime()
             while (true) {
                 val current = latest
                 val next = repository.previews(current, video.index)
@@ -30,8 +31,13 @@ fun rememberVideoPreviews(entry: DownloadEntry, fileIndex: Int? = null): List<Bi
                 // Paused fetches nothing new, but the engine may still be reading
                 // the saved frames (Direct Play cache or downloaded pieces): look until they show.
                 if (current.paused && next.isNotEmpty()) break
-                // Waiting for the engine's keyframe: look again soon.
-                delay(if (next.isEmpty()) (if (current.paused) 5_000L else 1_500L) else 4_000L)
+                // Waiting for the engine's keyframe: look again soon, most of all in the first minute.
+                val fresh = android.os.SystemClock.elapsedRealtime() - since < 60_000L
+                delay(when {
+                    next.isEmpty() -> if (current.paused) 5_000L else if (fresh) 400L else 1_500L
+                    next.size < 3 && fresh -> 1_500L
+                    else -> 4_000L
+                })
             }
         }
     }
