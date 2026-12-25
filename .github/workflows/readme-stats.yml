@@ -1,5 +1,5 @@
 # Redraws the star chart in the README and publishes it with GitHub Pages at
-# https://karmugilen.github.io/torrent-player/stars.svg
+# https://karmugilen.github.io/torrent-player/stars-dark.svg and stars-light.svg
 # It never commits, tags or creates branches. Pages must use "GitHub Actions" as its source.
 name: README stats
 

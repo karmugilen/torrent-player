@@ -37,3 +37,7 @@ License texts: [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
 ## Subtitle fallback font
 
 `android/app/src/main/assets/subfont.ttf` merges Roboto Regular ([Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)) and Noto Sans Thai Regular ([SIL OFL-1.1](https://openfontlicense.org/)) so libass renders Latin, Greek, Cyrillic, and Thai subtitles without a system font provider.
+
+## README artwork
+
+The block letters in the README pictures (`docs/images/readme/hero-*.svg` and `scripts/readme-graphics/letters.json`) were made with [ascii.rest](https://github.com/bas3line/ascii) 0.4.0, MIT License, Copyright (c) 2026 bas3line. They are not part of the app.

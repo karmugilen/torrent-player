@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" role="img" aria-label="The swarm feeds the Rust engine, which streams to your player and writes to storage or RAM. The Android app controls the engine over JNI." xml:space="preserve"><title>The swarm feeds the Rust engine, which streams to your player and writes to storage or RAM. The Android app controls the engine over JNI.</title>
+<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="880" y2="0"><stop offset="0" stop-color="#1f3b66"/><stop offset="1" stop-color="#6f97cf"/></linearGradient></defs>
+<style>text{font:16.67px ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;white-space:pre;dominant-baseline:central}.i{fill:#1f2328}.m{fill:#59636e}.d{fill:#d1d9e0}.o{fill:#9a6700}.p{fill:#3f6fae}.g{fill:url(#g)}.f{opacity:0;animation:1.0s step-end infinite}@keyframes k0-1{0%{opacity:1}12.5%,100%{opacity:0}}.k0-1{animation-name:k0-1}@keyframes k1-8{0%{opacity:0}12.5%{opacity:1}100%{opacity:1}}.k1-8{animation-name:k1-8}@keyframes k2-8{0%{opacity:0}25%{opacity:1}100%{opacity:1}}.k2-8{animation-name:k2-8}@keyframes k1-2{0%{opacity:0}12.5%{opacity:1}25%,100%{opacity:0}}.k1-2{animation-name:k1-2}@keyframes k0-2{0%{opacity:1}25%,100%{opacity:0}}.k0-2{animation-name:k0-2}@keyframes k3-8{0%{opacity:0}37.5%{opacity:1}100%{opacity:1}}.k3-8{animation-name:k3-8}@keyframes k2-3{0%{opacity:0}25%{opacity:1}37.5%,100%{opacity:0}}.k2-3{animation-name:k2-3}@keyframes k0-3{0%{opacity:1}37.5%,100%{opacity:0}}.k0-3{animation-name:k0-3}@keyframes k4-8{0%{opacity:0}50%{opacity:1}100%{opacity:1}}.k4-8{animation-name:k4-8}@keyframes k3-4{0%{opacity:0}37.5%{opacity:1}50%,100%{opacity:0}}.k3-4{animation-name:k3-4}@keyframes k0-4{0%{opacity:1}50%,100%{opacity:0}}.k0-4{animation-name:k0-4}@keyframes k5-8{0%{opacity:0}62.5%{opacity:1}100%{opacity:1}}.k5-8{animation-name:k5-8}@keyframes k4-5{0%{opacity:0}50%{opacity:1}62.5%,100%{opacity:0}}.k4-5{animation-name:k4-5}@keyframes k5-6{0%{opacity:0}62.5%{opacity:1}75%,100%{opacity:0}}.k5-6{animation-name:k5-6}@keyframes k6-7{0%{opacity:0}75%{opacity:1}87.5%,100%{opacity:0}}.k6-7{animation-name:k6-7}@keyframes k7-8{0%{opacity:0}87.5%{opacity:1}100%{opacity:1}}.k7-8{animation-name:k7-8}@keyframes k0-6{0%{opacity:1}75%,100%{opacity:0}}.k0-6{animation-name:k0-6}@keyframes k0-7{0%{opacity:1}87.5%,100%{opacity:0}}.k0-7{animation-name:k0-7}@media (prefers-reduced-motion:reduce){.f{animation:none}.s{opacity:1}}</style>
+<text class="d" x="290" y="10" textLength="300">╭─             ──────────────╮</text>
+<text class="o" x="320" y="10" textLength="110">android app</text>
+<text class="d" x="290" y="30" textLength="300">│                            │</text>
+<text class="m" x="320" y="30" textLength="230">Kotlin, Jetpack Compose</text>
+<text class="d" x="290" y="50" textLength="300">╰────────────────────────────╯</text>
+<text class="p f k0-1 s" x="440" y="70">●</text>
+<text class="d f k1-8" x="440" y="70">│</text>
+<text class="d f k0-1 s" x="440" y="90" textLength="440">│                      ╭─             ─────╮</text>
+<text class="d f k2-8" x="440" y="90" textLength="440">│                      ╭─             ─────╮</text>
+<text class="o" x="700" y="90" textLength="110">your player</text>
+<text class="p f k1-2" x="440" y="90">●</text>
+<text class="d f k1-2" x="670" y="90" textLength="210">╭─             ─────╮</text>
+<text class="d f k0-2 s" x="440" y="110" textLength="440">│                      │                   │</text>
+<text class="d f k3-8" x="440" y="110" textLength="440">│                      │                   │</text>
+<text class="m" x="460" y="110" textLength="370">JNI                      built-in mpv</text>
+<text class="p f k2-3" x="440" y="110">●</text>
+<text class="d f k2-3" x="670" y="110" textLength="210">│                   │</text>
+<text class="d f k0-3 s" x="440" y="130" textLength="440">│                      │                   │</text>
+<text class="d f k4-8" x="440" y="130" textLength="440">│                      │                   │</text>
+<text class="m" x="680" y="130" textLength="190">or VLC, Just Player</text>
+<text class="p f k3-4" x="440" y="130">●</text>
+<text class="d f k3-4" x="670" y="130" textLength="210">│                   │</text>
+<text class="d f k0-4 s" x="440" y="150" textLength="440">│                      ╰───────────────────╯</text>
+<text class="d f k5-8" x="440" y="150" textLength="440">│                      ╰───────────────────╯</text>
+<text class="p f k4-5" x="440" y="150">●</text>
+<text class="d f k4-5" x="670" y="150" textLength="210">╰───────────────────╯</text>
+<text class="g" x="330" y="170" textLength="250">╭─             ─────────╮</text>
+<text class="p" x="360" y="170" textLength="110">rust engine</text>
+<text class="d f k0-4 s" x="770" y="170">│</text>
+<text class="d f k5-8" x="770" y="170">│</text>
+<text class="o f k4-5" x="770" y="170">●</text>
+<text class="d f k0-3 s" x="0" y="190" textLength="780">╭─       ──────────────╮                                                     │</text>
+<text class="d f k4-8" x="0" y="190" textLength="780">╭─       ──────────────╮                                                     │</text>
+<text class="o f k0-3 s" x="30" y="190" textLength="50">swarm</text>
+<text class="o f k4-8" x="30" y="190" textLength="50">swarm</text>
+<text class="g" x="330" y="190" textLength="250">│                       │</text>
+<text class="d f k3-4" x="0" y="190" textLength="240">╭─       ──────────────╮</text>
+<text class="o f k3-4" x="30" y="190" textLength="750">swarm                                                                     ●</text>
+<text class="d f k0-1 s" x="0" y="210" textLength="780">│                      │                                    ─────── ─────── ─╯</text>
+<text class="g" x="330" y="210" textLength="250">│                       │</text>
+<text class="i" x="380" y="210" textLength="140">playhead first</text>
+<text class="o f k0-1 s" x="590" y="210" textLength="170">●       ●       ●</text>
+<text class="d f k1-2" x="0" y="210" textLength="780">│                      │                                   ─ ─────── ─────── ╯</text>
+<text class="o f k1-2" x="600" y="210" textLength="170">●       ●       ●</text>
+<text class="d f k2-3" x="0" y="210" textLength="770">│                      │                                   ── ─────── ───────</text>
+<text class="o f k2-3" x="610" y="210" textLength="170">●       ●       ●</text>
+<text class="d f k3-4" x="0" y="210" textLength="780">│                      │                                   ─── ─────── ──────╯</text>
+<text class="o f k3-4" x="620" y="210" textLength="90">●       ●</text>
+<text class="d f k4-5" x="0" y="210" textLength="780">│                      │                                   ──── ─────── ─────╯</text>
+<text class="o f k4-5" x="630" y="210" textLength="90">●       ●</text>
+<text class="d f k5-6" x="0" y="210" textLength="780">│                      │                                   ───── ─────── ────╯</text>
+<text class="o f k5-6" x="640" y="210" textLength="90">●       ●</text>
+<text class="d f k6-7" x="0" y="210" textLength="780">│                      │                                   ────── ─────── ───╯</text>
+<text class="o f k6-7" x="650" y="210" textLength="90">●       ●</text>
+<text class="d f k7-8" x="0" y="210" textLength="780">│                      │                                   ─────── ─────── ──╯</text>
+<text class="o f k7-8" x="660" y="210" textLength="90">●       ●</text>
+<text class="d" x="0" y="230" textLength="240">│                      │</text>
+<text class="m" x="50" y="230" textLength="140">TCP uTP WebRTC</text>
+<text class="g" x="330" y="230" textLength="250">│                       │</text>
+<text class="d f k0-1 s" x="0" y="250" textLength="320">│                      │  ──────</text>
+<text class="m" x="60" y="250" textLength="110">DHT PEX LSD</text>
+<text class="o f k0-1 s" x="250" y="250">●</text>
+<text class="g" x="330" y="250" textLength="250">│                       │</text>
+<text class="i" x="360" y="250" textLength="180">checks every piece</text>
+<text class="d f k1-2" x="0" y="250" textLength="320">│                      │ ─ ─────</text>
+<text class="o f k1-2" x="260" y="250">●</text>
+<text class="d f k2-3" x="0" y="250" textLength="320">│                      │ ── ────</text>
+<text class="o f k2-3" x="270" y="250">●</text>
+<text class="d f k3-4" x="0" y="250" textLength="320">│                      │ ─── ───</text>
+<text class="o f k3-4" x="280" y="250">●</text>
+<text class="d f k4-5" x="0" y="250" textLength="320">│                      │ ──── ──</text>
+<text class="o f k4-5" x="290" y="250">●</text>
+<text class="d f k5-6" x="0" y="250" textLength="320">│                      │ ───── ─</text>
+<text class="o f k5-6" x="300" y="250">●</text>
+<text class="d f k6-7" x="0" y="250" textLength="310">│                      │ ──────</text>
+<text class="o f k6-7" x="310" y="250">●</text>
+<text class="d f k7-8" x="0" y="250" textLength="320">│                      │ ───────</text>
+<text class="d" x="0" y="270" textLength="240">│                      │</text>
+<text class="m" x="30" y="270" textLength="180">BitTorrent v1 + v2</text>
+<text class="g" x="330" y="270" textLength="250">│                       │</text>
+<text class="d f k0-1 s" x="0" y="290" textLength="780">│                      │                                   ───── ─────── ────╮</text>
+<text class="g" x="330" y="290" textLength="250">│                       │</text>
+<text class="i" x="360" y="290" textLength="190">punches through NAT</text>
+<text class="p f k0-1 s" x="640" y="290" textLength="90">●       ●</text>
+<text class="d f k1-2" x="0" y="290" textLength="780">│                      │                                   ────── ─────── ───╮</text>
+<text class="p f k1-2" x="650" y="290" textLength="90">●       ●</text>
+<text class="d f k2-3" x="0" y="290" textLength="780">│                      │                                   ─────── ─────── ──╮</text>
+<text class="p f k2-3" x="660" y="290" textLength="90">●       ●</text>
+<text class="d f k3-4" x="0" y="290" textLength="780">│                      │                                    ─────── ─────── ─╮</text>
+<text class="p f k3-4" x="590" y="290" textLength="170">●       ●       ●</text>
+<text class="d f k4-5" x="0" y="290" textLength="780">│                      │                                   ─ ─────── ─────── ╮</text>
+<text class="p f k4-5" x="600" y="290" textLength="170">●       ●       ●</text>
+<text class="d f k5-6" x="0" y="290" textLength="770">│                      │                                   ── ─────── ───────</text>
+<text class="p f k5-6" x="610" y="290" textLength="170">●       ●       ●</text>
+<text class="d f k6-7" x="0" y="290" textLength="780">│                      │                                   ─── ─────── ──────╮</text>
+<text class="p f k6-7" x="620" y="290" textLength="90">●       ●</text>
+<text class="d f k7-8" x="0" y="290" textLength="780">│                      │                                   ──── ─────── ─────╮</text>
+<text class="p f k7-8" x="630" y="290" textLength="90">●       ●</text>
+<text class="d f k0-6 s" x="0" y="310" textLength="780">╰──────────────────────╯                                                     │</text>
+<text class="d f k7-8" x="0" y="310" textLength="780">╰──────────────────────╯                                                     │</text>
+<text class="g" x="330" y="310" textLength="250">│                       │</text>
+<text class="d f k6-7" x="0" y="310" textLength="240">╰──────────────────────╯</text>
+<text class="p f k6-7" x="770" y="310">●</text>
+<text class="g" x="330" y="330" textLength="250">╰───────────────────────╯</text>
+<text class="d f k0-7 s" x="770" y="330">│</text>
+<text class="p f k7-8" x="770" y="330">●</text>
+<text class="d" x="670" y="350" textLength="210">╭─         ─────────╮</text>
+<text class="o" x="700" y="350" textLength="70">storage</text>
+<text class="d" x="670" y="370" textLength="210">│                   │</text>
+<text class="m" x="700" y="370" textLength="150">your folder, or</text>
+<text class="d" x="670" y="390" textLength="210">│                   │</text>
+<text class="m" x="680" y="390" textLength="190">a bounded RAM cache</text>
+<text class="d" x="670" y="410" textLength="210">╰───────────────────╯</text>
+</svg>

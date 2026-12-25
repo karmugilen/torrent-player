@@ -1,5 +1,15 @@
 <p align="center">
-  <img src="docs/images/readme/hero.svg" width="100%" alt="Torrent Player. Press play. It’s already streaming." />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/hero-dark.svg" />
+    <img src="docs/images/readme/hero-light.svg" alt="Torrent Player. Press play. It’s already streaming." />
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/night.png" />
+    <img src="docs/images/readme/night.gif" width="100%" alt="A night sea drawn in dots. The moon is a play button, and the horizon fills up like a seek bar." />
+  </picture>
 </p>
 
 <p align="center">
@@ -14,10 +24,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/v/release/karmugilen/torrent-player?style=flat-square&labelColor=2b1546&color=2b1546" alt="Latest release"></a>
-  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/downloads/karmugilen/torrent-player/total?style=flat-square&labelColor=2b1546&color=2b1546" alt="Downloads"></a>
-  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://img.shields.io/github/stars/karmugilen/torrent-player?style=flat-square&labelColor=2b1546&color=2b1546" alt="GitHub stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2B%20MPL--2.0-2b1546?style=flat-square&labelColor=2b1546" alt="License: MIT, engine MPL-2.0"></a>
+  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/v/release/karmugilen/torrent-player?style=flat-square&labelColor=181717&color=181717" alt="Latest release"></a>
+  <a href="https://github.com/karmugilen/torrent-player/releases"><img src="https://img.shields.io/github/downloads/karmugilen/torrent-player/total?style=flat-square&labelColor=181717&color=181717" alt="Downloads"></a>
+  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://img.shields.io/github/stars/karmugilen/torrent-player?style=flat-square&labelColor=181717&color=181717" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2B%20MPL--2.0-181717?style=flat-square&labelColor=181717" alt="License: MIT, engine MPL-2.0"></a>
 </p>
 
 <p align="center">
@@ -44,7 +54,10 @@
 ## Why Torrent Player
 
 <p align="center">
-  <img src="docs/images/readme/specs.svg" width="100%" alt="Zero ads and zero tracking. RAM cache up to 1 GiB. BitTorrent v1 and v2. Playback speed from 0.25 to 4 times." />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/specs-dark.svg" />
+    <img src="docs/images/readme/specs-light.svg" width="100%" alt="Zero ads and zero tracking. RAM cache up to 1 GiB. BitTorrent v1 and v2. Playback speed from 0.25 to 4 times." />
+  </picture>
 </p>
 
 - **Watch right away.** Open a magnet and play it while it downloads, in the built-in player or in VLC, mpv, Just Player or any other video player.
@@ -54,7 +67,10 @@
 - **Stay private.** No ads, no accounts, no telemetry.
 
 <p align="center">
-  <img src="docs/images/readme/seek.svg" width="100%" alt="Seek bar animation: when you jump, requests for the old spot stop and the new spot is fetched first, then what comes next" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/seek-dark.svg" />
+    <img src="docs/images/readme/seek-light.svg" width="100%" alt="Seek bar animation: when you jump, requests for the old spot stop and the new spot is fetched first, then what comes next" />
+  </picture>
 </p>
 
 ---
@@ -307,7 +323,10 @@ Torrent Player next to [LibreTorrent](https://github.com/proninyaroslav/libretor
 ## Under the hood
 
 <p align="center">
-  <img src="docs/images/readme/engine.svg" width="100%" alt="The swarm feeds the Rust engine, which streams to your player and writes to storage or RAM. The Android app controls the engine over JNI." />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/engine-dark.svg" />
+    <img src="docs/images/readme/engine-light.svg" width="100%" alt="The swarm feeds the Rust engine, which streams to your player and writes to storage or RAM. The Android app controls the engine over JNI." />
+  </picture>
 </p>
 
 <details>
@@ -455,7 +474,10 @@ Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player
 ## Star history
 
 <p align="center">
-  <a href="https://github.com/karmugilen/torrent-player/stargazers"><img src="https://karmugilen.github.io/torrent-player/stars.svg" width="100%" alt="Animated chart of GitHub stars over time, with total stars and downloads" /></a>
+  <a href="https://github.com/karmugilen/torrent-player/stargazers"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://karmugilen.github.io/torrent-player/stars-dark.svg" />
+    <img src="https://karmugilen.github.io/torrent-player/stars-light.svg" width="100%" alt="Animated chart of GitHub stars over time, with total stars and downloads" />
+  </picture></a>
 </p>
 
 If Torrent Player is useful to you, a star helps others find it. The chart updates itself.
