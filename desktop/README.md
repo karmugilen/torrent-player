@@ -35,7 +35,7 @@ Or download the assets from the [GitHub release](https://github.com/karmugilen/t
 | `TorrentPlayer-*-windows-x64-portable.zip` | Windows portable |
 | `TorrentPlayer-*-windows-arm64-setup.exe`, `-portable.zip` | Windows on ARM |
 | `TorrentPlayer-*-linux-aarch64.AppImage` | Linux on ARM64 (glibc 2.39+) |
-| `TorrentPlayer-*-macos-arm64.dmg` / `*-macos-x64.dmg` | macOS |
+| `TorrentPlayer-*-macos-arm64.dmg` | Macs with Apple silicon (M1 or newer), macOS 15+ |
 
 Arch users can also install the AUR package once it is published: `yay -S torrentplayer-bin` (see [`aur/README.md`](aur/README.md)).
 

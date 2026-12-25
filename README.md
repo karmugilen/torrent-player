@@ -36,7 +36,7 @@
   </picture>
 </p>
 <p align="center">
-  <sub>Real app screens, shown with <i>Big Buck Bunny</i> and <i>Sintel</i> (&copy; Blender Foundation, CC BY 3.0). Peer IP addresses are hidden.</sub>
+  <sub>Real app screens, shown with open films by the Blender Foundation (&copy; Blender Foundation, CC BY). Peer IP addresses are hidden.</sub>
 </p>
 
 ---
@@ -50,7 +50,7 @@
 - **Watch right away.** Open a magnet and play it while it downloads, in the built-in player or in VLC, mpv, Just Player or any other video player.
 - **Keep your storage free.** Direct Play streams from a bounded RAM cache, with only a small verified startup cache on disk.
 - **Reach more peers.** BitTorrent 2.0, WebTorrent peers, DHT, PEX, LSD and hole punching over IPv4 and IPv6, in one native Rust engine.
-- **Use it anywhere.** Phones, tablets and Android TV / Google TV, plus desktop builds for Linux, Windows and macOS.
+- **Use it anywhere.** Phones, tablets and Android TV / Google TV, plus Linux, Windows and Mac computers, on x64 and ARM.
 - **Stay private.** No ads, no accounts, no telemetry.
 
 <p align="center">
@@ -73,6 +73,21 @@
     <td align="center" valign="top"><strong>Every peer.</strong><br><sub>Client, country and transfer for each connection.</sub></td>
   </tr>
 </table>
+
+### On your computer
+
+<p align="center">
+  <img src="docs/images/readme/desktop-library.png" width="100%" alt="The desktop app on Linux: Continue watching, and downloads as cards with pictures" />
+</p>
+<p align="center">
+  <img src="docs/images/readme/desktop-player.png" width="100%" alt="The desktop app on Linux playing Sintel above its file list" />
+</p>
+<p align="center"><sub>Torrent Player on Linux. The design is the same on Windows and Mac.</sub></p>
+
+- **Continue watching:** pick up any video where you stopped.
+- **Small or full player:** watch above the file list, then expand, go full screen or use picture-in-picture.
+- **The same Rust engine and mpv player** as on Android, with hardware decoding.
+- **Keyboard friendly:** press `?` in the app for all shortcuts.
 
 Open a section for the full list.
 
@@ -177,33 +192,35 @@ F-Droid and GitHub builds are signed with the same key, so either one updates th
 | `torrent-player-<version>.apk` | 64-bit (`arm64-v8a`), a smaller download for modern devices |
 | `torrent-player-<version>-armeabi-v7a.apk` | 32-bit (`armeabi-v7a`), for older Android 8/9 TV boxes and phones |
 
-### Linux
+### Linux, Windows and Mac
+
+| System | Works on | File |
+| --- | --- | --- |
+| Linux | x64 | `linux-x86_64.AppImage`, or `.pkg.tar.zst` for Arch |
+| Linux | ARM64 (glibc 2.39 or newer) | `linux-aarch64.AppImage` |
+| Windows 10 and 11 | x64 | `windows-x64-setup.exe`, or the portable zip |
+| Windows 11 | ARM64 | `windows-arm64-setup.exe`, or the portable zip |
+| Mac | Apple chip (M1 or newer), macOS 15 or newer | `macos-arm64.dmg` |
+
+> The new design shown above, the ARM64 files and the Mac app arrive with the next release, planned for 27 December 2026. Until then, the commands below install 2.8.4 on x64 Linux and Windows.
+
+**Linux and Mac**, in a terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/karmugilen/torrent-player/karmugilen/rust-engine/scripts/install/install.sh | sh
 ```
 
-On Arch Linux this installs the `.pkg.tar.zst` with `pacman -U`. Elsewhere it installs the AppImage as `~/.local/bin/torrentplayer` with a desktop entry.
+On Arch Linux this installs the package with `pacman -U`. On other Linux systems it installs the AppImage as `~/.local/bin/torrentplayer` with a desktop entry. To uninstall, run the same script with `--uninstall`.
 
-### Windows
-
-In PowerShell:
+**Windows**, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/karmugilen/torrent-player/karmugilen/rust-engine/scripts/install/install.ps1 | iex
 ```
 
-This runs the per-user installer silently. A portable zip is on the [releases page](https://github.com/karmugilen/torrent-player/releases/latest).
+This runs the per-user installer silently.
 
-### macOS (Apple silicon)
-
-Release 2.8.4 has no macOS build, so pin 2.8.3:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/karmugilen/torrent-player/karmugilen/rust-engine/scripts/install/install.sh | TORRENTPLAYER_VERSION=2.8.3 sh
-```
-
-To uninstall on Linux or macOS, run the same script with `--uninstall`. Checksums are in `SHA256SUMS-desktop.txt` on each release. To build the desktop app yourself, see [`desktop/README.md`](desktop/README.md).
+All files are on the [releases page](https://github.com/karmugilen/torrent-player/releases/latest), with checksums in `SHA256SUMS-desktop.txt`. The apps are not signed, so Windows and macOS warn the first time: see [how to open them](docs/DESKTOP_RELEASE.md#first-run-of-the-unsigned-apps). To build the desktop app yourself, see [`desktop/README.md`](desktop/README.md).
 
 ---
 
@@ -388,7 +405,7 @@ No. There are no ads, accounts, analytics or crash reporters. Peer country looku
 <details>
 <summary><strong>Which devices are supported?</strong></summary>
 
-Phones, tablets and Android TV / Google TV devices on Android 8.0 or newer with either a 64-bit (`arm64-v8a`) or 32-bit (`armeabi-v7a`) ARM processor — covering modern phones as well as older Android 8/9 TV boxes. No root needed. Desktop builds are available for Linux, Windows and macOS.
+Phones, tablets and Android TV / Google TV devices on Android 8.0 or newer with either a 64-bit (`arm64-v8a`) or 32-bit (`armeabi-v7a`) ARM processor — covering modern phones as well as older Android 8/9 TV boxes. No root needed. Computers: Linux and Windows 10 or newer (x64 and ARM64), and Macs with an Apple chip (M1 or newer) on macOS 15 or newer.
 </details>
 
 <details>
@@ -447,7 +464,7 @@ If Torrent Player is useful to you, a star helps others find it. The chart updat
 
 ## Legal
 
-Use Torrent Player only with content you have the right to download or share. Screenshots and test fixtures use open Creative Commons films (*Big Buck Bunny* and *Sintel* &copy; Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
+Use Torrent Player only with content you have the right to download or share. Screenshots and test fixtures use open Creative Commons films (*Big Buck Bunny*, *Sintel* and *Tears of Steel*, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); *Cosmos Laundromat*, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); all &copy; Blender Foundation).
 
 ## License
 
