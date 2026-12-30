@@ -307,14 +307,39 @@ Page {
         else if (next.kind === "file") { chooseTorrentSubtitle(next.sub); osd.show(next.sub.label) }
         else { chooseEmbedded(next.track); osd.show(next.track.label) }
     }
-    // Another episode in this player (Android switchTo): this one is saved as the page closes.
+    // Another episode in this player (Android switchTo / Stremio side drawer / YouTube playlist).
+    // library.play → Main.adoptMedia keeps this page so the episode rail stays put.
     function switchEpisode(pos) {
         if (pos < 0 || pos >= playlist.length || switching) return
+        if (playlist[pos].index === media.fileIndex) return
         upNext = -1
         switching = true
         osd.show(playlist[pos].title)
         library.play(torrentKey, playlist[pos].index)
         switchReset.restart()
+    }
+    // Same player shell, new episode — like Android switchTo and Stremio's in-player jump.
+    function adoptMedia(next) {
+        if (!next || !next.url) return
+        if (!left_ && torrentKey) {
+            const opened = player.loaded && player.duration > 0
+            const at = !opened ? (media.startMs || 0) : pendingSeekMs >= 0 ? pendingSeekMs : player.position
+            const nearEnd = opened && (player.eof || at > player.duration * 0.95)
+            library.savePosition(torrentKey, media.fileIndex, nearEnd ? player.duration : at,
+                                 player.duration > 0 ? player.duration : -1)
+        }
+        endHandled = false
+        upNext = -1
+        switching = false
+        clearPendingSeek()
+        thumbnailTaken = false
+        subtitleChoice = -1
+        subtitleLabel = ""
+        pendingSubtitle.stop()
+        // Bindings on MpvPlayer pick up url and startMs; loadfile is queued after.
+        media = next
+        showControls()
+        Qt.callLater(() => { if (episodesOpen) episodeList.revealCurrent() })
     }
     function nextEpisode() { if (hasNext) switchEpisode(playlistPos + 1) }
     function previousEpisode() { if (hasPrevious) switchEpisode(playlistPos - 1) }
@@ -974,23 +999,29 @@ Page {
             anchors.margins: 0
             spacing: 0
 
+            // YouTube / Stremio drawer header: title, position in the run, close.
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: page.tiny ? 44 : 60
-                Layout.leftMargin: 12
-                Layout.rightMargin: 8
-                Label {
+                Layout.preferredHeight: page.tiny ? 44 : 56
+                Layout.leftMargin: 14
+                Layout.rightMargin: 6
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: qsTr("Episodes")
-                    color: "white"
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                }
-                Label {
-                    text: qsTr("%1 / %2").arg(page.playlistPos + 1).arg(page.playlist.length)
-                    color: Qt.rgba(1, 1, 1, 0.55)
-                    font.pixelSize: 12
-                    font.features: { "tnum": 1 }
+                    spacing: 2
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Episodes")
+                        color: "white"
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("%1 of %2").arg(Math.max(1, page.playlistPos + 1)).arg(page.playlist.length)
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                        font.pixelSize: 11
+                        font.features: { "tnum": 1 }
+                    }
                 }
                 PlayerButton {
                     iconName: "close"
@@ -1308,7 +1339,15 @@ Page {
                     font.pixelSize: 12
                 }
 
-                // Right: what you hear and read, then the window.
+                // Right: Netflix-style Episodes control, then subtitles / audio / window.
+                PlayerButton {
+                    visible: page.canShowEpisodes && !page.tiny
+                    iconName: "playlist"
+                    label: page.roomy ? qsTr("Episodes") : ""
+                    tip: page.episodesOpen ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
+                    active: page.episodesOpen
+                    onClicked: page.toggleEpisodes()
+                }
                 PlayerButton {
                     iconName: "subtitles"
                     tip: page.currentSubtitleName() !== "" ? qsTr("Subtitles: %1 (C)").arg(page.currentSubtitleName()) : qsTr("Subtitles (C)")
@@ -1330,13 +1369,6 @@ Page {
                     tip: qsTr("Speed ([ and ])")
                     active: panel.kind === "speed"
                     onClicked: page.openPanel("speed")
-                }
-                PlayerButton {
-                    visible: page.canShowEpisodes && page.narrow
-                    iconName: "playlist"
-                    tip: page.episodesOpen ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
-                    active: page.episodesOpen
-                    onClicked: page.toggleEpisodes()
                 }
                 PlayerButton {
                     Layout.leftMargin: 8

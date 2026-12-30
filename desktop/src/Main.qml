@@ -225,9 +225,14 @@ ApplicationWindow {
                 library.openInMpv(media.url, media.startMs || 0, media.title || "")
                 return
             }
-            // Already on the full player (next episode, etc.): keep replacing that page.
+            // Already on the full player: same show switches in place (Stremio / Android /
+            // YouTube stay in one player shell); a different torrent still replaces the page.
             if (onPlayer) {
                 inlineMedia = null
+                if (stack.currentItem.torrentKey === media.key && stack.currentItem.adoptMedia) {
+                    stack.currentItem.adoptMedia(media)
+                    return
+                }
                 stack.pop()
                 stack.push(playerPage, { media: media })
                 return
