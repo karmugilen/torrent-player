@@ -109,10 +109,21 @@ Item {
         function onPausedChanged() {
             if (!player.paused) hideTimer.restart()
             else chrome.controlsVisible = true
+            chrome.syncIdleInhibit()
         }
+        function onSourceChanged() { chrome.syncIdleInhibit() }
         function onPositionChanged() { chrome.maybeClearPendingSeek() }
         function onBufferingChanged() { chrome.maybeClearPendingSeek() }
     }
+    // Keep the screen awake while the details-page player is playing.
+    function syncIdleInhibit() {
+        if (idleInhibit.shouldHold(!!player.source, player.paused))
+            idleInhibit.hold("inline-player")
+        else
+            idleInhibit.release("inline-player")
+    }
+    Component.onCompleted: syncIdleInhibit()
+    Component.onDestruction: idleInhibit.release("inline-player")
     Timer {
         id: pendingSeekClear
         interval: 4000
