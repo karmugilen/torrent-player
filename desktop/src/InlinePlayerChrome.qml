@@ -93,7 +93,10 @@ Item {
         else { waitingDelay.stop(); showWaiting = false }
     }
     Timer { id: waitingDelay; interval: 350; onTriggered: chrome.showWaiting = chrome.waiting }
-    Component.onCompleted: if (waiting) waitingDelay.restart()
+    Component.onCompleted: {
+        if (waiting) waitingDelay.restart()
+        syncIdleInhibit()
+    }
 
     Timer {
         id: hideTimer
@@ -124,7 +127,6 @@ Item {
         else
             idleInhibit.release("inline-player")
     }
-    Component.onCompleted: syncIdleInhibit()
     Component.onDestruction: idleInhibit.release("inline-player")
     Timer {
         id: pendingSeekClear
