@@ -31,6 +31,7 @@
 #include "tray.h"
 #include "worldmap.h"
 #include "notifier.h"
+#include "trackprefs.h"
 
 #include <QElapsedTimer>
 #include <QImage>
@@ -2171,6 +2172,53 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
         QCOMPARE(json.value("notifyDownloads").toBool(), true);
+    }
+
+    void trackPrefsRememberLanguageAcrossEpisodes() {
+        // Same rules as Android TrackPrefs: exact lang+title+external, then lang.
+        const QVariantList tracks{
+            QVariantMap{{"id", 1}, {"lang", "eng"}, {"title", "English"}, {"external", false}},
+            QVariantMap{{"id", 2}, {"lang", "jpn"}, {"title", "Japanese"}, {"external", false}},
+            QVariantMap{{"id", 3}, {"lang", "eng"}, {"title", "Signs"}, {"external", true}},
+        };
+        TrackPrefs::Pref ja = TrackPrefs::fromTrack(tracks[1].toMap());
+        QCOMPARE(TrackPrefs::matchTrack(ja, tracks), 2);
+        TrackPrefs::Pref engSigns;
+        engSigns.valid = true;
+        engSigns.lang = "eng";
+        engSigns.title = "Signs";
+        engSigns.external = true;
+        QCOMPARE(TrackPrefs::matchTrack(engSigns, tracks), 3);
+        TrackPrefs::Pref engAny;
+        engAny.valid = true;
+        engAny.lang = "eng";
+        engAny.title = "Other";
+        QCOMPARE(TrackPrefs::matchTrack(engAny, tracks), 1); // lang fallback
+        TrackPrefs::Pref off;
+        off.valid = true;
+        off.off = true;
+        QCOMPARE(TrackPrefs::matchTrack(off, tracks), -1);
+        QCOMPARE(TrackPrefs::matchTrack(TrackPrefs::Pref{}, tracks), -2);
+
+        QTemporaryDir dir;
+        const QString path = dir.filePath("track-prefs.json");
+        {
+            TrackPrefs prefs(path);
+            prefs.save("show", "audio", false, "jpn", "Japanese", false);
+            prefs.save("show", "sub", true, "", "", false);
+            QCOMPARE(prefs.matchId("show", "audio", tracks), 2);
+            QCOMPARE(prefs.matchId("show", "sub", tracks), -1);
+            QCOMPARE(prefs.matchId("other", "audio", tracks), -2);
+        }
+        TrackPrefs reloaded(path);
+        QCOMPARE(reloaded.matchId("show", "audio", tracks), 2);
+        QCOMPARE(reloaded.matchId("show", "sub", tracks), -1);
+        // Next episode of the same show still gets Japanese audio and subs off.
+        const QVariantList episode2{
+            QVariantMap{{"id", 10}, {"lang", "eng"}, {"title", "English"}, {"external", false}},
+            QVariantMap{{"id", 11}, {"lang", "jpn"}, {"title", "日本語"}, {"external", false}},
+        };
+        QCOMPARE(reloaded.matchId("show", "audio", episode2), 11); // same lang, new title
     }
 
     void wheelScrollLoadsAndTunesFlickable() {

@@ -31,6 +31,7 @@
 #include "mpvitem.h"
 #include "notifier.h"
 #include "pipwindow.h"
+#include "trackprefs.h"
 #include "playback.h"
 #include "nativefilepicker.h"
 #include "platform.h"
@@ -259,6 +260,9 @@ int main(int argc, char *argv[]) {
     qml.rootContext()->setContextProperty("updater", &updater);
     PipWindow pipWindow;
     qml.rootContext()->setContextProperty("pipWindow", &pipWindow);
+    // Audio / subtitle language kept per torrent across episodes (Android TrackPrefs).
+    TrackPrefs trackPrefs(TrackPrefs::defaultPath());
+    qml.rootContext()->setContextProperty("trackPrefs", &trackPrefs);
     qml.load(QUrl("qrc:/Main.qml"));
     if (qml.rootObjects().isEmpty())
         return 1;
