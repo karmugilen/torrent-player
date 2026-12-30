@@ -372,6 +372,7 @@ Page {
             subtitleScale = stats.subtitleScale
             aspectMode = stats.aspect
             speed = stats.speed
+            page.syncIdleInhibit()
         }
         onFileLoaded: if (startMs > 0) osd.show(qsTr("Resumed at %1").arg(fmt.clock(startMs)))
         onScreenshotSaved: (path, ok) => { if (!ok) page.thumbnailTaken = false }
@@ -380,7 +381,17 @@ Page {
             if (eof) page.onEpisodeEnd()
             else { page.endHandled = false; page.upNext = -1 }
         }
+        onPausedChanged: page.syncIdleInhibit()
+        onSourceChanged: page.syncIdleInhibit()
     }
+    // Keep the screen awake while this page is playing (Linux ScreenSaver Inhibit).
+    function syncIdleInhibit() {
+        if (idleInhibit.shouldHold(!!player.source, player.paused))
+            idleInhibit.hold("player-page")
+        else
+            idleInhibit.release("player-page")
+    }
+    Component.onDestruction: idleInhibit.release("player-page")
     PlayerStats { id: stats }
     // Play next on: the card counts down, then the next episode plays.
     Timer {

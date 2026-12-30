@@ -66,7 +66,8 @@ HEADERS += \
     src/pipwindow.h \
     src/libraryproxy.h \
     src/updater.h \
-    src/notifier.h
+    src/notifier.h \
+    src/idleinhibit.h
 
 SOURCES += \
     src/main.cpp \
@@ -96,6 +97,7 @@ SOURCES += \
     src/playerstats.cpp \
     src/pipwindow.cpp \
     src/updater.cpp \
-    src/notifier.cpp
+    src/notifier.cpp \
+    src/idleinhibit.cpp
 
 RESOURCES += src/resources.qrc
