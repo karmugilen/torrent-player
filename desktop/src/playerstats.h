@@ -18,6 +18,8 @@ class PlayerStats : public QObject {
     Q_OBJECT
     // The info panel is open (I). Shared by every player page, so it stays open across episodes.
     Q_PROPERTY(bool shown READ shown WRITE setShown NOTIFY shownChanged)
+    // The episode list on the right (E). Stays open when the next episode replaces this page.
+    Q_PROPERTY(bool episodesShown READ episodesShown WRITE setEpisodesShown NOTIFY episodesShownChanged)
     // 0..1, saved.
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY prefsChanged)
     // mpv sub-scale, saved.
@@ -38,6 +40,13 @@ public:
             return;
         s_shown = shown;
         emit shownChanged();
+    }
+    bool episodesShown() const { return s_episodesShown; }
+    void setEpisodesShown(bool shown) {
+        if (shown == s_episodesShown)
+            return;
+        s_episodesShown = shown;
+        emit episodesShownChanged();
     }
     double volume() const;
     void setVolume(double volume);
@@ -87,6 +96,7 @@ public:
 
 signals:
     void shownChanged();
+    void episodesShownChanged();
     void prefsChanged();
 
 private:
@@ -94,6 +104,7 @@ private:
     static void savePref(const QString &key, const QVariant &value);
 
     static inline bool s_shown = false;
+    static inline bool s_episodesShown = false;
     static inline double s_speed = 1.0;
     static inline QString s_prefsPath;
 };
