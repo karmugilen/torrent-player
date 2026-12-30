@@ -892,6 +892,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 duration.doubleValue = value
                 if (value > 0) android.util.Log.i("webtor-player", "length on screen: $value s")
                 if (value > 0) { reportLength(); obey(gate.lengthKnown(value)); updateMediaSessionMetadata() }
+                // Chapters often arrive with the length; refresh if we still have none.
+                if (value > 0 && chapters.value.isEmpty()) mpvSend { refreshChapters() }
             }
             // Also reported many times a second while the buffer fills.
             "demuxer-cache-time" -> if (!casting) {
@@ -940,6 +942,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         reportLength()
                         updateMediaSessionMetadata()
                     }
+                    refreshChapters()
                 }
                 runOnUiThread {
                     if (!alive) return@runOnUiThread
@@ -958,7 +961,10 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 obey(gate.fileStarting())
                 // On the UI thread, like every duration update, so this reset never wipes
                 // a length that already arrived.
-                runOnUiThread { duration.doubleValue = 0.0 }
+                runOnUiThread {
+                    duration.doubleValue = 0.0
+                    chapters.value = emptyList()
+                }
             }
             MPVLib.MPV_EVENT_PLAYBACK_RESTART -> gate.playbackRestarted()
             MPVLib.MPV_EVENT_VIDEO_RECONFIG -> runOnUiThread { updatePip() }
@@ -1131,6 +1137,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         videoFps = 0f
         applySurfaceFrameRate(0f)
         spans.value = emptyList(); fileDone.value = null; currentFile = null
+        chapters.value = emptyList()
         val target = fileOf(item)
         val start = target?.second?.takeIf { it.playbackPositionMs > 1000 }?.playbackPositionMs?.div(1000.0)
         target?.let { (entry, file) -> (application as WebtorApp).session.playerSwitched(entry.key, file.index) }
@@ -1568,8 +1575,24 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     data class Span(val from: Float, val to: Float, val done: Float)
 
     private val spans = mutableStateOf<List<Span>>(emptyList())
+    /** Chapters from mpv's chapter-list for the open file (YouTube-style seek-bar ticks). */
+    private val chapters = mutableStateOf<List<PlayerGestures.Chapter>>(emptyList())
     @Volatile private var currentFile: Triple<String, Int, Long>? = null
     private var prefetchJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Read chapter markers from mpv. Indexed properties only: the JNI bridge has no
+     * NODE format for chapter-list as a whole. Call on the mpv thread (mpvSend).
+     */
+    private fun refreshChapters() {
+        val count = MPVLib.getPropertyInt("chapter-list/count") ?: 0
+        val list = (0 until count).mapNotNull { i ->
+            val time = MPVLib.getPropertyDouble("chapter-list/$i/time") ?: return@mapNotNull null
+            val title = MPVLib.getPropertyString("chapter-list/$i/title").orEmpty()
+            PlayerGestures.Chapter(time, title)
+        }
+        runOnUiThread { if (alive) chapters.value = list }
+    }
 
     /**
      * While the user is still dragging, ask the engine for the bytes around the
@@ -1845,7 +1868,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 ready = if (dur > 0) readyAt((target / dur).toFloat()) else null,
                 sinceLastSeekMs = now - lastScrubAt, mpvSeeking = gate.view.mpvSeeking,
             )
-            popup = scrub.label; popupSub = scrub.note; popupLevel = null
+            val chapterName = PlayerGestures.chapterTitle(
+                chapters.value,
+                PlayerGestures.chapterAt(chapters.value, target),
+            ) { getString(R.string.player_chapter, it) }
+            // Chapter name under the clock (YouTube-style); keep "will buffer" beside it when needed.
+            popup = scrub.label
+            popupSub = listOfNotNull(chapterName, scrub.note).joinToString(" · ").ifEmpty { null }
+            popupLevel = null
             when (scrub.action) {
                 PlayerGestures.ScrubAction.SEEK_NOW -> { lastScrubAt = now; if (!casting) seekTo(target) } // a TV moves once, on release
                 PlayerGestures.ScrubAction.PREFETCH -> prefetchFor(target, dur)
@@ -2259,6 +2289,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             fraction = if (dur > 0) (shown / dur).toFloat().coerceIn(0f, 1f) else 0f,
                             cachedFraction = if (dur > 0) (cached.doubleValue / dur).toFloat().coerceIn(0f, 1f) else 0f,
                             ready = remember(spans.value) { readyRanges(spans.value) },
+                            chapters = remember(chapters.value, dur) {
+                                PlayerGestures.chapterMarkerFractions(chapters.value, dur)
+                            },
                             onDrag = { f ->
                                 sliderDragging = true; sliderValue = (f * dur).toFloat()
                                 seekPopup(sliderValue.toDouble()); touchTick++
@@ -2446,13 +2479,15 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     /**
      * Seek bar: dim track, a little lighter where the torrent has the video ready, light where
-     * the player has it buffered, white for what was played.
+     * the player has it buffered, white for what was played, and dark ticks for chapters
+     * (YouTube-style parts on the bar).
      */
     @Composable
     private fun SeekBar(
         fraction: Float,
         cachedFraction: Float,
         ready: List<ClosedFloatingPointRange<Float>>,
+        chapters: List<Float> = emptyList(),
         onDrag: (Float) -> Unit,
         onDragEnd: () -> Unit,
         onStepSeek: (Int) -> Unit = {},
@@ -2507,6 +2542,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             if (cachedFraction > fraction) drawRect(Color.White.copy(alpha = 0.45f),
                 Offset(fraction * size.width, y), Size((cachedFraction - fraction) * size.width, h))
             drawRoundRect(Color.White, Offset(0f, y), Size(fraction * size.width, h), r)
+            // Chapter ticks on top, like YouTube / the desktop player: a thin dark notch
+            // at each part start so segments read clearly on both played and unplayed track.
+            val tick = 2.dp.toPx()
+            for (at in chapters) {
+                drawRect(Color.Black.copy(alpha = 0.7f), Offset(at * size.width - tick / 2, y), Size(tick, h))
+            }
             drawCircle(Color.White, radius = (if (active) 10.dp else 8.dp).toPx(), center = Offset(fraction * size.width, size.height / 2))
         }
     }
