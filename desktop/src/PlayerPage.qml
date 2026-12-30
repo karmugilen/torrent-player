@@ -401,7 +401,10 @@ Page {
     }
 
     StackView.onRemoved: leave()
-    Component.onDestruction: leave()
+    Component.onDestruction: {
+        leave()
+        idleInhibit.release("player-page")
+    }
     onActiveChanged: if (active) keyCatcher.forceActiveFocus()
     onMediaChanged: clearPendingSeek()
     onWaitingChanged: {
@@ -444,10 +447,10 @@ Page {
         onEofChanged: {
             if (eof) page.onEpisodeEnd()
             else { page.endHandled = false; page.upNext = -1 }
+            page.syncIdleInhibit()
         }
         onPausedChanged: page.syncIdleInhibit()
         onSourceChanged: page.syncIdleInhibit()
-        onEofChanged: page.syncIdleInhibit()
     }
     // Playing: inhibit idle (no screen-off / screensaver). Paused or ended: release
     // so Omarchy can blank the panel and run the screensaver (OLED burn-in).
@@ -457,7 +460,6 @@ Page {
         else
             idleInhibit.release("player-page")
     }
-    Component.onDestruction: idleInhibit.release("player-page")
     PlayerStats { id: stats }
     // Play next on: the card counts down, then the next episode plays.
     Timer {
