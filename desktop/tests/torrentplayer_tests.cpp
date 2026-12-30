@@ -1391,11 +1391,12 @@ private slots:
     }
 
     void idleInhibitShouldHoldWhilePlaying() {
-        // Same rule as Android FLAG_KEEP_SCREEN_ON: on while a source is open and not paused.
-        QVERIFY(IdleInhibit::shouldHold(true, false));
-        QVERIFY(!IdleInhibit::shouldHold(true, true));
-        QVERIFY(!IdleInhibit::shouldHold(false, false));
-        QVERIFY(!IdleInhibit::shouldHold(false, true));
+        // Playing: hold. Paused or ended (still frame): release for screensaver / OLED.
+        QVERIFY(IdleInhibit::shouldHold(true, false, false));
+        QVERIFY(!IdleInhibit::shouldHold(true, true, false));   // paused → screen may blank
+        QVERIFY(!IdleInhibit::shouldHold(true, false, true));   // ended → screen may blank
+        QVERIFY(!IdleInhibit::shouldHold(false, false, false));
+        QVERIFY(!IdleInhibit::shouldHold(false, true, true));
 
         IdleInhibit inhibit;
         QVERIFY(!inhibit.active());

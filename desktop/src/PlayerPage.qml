@@ -447,10 +447,12 @@ Page {
         }
         onPausedChanged: page.syncIdleInhibit()
         onSourceChanged: page.syncIdleInhibit()
+        onEofChanged: page.syncIdleInhibit()
     }
-    // Keep the screen awake while this page is playing (Linux ScreenSaver Inhibit).
+    // Playing: inhibit idle (no screen-off / screensaver). Paused or ended: release
+    // so Omarchy can blank the panel and run the screensaver (OLED burn-in).
     function syncIdleInhibit() {
-        if (idleInhibit.shouldHold(!!player.source, player.paused))
+        if (idleInhibit.shouldHold(!!player.source, player.paused, player.eof))
             idleInhibit.hold("player-page")
         else
             idleInhibit.release("player-page")

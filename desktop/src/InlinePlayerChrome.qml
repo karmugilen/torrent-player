@@ -112,12 +112,14 @@ Item {
             chrome.syncIdleInhibit()
         }
         function onSourceChanged() { chrome.syncIdleInhibit() }
+        function onEofChanged() { chrome.syncIdleInhibit() }
         function onPositionChanged() { chrome.maybeClearPendingSeek() }
         function onBufferingChanged() { chrome.maybeClearPendingSeek() }
     }
-    // Keep the screen awake while the details-page player is playing.
+    // Playing only: inhibit idle. Pause / end of file release it so the
+    // screensaver and screen-off can run (OLED-safe still frame).
     function syncIdleInhibit() {
-        if (idleInhibit.shouldHold(!!player.source, player.paused))
+        if (idleInhibit.shouldHold(!!player.source, player.paused, player.eof))
             idleInhibit.hold("inline-player")
         else
             idleInhibit.release("inline-player")

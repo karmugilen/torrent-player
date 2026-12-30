@@ -19,8 +19,10 @@ IdleInhibit::~IdleInhibit() {
     syncOs();
 }
 
-bool IdleInhibit::shouldHold(bool hasSource, bool paused) {
-    return hasSource && !paused;
+bool IdleInhibit::shouldHold(bool hasSource, bool paused, bool ended) {
+    // Playing only: a still frame (user pause or end of file) must not pin the
+    // display, or OLED panels burn in and the screensaver never starts.
+    return hasSource && !paused && !ended;
 }
 
 void IdleInhibit::hold(const QString &id) {
@@ -73,6 +75,7 @@ void IdleInhibit::inhibitOs() {
         QDBusReply<quint32> reply = bus.call(call, QDBus::Block, 2000);
         if (reply.isValid()) {
             m_cookie = reply.value();
+            m_cookiePath = QString::fromLatin1(path);
             m_haveCookie = true;
             return;
         }
@@ -92,16 +95,16 @@ void IdleInhibit::uninhibitOs() {
     if (!m_haveCookie)
         return;
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (bus.isConnected()) {
-        for (const char *path : {"/org/freedesktop/ScreenSaver", "/ScreenSaver"}) {
-            QDBusMessage call = QDBusMessage::createMethodCall(
-                QStringLiteral("org.freedesktop.ScreenSaver"), QString::fromLatin1(path),
-                QStringLiteral("org.freedesktop.ScreenSaver"), QStringLiteral("UnInhibit"));
-            call << m_cookie;
-            bus.call(call, QDBus::Block, 2000);
-        }
+    if (bus.isConnected() && !m_cookiePath.isEmpty()) {
+        // Only the path that issued the cookie; Omarchy ties UnInhibit to the caller.
+        QDBusMessage call = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.ScreenSaver"), m_cookiePath,
+            QStringLiteral("org.freedesktop.ScreenSaver"), QStringLiteral("UnInhibit"));
+        call << m_cookie;
+        bus.call(call, QDBus::Block, 2000);
     }
     m_cookie = 0;
+    m_cookiePath.clear();
     m_haveCookie = false;
 #elif defined(Q_OS_WIN)
     SetThreadExecutionState(ES_CONTINUOUS);

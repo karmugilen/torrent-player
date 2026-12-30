@@ -23,9 +23,11 @@ public:
     Q_INVOKABLE void hold(const QString &id);
     Q_INVOKABLE void release(const QString &id);
 
-    // Pure: keep the screen on when a source is open and playback is not paused
-    // (buffering and opening still count as playing, matching Android).
-    Q_INVOKABLE static bool shouldHold(bool hasSource, bool paused);
+    // Pure: keep the screen awake only while video is actually moving.
+    // Paused or ended (static frame) releases the hold so idle can blank the
+    // screen and run the screensaver — important on OLED to avoid burn-in.
+    // Buffering with pause=false still holds, matching Android FLAG_KEEP_SCREEN_ON.
+    Q_INVOKABLE static bool shouldHold(bool hasSource, bool paused, bool ended = false);
 
 signals:
     void activeChanged();
@@ -40,6 +42,7 @@ private:
 #if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
     quint32 m_cookie = 0;
     bool m_haveCookie = false;
+    QString m_cookiePath; // which ScreenSaver path handed out the cookie
 #elif defined(Q_OS_MACOS)
     unsigned int m_assertion = 0; // IOPMAssertionID
 #endif
