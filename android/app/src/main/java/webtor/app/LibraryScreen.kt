@@ -921,13 +921,17 @@ fun VideoPreviewPager(
             modifier = Modifier.fillMaxSize(),
             enter = androidx.compose.animation.EnterTransition.None,
             exit = if (waited) androidx.compose.animation.fadeOut(tween(350)) else androidx.compose.animation.ExitTransition.None,
-        ) { PreviewWaiting(entry, shape, dots = waited) }
+        ) { PreviewWaiting(entry, shape, dots = waited, live = ready.isEmpty()) }
     }
 }
 
-/** No picture yet: a calm dotted landscape while one is on its way, still dots when none is. */
+/**
+ * No picture yet: a moonlit pixel lake lit by phone tilt while one is on its way, a still
+ * frame when none is. [live] turns false the moment a picture arrives, so the tilt sensors
+ * stop during the fade-out instead of after it.
+ */
 @Composable
-private fun PreviewWaiting(entry: DownloadEntry, shape: RoundedCornerShape, dots: Boolean) {
+private fun PreviewWaiting(entry: DownloadEntry, shape: RoundedCornerShape, dots: Boolean, live: Boolean) {
     val fetching = entry.engineId != null && !entry.paused
     // With no picture for minutes the peers are not there: stop moving. It still shows up when it comes.
     var stale by remember(fetching) { mutableStateOf(false) }
@@ -935,7 +939,7 @@ private fun PreviewWaiting(entry: DownloadEntry, shape: RoundedCornerShape, dots
     val moving = fetching && !stale
     BoxWithConstraints(Modifier.fillMaxSize().clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)) {
         val small = maxHeight < 100.dp
-        if (dots) DotLandscape(Modifier.fillMaxSize(), moving)
+        if (dots) PixelLake(Modifier.fillMaxSize(), moving && live)
         if (!small) Text(
             stringResource(when {
                 !entry.metadataReady -> R.string.home_preview_waiting
