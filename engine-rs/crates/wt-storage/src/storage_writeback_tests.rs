@@ -549,3 +549,14 @@ fn in_memory_write_only_into_an_existing_slot() {
     storage.piece_at(0).read_at(&mut bytes, 0).unwrap();
     assert_eq!(&bytes, b"AAAABBBB");
 }
+
+#[test]
+fn self_hash_of_partial_slot_includes_saved_bytes() {
+    let (_dir, storage, file) = fixture(1024);
+    file.write_all_at(b"abcdefghijklmnop", 0).unwrap();
+    storage.piece_at(0).write_at(b"DATA", 4).unwrap();
+    assert_eq!(
+        storage.piece_at(0).self_hash().unwrap(),
+        PieceSha1::digest(b"abcdDATAijklmnop")
+    );
+}

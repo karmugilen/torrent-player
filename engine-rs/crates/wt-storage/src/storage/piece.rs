@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn dispatch_stream_callback(job: impl FnOnce() + Send + 'static) {
+pub(super) fn dispatch_stream_callback(job: impl FnOnce() + Send + 'static) {
     static WORKER: std::sync::OnceLock<
         Option<parking_lot::Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>>,
     > = std::sync::OnceLock::new();
@@ -62,14 +62,34 @@ impl DocumentPiece {
         let index = self.piece.index as usize;
         let length = self.piece.length;
 
-        // In RAM?
-        let in_ram = {
-            let inner = self.storage.inner.lock();
-            inner.cache.contains_key(&index)
-        };
-        if in_ram {
-            return self.hash_contents();
+        // In RAM: share the slot and hash it unlocked, without copying it.
+        let mut inner = self.storage.inner.lock();
+        if inner.cache.contains_key(&index) {
+            if inner.closed {
+                return Err(StorageError::Closed);
+            }
+            if inner.stream_lost.get(&index).copied().unwrap_or(false) {
+                return Err(StorageError::Unavailable);
+            }
+            let (guard, filled) = self
+                .storage
+                .fill_partial_slot_unlocked(inner, index, 0, length);
+            inner = guard;
+            filled?;
+            inner.cache_order.touch(index as i32);
+            // Filling releases the lock, so the slot may be gone or replaced.
+            let whole = inner
+                .cache
+                .get(&index)
+                .filter(|d| d.len() as i64 == length && !inner.partial_slots.contains_key(&index))
+                .cloned();
+            drop(inner);
+            return match whole {
+                Some(data) => Ok(PieceSha1::digest(&data)),
+                None => self.hash_contents(),
+            };
         }
+        drop(inner);
 
         // File spans
         if let Some(spans) = self.storage.piece_spans(self.piece) {
@@ -91,7 +111,7 @@ impl DocumentPiece {
     }
 
     pub(super) fn hash_contents(&self) -> StorageResult<[u8; 20]> {
-        let mut hasher = Sha1::new();
+        let mut hasher = PieceSha1::new();
         let mut buf = [0u8; 64 * 1024];
         let mut off = 0i64;
         let length = self.piece.length;
@@ -105,9 +125,7 @@ impl DocumentPiece {
             hasher.update(&buf[..n]);
             off += n as i64;
         }
-        let mut out = [0u8; 20];
-        out.copy_from_slice(&hasher.finalize());
-        Ok(out)
+        Ok(hasher.finish())
     }
 }
 

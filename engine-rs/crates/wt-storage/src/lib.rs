@@ -10,6 +10,7 @@ pub mod cache_store;
 pub mod checkpoint;
 pub mod direct_storage;
 pub mod extent;
+mod piece_sha1;
 pub mod pieces;
 pub mod ranges;
 pub mod restore_hash;

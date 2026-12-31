@@ -11,6 +11,8 @@ wt-meta.workspace = true
 thiserror.workspace = true
 parking_lot.workspace = true
 sha1.workspace = true
+# Hardware SHA-1 for piece hashing, already used by wt-core.
+ring = "0.17"
 sha2.workspace = true
 libc.workspace = true
 tracing.workspace = true

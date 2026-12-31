@@ -5,13 +5,13 @@ use crate::checkpoint::{
     read_piece_checkpoint, write_piece_checkpoint, FileIdentity, PieceCheckpoint,
 };
 use crate::extent::{hash_extents, pread_extents, FileSpan};
+use crate::piece_sha1::PieceSha1;
 use crate::pieces::PieceRun;
 use crate::ranges::{merge_received_range, ranges_cover, ByteRange};
 use crate::sparse::seek_data;
 use crate::zero_hash::zero_piece_hash;
 use parking_lot::{Condvar, Mutex};
-use sha1::{Digest, Sha1};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -42,7 +42,7 @@ pub const PREVIEW_BUDGET_BYTES: i64 = 8 << 20;
 pub const PREVIEW_CACHE_BYTES: i64 = 64 << 20;
 pub const MEMORY_LIMIT_OVERHEAD: i64 = 256 * 1024 * 1024;
 
-/// Test/seam hook replacing `File::sync_all` during checkpoint drain.
+/// Test/seam hook replacing `File::sync_data` during checkpoint drain.
 pub type FileSyncHook = Arc<dyn Fn(SyncKey) -> std::io::Result<()> + Send + Sync>;
 /// Test/seam hook replacing checkpoint file persistence during drain.
 pub type WriteCheckpointHook =
@@ -239,7 +239,8 @@ pub struct StorageInner {
 
     // Cache / write-back
     /// Shared so a piece being hashed or written is not copied under the lock.
-    /// Stream slots are never shared. A write to a shared slot copies it first.
+    /// A write to a shared slot copies it first; verified stream slots, the only
+    /// ones shared with the startup writer, are not written again.
     pub cache: wt_types::IndexMap<usize, Arc<Vec<u8>>>,
     pub cache_dirty: wt_types::IndexMap<usize, bool>,
     pub dirty_spans: wt_types::IndexMap<usize, Vec<ByteRange>>,
@@ -260,7 +261,7 @@ pub struct StorageInner {
     pub pending_sync_fds: HashSet<SyncKey>,
 
     // Direct play
-    startup_pending: wt_types::IndexMap<usize, Vec<u8>>,
+    startup_pending: wt_types::IndexMap<usize, Arc<Vec<u8>>>,
     startup_in_flight: Option<usize>,
     startup_pending_bytes: usize,
     startup_writing: bool,
@@ -296,7 +297,7 @@ pub struct StorageInner {
     /// Backoff after a failed write-back (Go `flushRetry`).
     pub flush_retry: Duration,
 
-    /// Test/seam: override `File::sync_all` during checkpoint drain.
+    /// Test/seam: override `File::sync_data` during checkpoint drain.
     pub file_sync_hook: Option<FileSyncHook>,
     /// Test/seam: override checkpoint file write during drain.
     pub write_checkpoint_hook: Option<WriteCheckpointHook>,
@@ -569,7 +570,7 @@ impl DocumentTorrentStorage {
         Ok(())
     }
 
-    /// Test seam: override per-file `sync_all` during checkpoint drain.
+    /// Test seam: override per-file `sync_data` during checkpoint drain.
     pub fn set_file_sync_hook(&self, hook: Option<FileSyncHook>) {
         self.inner.lock().file_sync_hook = hook;
     }
@@ -938,21 +939,21 @@ enum CacheSlot {
 
 /// A descriptor and its layout captured before an unlocked metadata query.
 struct FileIdentitySnapshot {
-    file: Option<File>,
+    file: Option<Arc<File>>,
     identity: FileIdentity,
 }
 
 impl FileIdentitySnapshot {
-    fn new(file: &FileDescriptor) -> std::io::Result<Self> {
-        Ok(Self {
-            file: file.file.as_ref().map(|f| f.try_clone()).transpose()?,
+    fn new(file: &FileDescriptor) -> Self {
+        Self {
+            file: file.file.clone(),
             identity: FileIdentity {
                 external: file.external,
                 length: file.length,
                 path: file.path.clone(),
                 ..Default::default()
             },
-        })
+        }
     }
 
     fn capture(self) -> FileIdentity {
@@ -1096,6 +1097,10 @@ pub fn delete_engine_owned_storage(base_dir: &Path, info_hash_hex: &str) -> Stor
 #[cfg(test)]
 #[path = "storage_writeback_tests.rs"]
 mod writeback_tests;
+
+#[cfg(test)]
+#[path = "storage_stream_tests.rs"]
+mod stream_tests;
 
 #[cfg(test)]
 mod startup_save_tests {

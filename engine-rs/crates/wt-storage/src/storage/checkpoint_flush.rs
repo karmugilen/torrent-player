@@ -35,18 +35,8 @@ impl DocumentTorrentStorage {
                             complete[index] = ok;
                         }
                     }
-                    let files = match inner
-                        .files
-                        .iter()
-                        .map(FileIdentitySnapshot::new)
-                        .collect::<std::io::Result<Vec<_>>>()
-                    {
-                        Ok(files) => files,
-                        Err(e) => {
-                            inner.checkpoint_last_err = Some(e.to_string());
-                            return false;
-                        }
-                    };
+                    let files: Vec<_> =
+                        inner.files.iter().map(FileIdentitySnapshot::new).collect();
                     Some((
                         PieceCheckpoint {
                             info_hash: self.info_hash.0,
@@ -65,9 +55,9 @@ impl DocumentTorrentStorage {
                 None
             };
             let pending: Vec<SyncKey> = inner.pending_sync_fds.drain().collect();
-            // Duplicate the descriptors so fsync runs unlocked and stays
-            // valid if storage closes or replaces a file meanwhile.
-            let syncs: Vec<(SyncKey, std::io::Result<Option<File>>)> = pending
+            // Share the handles so the sync runs unlocked and stays valid if
+            // storage closes or replaces a file meanwhile.
+            let syncs: Vec<(SyncKey, Option<Arc<File>>)> = pending
                 .into_iter()
                 .map(|fd| {
                     let file = inner
@@ -75,7 +65,7 @@ impl DocumentTorrentStorage {
                         .iter()
                         .filter_map(|f| f.file.as_ref())
                         .find(|f| sys::file_id(f) == fd);
-                    (fd, file.map(|f| f.try_clone()).transpose())
+                    (fd, file.cloned())
                 })
                 .collect();
             (
@@ -98,10 +88,11 @@ impl DocumentTorrentStorage {
                 hook(fd)
             } else {
                 match file {
-                    Ok(Some(file)) => file.sync_all(),
+                    // Data and length only. A modification time lost with the
+                    // power just makes the next start verify that file again.
+                    Some(file) => file.sync_data(),
                     // No longer open in this storage: nothing left to sync.
-                    Ok(None) => Ok(()),
-                    Err(e) => Err(e),
+                    None => Ok(()),
                 }
             };
             if let Err(e) = result {

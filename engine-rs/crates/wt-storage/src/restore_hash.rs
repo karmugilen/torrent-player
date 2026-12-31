@@ -1,8 +1,7 @@
 //! Restore SelfHash: skip hashing filesystem holes during saved-data checks.
 use std::sync::Arc;
 
-use sha1::{Digest, Sha1};
-
+use crate::piece_sha1::PieceSha1;
 use crate::storage::{DocumentPiece, DocumentTorrentStorage};
 use crate::zero_hash::zero_piece_hash;
 use crate::{hash_extents, Completion, Piece, PieceStorage, StorageError, StorageResult};
@@ -85,7 +84,7 @@ pub fn hash_piece_contents(piece: &dyn PieceStorage, length: i64) -> StorageResu
     if length < 0 {
         return Err(StorageError::Other("negative piece length".into()));
     }
-    let mut hasher = Sha1::new();
+    let mut hasher = PieceSha1::new();
     let mut buf = [0u8; 64 * 1024];
     let mut off = 0i64;
     while off < length {
@@ -102,9 +101,7 @@ pub fn hash_piece_contents(piece: &dyn PieceStorage, length: i64) -> StorageResu
     if off != length {
         return Err(StorageError::Other("unexpected eof in piece read".into()));
     }
-    let mut out = [0u8; 20];
-    out.copy_from_slice(&hasher.finalize());
-    Ok(out)
+    Ok(hasher.finish())
 }
 
 /// Hash file spans the restore path uses; all-holes yields [`zero_piece_hash`].

@@ -90,8 +90,21 @@ impl DocumentTorrentStorage {
         }
 
         while inner.cache_bytes + expected > inner.max_cache_bytes {
+            // Pass 0 drops nothing still wanted. Then unsaved startup and preload
+            // pieces go, other episodes' before the open one's, and pieces the
+            // player is waiting for only when nothing else is left.
+            let current = inner
+                .startup_planned
+                .then(|| inner.files.get(inner.startup_file))
+                .flatten()
+                .map(|f| (f.offset, f.offset + f.length));
+            let chunk = inner.chunk_length;
+            let in_current_file = |p: usize| {
+                let start = p as i64 * chunk;
+                current.is_some_and(|(from, to)| start < to && start + chunk > from)
+            };
             let mut victim = None;
-            for pass in 0..2 {
+            for pass in 0..4 {
                 if victim.is_some() {
                     break;
                 }
@@ -105,8 +118,11 @@ impl DocumentTorrentStorage {
                     if !is_comp && is_whole {
                         return true;
                     }
+                    let is_demanded = inner.stream_demand.get(&p_idx).copied().unwrap_or(false);
+                    if is_demanded && pass < 3 || pass == 1 && in_current_file(p_idx) {
+                        return true;
+                    }
                     if pass == 0 {
-                        let is_demanded = inner.stream_demand.get(&p_idx).copied().unwrap_or(false);
                         let is_preload = inner
                             .preload_pieces
                             .as_ref()
@@ -114,8 +130,7 @@ impl DocumentTorrentStorage {
                             .unwrap_or(false);
                         let is_startup = inner.startup_pieces.get(&p_idx).copied().unwrap_or(false);
                         let is_saved = inner.startup_saved.get(&p_idx).copied().unwrap_or(false);
-                        if is_demanded
-                            || (is_preload && !is_saved)
+                        if (is_preload && !is_saved)
                             || (is_startup && is_comp && !is_saved)
                         {
                             return true;
@@ -611,7 +626,7 @@ impl DocumentTorrentStorage {
                 }
                 let n = ((data.len() as i64 - off) as usize).min(buf.len());
                 // A whole piece for the hash is copied unlocked, so peers keep
-                // landing blocks meanwhile. Stream slots are never shared.
+                // landing blocks meanwhile. Stream reads copy under the lock.
                 if !inner.stream && n >= LARGE_READ_BYTES {
                     let data = Arc::clone(data);
                     drop(inner);

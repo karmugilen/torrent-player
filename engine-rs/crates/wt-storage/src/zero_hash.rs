@@ -1,5 +1,5 @@
+use crate::piece_sha1::PieceSha1;
 use parking_lot::Mutex;
-use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -18,16 +18,14 @@ pub fn zero_piece_hash(length: i64) -> [u8; 20] {
         }
     }
 
-    let mut hasher = Sha1::new();
+    let mut hasher = PieceSha1::new();
     let mut remaining = length as u64;
     while remaining > 0 {
         let chunk = remaining.min(ZERO_CHUNK.len() as u64) as usize;
         hasher.update(&ZERO_CHUNK[..chunk]);
         remaining -= chunk as u64;
     }
-    let digest = hasher.finalize();
-    let mut out = [0u8; 20];
-    out.copy_from_slice(&digest);
+    let out = hasher.finish();
 
     let mut cache = ZERO_HASH_CACHE.lock();
     cache.insert(length, out);
@@ -37,6 +35,7 @@ pub fn zero_piece_hash(length: i64) -> [u8; 20] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha1::{Digest, Sha1};
 
     #[test]
     fn test_zero_piece_hash() {

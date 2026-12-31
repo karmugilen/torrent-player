@@ -1,6 +1,6 @@
+use crate::piece_sha1::PieceSha1;
 use crate::sparse::{seek_data, seek_hole};
 use crate::sys::RawFd;
-use sha1::{Digest, Sha1};
 use std::io::{Error, ErrorKind};
 use std::mem::size_of;
 use std::slice;
@@ -15,7 +15,7 @@ pub struct FileSpan {
 
 static ZERO_CHUNK: [u8; 64 * 1024] = [0; 64 * 1024];
 
-fn write_zeros(hasher: &mut Sha1, mut remaining: u64) {
+fn write_zeros(hasher: &mut PieceSha1, mut remaining: u64) {
     while remaining > 0 {
         let n = remaining.min(ZERO_CHUNK.len() as u64) as usize;
         hasher.update(&ZERO_CHUNK[..n]);
@@ -74,7 +74,7 @@ pub fn pread_all(fd: RawFd, offset: i64, buf: &mut [u8]) -> Result<(), Error> {
     }
 }
 
-fn hash_span_dense(hasher: &mut Sha1, span: FileSpan, saw_data: &mut bool) -> Result<(), Error> {
+fn hash_span_dense(hasher: &mut PieceSha1, span: FileSpan, saw_data: &mut bool) -> Result<(), Error> {
     let mut buf = [0u8; 64 * 1024];
     let mut pos = 0i64;
     while pos < span.length {
@@ -89,7 +89,7 @@ fn hash_span_dense(hasher: &mut Sha1, span: FileSpan, saw_data: &mut bool) -> Re
     Ok(())
 }
 
-fn hash_span_sparse(hasher: &mut Sha1, span: FileSpan, saw_data: &mut bool) -> Result<(), Error> {
+fn hash_span_sparse(hasher: &mut PieceSha1, span: FileSpan, saw_data: &mut bool) -> Result<(), Error> {
     let end = span.offset + span.length;
     let mut abs = span.offset;
     while abs < end {
@@ -140,7 +140,7 @@ fn hash_span_sparse(hasher: &mut Sha1, span: FileSpan, saw_data: &mut bool) -> R
 }
 
 pub fn hash_extents(spans: &[FileSpan]) -> Result<([u8; 20], bool), Error> {
-    let mut hasher = Sha1::new();
+    let mut hasher = PieceSha1::new();
     let mut saw_data = false;
     for &span in spans {
         if span.fd < 0 || span.length < 0 || span.offset < 0 {
@@ -157,10 +157,7 @@ pub fn hash_extents(spans: &[FileSpan]) -> Result<([u8; 20], bool), Error> {
             Err(err) => return Err(err),
         }
     }
-    let digest = hasher.finalize();
-    let mut out = [0u8; 20];
-    out.copy_from_slice(&digest);
-    Ok((out, !saw_data))
+    Ok((hasher.finish(), !saw_data))
 }
 
 pub fn pread_extents(spans: &[FileSpan], buf: &mut [u8]) -> Result<usize, Error> {

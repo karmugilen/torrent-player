@@ -1,9 +1,16 @@
 //! Direct Play: startup pieces, verified stream reads and preview files.
 
+use super::piece::dispatch_stream_callback;
 use super::*;
 
+/// While playing a season pack, startup pieces are fetched for this many
+/// episodes: the open one and those after it.
+const PLAYING_STARTUP_EPISODES: usize = 3;
+
 impl DocumentTorrentStorage {
-    pub(super) fn startup_plan_locked(&self, inner: &StorageInner, first_file: Option<usize>) -> Vec<usize> {
+    /// Selected videos whose startup pieces are kept, `first_file` first and
+    /// the rest following in torrent order.
+    fn startup_files_locked(&self, inner: &StorageInner, first_file: Option<usize>) -> Vec<usize> {
         let mut files = inner.direct_selected.clone();
         files.sort_unstable();
         if let Some(first) = first_file {
@@ -16,17 +23,12 @@ impl DocumentTorrentStorage {
             }
         }
 
-        let mut seen = HashSet::new();
-        let mut order = Vec::new();
-        let mut budget = 0i64;
-        let info = match inner.info.as_ref() {
-            Some(i) => i,
-            None => return order,
+        let Some(info) = inner.info.as_ref() else {
+            return Vec::new();
         };
-
-        for &i in &files {
+        files.retain(|&i| {
             if i >= inner.files.len() {
-                continue;
+                return false;
             }
             // A single-file torrent stores an empty path; its name is the torrent's.
             let name = if inner.files[i].path.is_empty() && inner.files.len() == 1 {
@@ -35,9 +37,21 @@ impl DocumentTorrentStorage {
                 &inner.files[i].path
             };
             // A file with a thumbnail keyframe was already read as a video.
-            if Some(i) != first_file && !is_video_file_name(name) && !inner.thumb_pieces.contains_key(&i) {
-                continue;
-            }
+            Some(i) == first_file || is_video_file_name(name) || inner.thumb_pieces.contains_key(&i)
+        });
+        files
+    }
+
+    pub(super) fn startup_plan_locked(&self, inner: &StorageInner, first_file: Option<usize>) -> Vec<usize> {
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        let mut budget = 0i64;
+        let info = match inner.info.as_ref() {
+            Some(i) => i,
+            None => return order,
+        };
+
+        for i in self.startup_files_locked(inner, first_file) {
             let thumb = inner.thumb_pieces.get(&i).cloned().unwrap_or_default();
             for p in startup_file_pieces(&inner.files[i], inner.chunk_length).into_iter().chain(thumb) {
                 if seen.insert(p) {
@@ -137,10 +151,7 @@ impl DocumentTorrentStorage {
             return false;
         }
         if let Some(expected_v1) = info.piece_hash_v1(index as u32) {
-            let mut sha1 = Sha1::new();
-            sha1.update(payload);
-            let sum1 = sha1.finalize();
-            if sum1.as_slice() != expected_v1 {
+            if PieceSha1::digest(payload).as_slice() != expected_v1 {
                 return false;
             }
         }
@@ -316,6 +327,34 @@ impl DocumentTorrentStorage {
         }
     }
 
+    /// Pieces that playback leaves room to fetch: those of the open episode and
+    /// the next ones. `None` when the selection is small enough to fetch it all.
+    /// The plan itself stays whole, since leaving it deletes a saved piece.
+    fn playing_startup_pieces_locked(&self, inner: &StorageInner) -> Option<HashSet<usize>> {
+        if !inner.startup_planned {
+            return None;
+        }
+        let files = self.startup_files_locked(inner, Some(inner.startup_file));
+        if files.len() <= PLAYING_STARTUP_EPISODES {
+            return None;
+        }
+        Some(
+            files
+                .into_iter()
+                .take(PLAYING_STARTUP_EPISODES)
+                // The plan wraps around; nothing follows the last episode.
+                .filter(|&i| i >= inner.startup_file)
+                .flat_map(|i| {
+                    let thumb = inner.thumb_pieces.get(&i).cloned().unwrap_or_default();
+                    startup_file_pieces(&inner.files[i], inner.chunk_length).into_iter().chain(thumb)
+                })
+                .collect(),
+        )
+    }
+
+    /// Startup pieces to fetch next. Beside a player the batch never exceeds
+    /// its budget, even by a first piece: with 16 MiB pieces that one piece
+    /// would push playback out of a small cache. Idle, one piece always fits.
     pub fn startup_fetch_pieces(&self, playing: bool) -> Vec<usize> {
         let inner = self.inner.lock();
         if !inner.stream || inner.closed || inner.preview_temp {
@@ -340,8 +379,12 @@ impl DocumentTorrentStorage {
                 used += info.piece(p as u32).length;
             }
         }
+        let near = playing.then(|| self.playing_startup_pieces_locked(&inner)).flatten();
         let mut out = Vec::new();
         for &p in &inner.startup_order {
+            if near.as_ref().is_some_and(|near| !near.contains(&p)) {
+                continue;
+            }
             if inner.completed.get(&p).copied().unwrap_or(false)
                 || inner.startup_saved.get(&p).copied().unwrap_or(false)
                 || inner.startup_on_disk.get(&p).copied().unwrap_or(false)
@@ -349,7 +392,7 @@ impl DocumentTorrentStorage {
                 continue;
             }
             let n = info.piece(p as u32).length;
-            if (!out.is_empty() || used > 0) && used + n > limit {
+            if (playing || !out.is_empty() || used > 0) && used + n > limit {
                 break;
             }
             out.push(p);
@@ -393,8 +436,48 @@ impl DocumentTorrentStorage {
         let piece = inner.info.as_ref().unwrap().piece(index as u32);
         match self.read_piece_data_unlocked(inner, piece, buf, abs % chunk_len) {
             Ok(n) => (n, None, Ok(())),
+            Err(e) if stream_bytes_missing(&e) => self.recover_missing_stream_piece(index),
             Err(e) => (0, None, Err(e)),
         }
+    }
+
+    /// A completed piece whose bytes are gone (evicted, or its startup file was
+    /// deleted) is fetched again, and the reader waits for it like any other
+    /// missing piece. An error here would end the player's stream.
+    fn recover_missing_stream_piece(
+        &self,
+        index: usize,
+    ) -> (usize, Option<StreamReady>, StorageResult<()>) {
+        let mut inner = self.inner.lock();
+        if inner.closed || !inner.stream || !inner.attached {
+            return (0, None, Err(StorageError::Closed));
+        }
+        inner.stream_watch.insert(index, true);
+        let ready = inner.stream_ready.clone();
+        // The failed read ran unlocked: the piece may be back, or another
+        // reader may have reset it already. The caller's next read finds out.
+        let lost = inner.stream_lost.get(&index).copied().unwrap_or(false);
+        let readable = !lost
+            && (inner.cache.contains_key(&index)
+                || inner.startup_saved.get(&index).copied().unwrap_or(false)
+                    && self.startup_file_on_disk_locked(&inner, index));
+        if readable || !inner.completed.get(&index).copied().unwrap_or(false) {
+            return (0, Some(ready), Ok(()));
+        }
+        inner.completed.remove(&index);
+        inner.startup_saved.remove(&index);
+        inner.startup_on_disk.remove(&index);
+        inner.stream_lost.remove(&index);
+        inner.stream_ranges.remove(&index);
+        inner.stream_whole.remove(&index);
+        self.drop_cache_locked(&mut inner, index);
+        inner.stream_revision += 1;
+        let callback = inner.on_stream_evict.clone();
+        drop(inner);
+        if let Some(cb) = callback {
+            dispatch_stream_callback(move || cb(index));
+        }
+        (0, Some(ready), Ok(()))
     }
 
     pub(super) fn read_received_locked(
@@ -468,9 +551,7 @@ impl DocumentTorrentStorage {
             let off = (piece_start - abs) as usize;
             let buf = &data[off..off + piece.length as usize];
             if let Some(exp_v1) = info.piece_hash_v1(index as u32) {
-                let mut sha1 = Sha1::new();
-                sha1.update(buf);
-                if sha1.finalize().as_slice() != exp_v1 {
+                if PieceSha1::digest(buf).as_slice() != exp_v1 {
                     continue;
                 }
             }
@@ -670,7 +751,7 @@ impl DocumentTorrentStorage {
         {
             return;
         }
-        let Some(data) = inner.cache.get(&index) else {
+        let Some(data) = inner.cache.get(&index).cloned() else {
             return;
         };
         let length = inner
@@ -687,7 +768,7 @@ impl DocumentTorrentStorage {
             return;
         }
         inner.startup_pending_bytes += data.len();
-        inner.startup_pending.insert(index, data.to_vec());
+        inner.startup_pending.insert(index, data);
         if !inner.startup_writing {
             inner.startup_writing = true;
             let storage = self.weak_self.lock().upgrade().expect("storage dropped");
@@ -714,7 +795,7 @@ impl DocumentTorrentStorage {
             let path = self.startup_piece_path(index);
             let tmp = path.with_extension("tmp");
             let written = (|| -> std::io::Result<()> {
-                let sum = Sha256::digest(&data);
+                let sum = Sha256::digest(data.as_slice());
                 if let Some(parent) = path.parent() {
                     fs::create_dir_all(parent)?;
                 }
@@ -725,7 +806,8 @@ impl DocumentTorrentStorage {
                     .open(&tmp)?;
                 f.write_all(&sum)?;
                 f.write_all(&data)?;
-                f.sync_all()?;
+                // No fsync: a copy damaged by power loss fails its checksums
+                // on load and is fetched again.
                 Ok(())
             })();
             let mut inner = self.inner.lock();
@@ -736,7 +818,7 @@ impl DocumentTorrentStorage {
                 && inner.startup_pieces.get(&index).copied().unwrap_or(false)
                 && fs::rename(&tmp, &path).is_ok();
             if committed {
-                if inner.cache.get(&index).map(|slot| slot.as_ref()) != Some(&data) {
+                if !inner.cache.get(&index).is_some_and(|slot| Arc::ptr_eq(slot, &data)) {
                     self.drop_cache_locked(&mut inner, index);
                     inner.stream_ranges.remove(&index);
                     inner.stream_whole.remove(&index);
@@ -759,5 +841,18 @@ impl DocumentTorrentStorage {
                 let _ = fs::remove_file(&tmp);
             }
         }
+    }
+}
+
+/// Whether a stream read failed because the piece's bytes are no longer there.
+/// A truncated startup file ends early instead of being absent.
+fn stream_bytes_missing(e: &StorageError) -> bool {
+    match e {
+        StorageError::Unavailable => true,
+        StorageError::Io(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::UnexpectedEof
+        ),
+        _ => false,
     }
 }

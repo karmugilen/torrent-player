@@ -387,10 +387,7 @@ impl DocumentTorrentStorage {
         #[cfg(unix)]
         {
             let mut spans = Vec::new();
-            for f in &inner.files {
-                if f.offset + f.length <= start || f.offset >= end {
-                    continue;
-                }
+            for f in files_overlapping(&inner.files, start, end) {
                 let from = start.max(f.offset);
                 let to = end.min(f.offset + f.length);
                 if from >= to {
@@ -426,7 +423,7 @@ impl DocumentTorrentStorage {
         }
 
         let mut saw_span = false;
-        for f in &inner.files {
+        for f in files_overlapping(&inner.files, start, end) {
             let from = start.max(f.offset);
             let to = end.min(f.offset + f.length);
             if from >= to {
