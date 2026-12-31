@@ -82,6 +82,17 @@ impl NextPreload {
         self.next = Some(n);
     }
 
+    /// Stop warming the next episode but keep the plan, so nearing the end
+    /// again starts it again.
+    pub fn deactivate(&mut self) {
+        self.active = false;
+        self.pieces.clear();
+    }
+
+    pub fn current(&self) -> Option<usize> {
+        self.current
+    }
+
     pub fn planned_next(&self) -> Option<usize> {
         self.next
     }
@@ -231,5 +242,10 @@ mod tests {
         assert!(view.active && !view.ready);
         let view = np.view(|_| true).unwrap();
         assert!(view.ready);
+        // Seeking back from the end stops the warm-up; nearing it restarts it.
+        np.deactivate();
+        assert!(!np.is_active() && np.pieces().is_empty());
+        assert_eq!(np.planned_next(), Some(1));
+        assert!(np.should_start(gate((len as f64 * 0.95) as i64, len, false)));
     }
 }

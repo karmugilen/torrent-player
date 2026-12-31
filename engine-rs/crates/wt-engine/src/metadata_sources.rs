@@ -104,7 +104,7 @@ async fn no_longer_needed(server: &Weak<EngineServer>, torrent: &wt_core::Torren
         if server.strong_count() == 0 || torrent.closed() || torrent.info().is_some() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 

@@ -31,6 +31,11 @@ const POLL_FIRST_FOR: Duration = Duration::from_secs(60);
 /// not count: a pause ends the planner and resume starts it again.
 const MAX_IDLE: Duration = Duration::from_secs(15 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(2);
+/// While a video plays, the thumbnail can wait.
+const POLL_PLAYING: Duration = Duration::from_secs(1);
+/// Search an index again without the piece it was stuck on having arrived,
+/// in case its bytes came from somewhere else (the startup cache on disk).
+const INDEX_RETRY: Duration = Duration::from_secs(5);
 /// Both ends of the file, where a player reads first: fetched on the Add screen
 /// after the pictures, so Play starts sooner.
 const HEAD_BYTES: i64 = 2 << 20;
@@ -154,6 +159,11 @@ struct FilePlan {
     head_pieces: Vec<usize>,
     /// A frame was published.
     shown: bool,
+    /// Where the index search is stuck, `(at, len)` in the file, when it was
+    /// last tried, and in which storage mode. Each try re-reads the head.
+    stuck: Option<((i64, i64), std::time::Instant, (bool, bool))>,
+    /// Those bytes were already here at that try, so their arrival is no news.
+    stuck_complete: bool,
 }
 
 impl EngineServer {
@@ -184,13 +194,15 @@ impl EngineServer {
                     break;
                 }
                 let empty = !plans.values().any(|p| p.shown || p.unindexed);
-                std::thread::sleep(if empty && started.elapsed() < POLL_FIRST_FOR { POLL_FIRST } else { POLL });
+                let playing = weak.upgrade().is_some_and(|server| server.open_reader_count(&id) > 0);
+                std::thread::sleep(if playing { POLL_PLAYING } else if empty && started.elapsed() < POLL_FIRST_FOR { POLL_FIRST } else { POLL });
             }
             if let Some(server) = weak.upgrade() {
                 if let Some(record) = server.record_by_id(&id) {
                     let coordinator = record.read().playback_coordinator.clone();
-                    coordinator.set_thumb_demand(HashMap::new());
-                    server.publish_demand(&id, &coordinator.effective());
+                    if coordinator.set_thumb_demand(HashMap::new()) {
+                        server.publish_demand(&id, &coordinator.effective());
+                    }
                 }
             }
             thread_flag.store(false, Ordering::SeqCst);
@@ -215,6 +227,24 @@ impl EngineServer {
     }
 }
 
+/// Ask for the bytes the index search is stuck on.
+fn want_index(
+    demand: &mut HashMap<u32, PiecePriority>,
+    storage: &wt_storage::DocumentTorrentStorage,
+    at_len: (i64, i64),
+    offset: i64,
+    length: i64,
+    piece_length: i64,
+    priority: PiecePriority,
+) {
+    let (start, end) = index_wanted(at_len, length);
+    for p in span_pieces(offset + start, offset + end, piece_length) {
+        if !storage.piece_complete(p as usize) {
+            demand.insert(p, priority);
+        }
+    }
+}
+
 /// One planning pass. `None` ends the planner (torrent gone or paused; resume
 /// starts it again); else (every target has its keyframes or has none to find,
 /// this pass found a new index or frame).
@@ -226,7 +256,9 @@ fn plan_once(
 ) -> Option<(bool, bool)> {
     let server = weak.upgrade()?;
     let record = server.record_by_id(id)?;
-    let (files, targets, mode, piece_length, hash, coordinator, playing) = {
+    // Counted before the record lock (see `open_reader_count` callers).
+    let playing = server.open_reader_count(id) > 0;
+    let (files, targets, mode, piece_length, hash, coordinator, paused) = {
         let rec = record.read();
         if rec.torrent.closed() {
             return None;
@@ -250,9 +282,15 @@ fn plan_once(
         // The record's piece_length is only filled at configure; a magnet draft has metadata already.
         let piece_length = rec.torrent.info().map(|i| i.piece_length).unwrap_or(rec.piece_length);
         (files, targets, (rec.configured, rec.direct_play), piece_length,
-            rec.info_hash.clone(), rec.playback_coordinator.clone(), (rec.playback_readers > 0, rec.paused))
+            rec.info_hash.clone(), rec.playback_coordinator.clone(), rec.paused)
     };
-    let (playing, paused) = playing;
+    if playing && !paused && coordinator.is_seeking() {
+        // The seek gets every peer; look again once it has settled.
+        if coordinator.set_thumb_demand(HashMap::new()) {
+            server.publish_demand(id, &coordinator.effective());
+        }
+        return Some((false, false));
+    }
     let (configured, direct_play) = mode;
     if targets.is_empty() {
         return Some((true, false));
@@ -280,6 +318,23 @@ fn plan_once(
             storage.load_startup_file(index);
         }
         if plan.found.is_none() && !plan.unindexed {
+            let retry = match plan.stuck {
+                Some(((at, len), tried, tried_mode)) => {
+                    let arrived = span_pieces(offset + at, offset + (at + len).min(length), piece_length)
+                        .all(|p| storage.piece_complete(p as usize));
+                    // Just tried with those pieces here: something else is wrong, do not spin.
+                    let spinning = arrived && plan.stuck_complete;
+                    tried_mode != mode || (arrived && !spinning) || tried.elapsed() >= INDEX_RETRY
+                }
+                None => true,
+            };
+            if !retry {
+                all_done = false;
+                if let Some((at_len, ..)) = plan.stuck {
+                    want_index(&mut demand, &storage, at_len, offset, length, piece_length, priority);
+                }
+                continue;
+            }
             let miss = Cell::new(None);
             let reads = RefCell::new(Vec::new());
             let read = |abs: i64, len: i64| {
@@ -319,12 +374,11 @@ fn plan_once(
                     all_done = false;
                     // Ask only for what the search is stuck on: anything else fills the peers'
                     // queues and the picture waits behind it.
-                    let (start, end) = index_wanted(miss.get().unwrap_or((0, 0)), length);
-                    for p in span_pieces(offset + start, offset + end, piece_length) {
-                        if !storage.piece_complete(p as usize) {
-                            demand.insert(p, priority);
-                        }
-                    }
+                    let at_len = miss.get().unwrap_or((0, 0));
+                    plan.stuck_complete = span_pieces(offset + at_len.0, offset + (at_len.0 + at_len.1).min(length), piece_length)
+                        .all(|p| storage.piece_complete(p as usize));
+                    plan.stuck = Some((at_len, std::time::Instant::now(), mode));
+                    want_index(&mut demand, &storage, at_len, offset, length, piece_length, priority);
                     continue;
                 }
             }
@@ -371,7 +425,8 @@ fn plan_once(
             .collect();
         if missing.iter().any(|m| !m.is_empty()) {
             all_done = false;
-            demand.extend(frame_demand(&missing, priority, PiecePriority::High));
+            let rest = if playing { PiecePriority::Normal } else { PiecePriority::High };
+            demand.extend(frame_demand(&missing, priority, rest));
         } else if !configured && piece_length <= SPREAD_PIECE_MAX {
             for (start, end) in [
                 (offset, offset + HEAD_BYTES.min(length)),
@@ -394,11 +449,14 @@ fn plan_once(
         demand.clear();
     }
     let waiting = !demand.is_empty();
-    coordinator.set_thumb_demand(demand);
-    server.publish_demand(id, &coordinator.effective());
+    let changed = coordinator.set_thumb_demand(demand);
+    let wake = waiting && last_wake.elapsed() >= WAKE_EVERY;
+    if changed || wake {
+        server.publish_demand(id, &coordinator.effective());
+    }
     // Unchanged priorities wake nobody: after a configure an idle peer can sit
     // unasked forever. Wake peers now and then while the thumbnail waits.
-    if waiting && last_wake.elapsed() >= WAKE_EVERY {
+    if wake {
         *last_wake = std::time::Instant::now();
         record.read().torrent.bump_change();
     }

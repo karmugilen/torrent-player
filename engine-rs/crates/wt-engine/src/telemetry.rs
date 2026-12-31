@@ -35,7 +35,7 @@ impl EngineServer {
         ));
         for record in records {
             let rec = record.read();
-            let stats = rec.torrent.stats();
+            let stats = rec.current_stats();
             // No piece-state run walk: changing priority alone must not wake Android.
             h.update(format!(
                 "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{};",

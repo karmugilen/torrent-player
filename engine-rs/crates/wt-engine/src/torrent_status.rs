@@ -106,7 +106,16 @@ impl TorrentRecord {
 }
 
 impl EngineServer {
+    /// End of a policy tick: readers of the counters get live ones again.
+    pub(crate) fn end_stats_tick(&self) {
+        let records: Vec<_> = self.records.read().values().cloned().collect();
+        for record in records {
+            record.write().tick_stats = None;
+        }
+    }
+
     /// Uses each torrent's counters; client-wide rates belong only in /stats.
+    /// Leaves them on the records for the rest of the tick.
     pub(crate) fn sample_transfer_rates(&self, now: Instant) {
         let records: Vec<_> = self.records.read().values().cloned().collect();
         let (mut down, mut up) = (0, 0);
@@ -122,6 +131,7 @@ impl EngineServer {
             );
             down += rec.rates.down;
             up += rec.rates.up;
+            rec.tick_stats = Some(stats);
         }
         self.download_speed.store(down, Ordering::SeqCst);
         self.upload_speed.store(up, Ordering::SeqCst);

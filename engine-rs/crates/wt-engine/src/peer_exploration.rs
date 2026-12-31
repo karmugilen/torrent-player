@@ -105,7 +105,7 @@ impl EngineServer {
                 now,
                 &observations,
                 self.max_peers.load(Ordering::SeqCst),
-                rec.torrent.stats().pending_peers,
+                rec.current_stats().pending_peers,
             );
             if let Some(victim) = victim {
                 if !self.peer_exploration.load(Ordering::SeqCst) || !eligible(self, &rec) {

@@ -14,6 +14,17 @@ const SEEK_READ_ATTEMPTS: [u64; 4] = [3, 6, 12, 24];
 /// Go `claudeSeekNudgeEvery`.
 const SEEK_NUDGE_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How soon a waiting read notices a cancel: at once at first, when seeks
+/// overtake each other, then calmly, so a long wait does not keep the CPU awake.
+/// Arriving data wakes the read without this.
+fn cancel_poll(waited: std::time::Duration) -> std::time::Duration {
+    std::time::Duration::from_millis(if waited.as_millis() < 50 { 5 } else { 25 })
+}
+
+fn has_peers(torrent: &wt_core::Torrent) -> bool {
+    !torrent.inner.conn_handles.read().is_empty()
+}
+
 /// Go `startUrgentNudger`: nudges urgent peers until dropped.
 struct UrgentNudger(Arc<std::sync::atomic::AtomicBool>);
 
@@ -27,7 +38,9 @@ impl UrgentNudger {
                 if flag.load(std::sync::atomic::Ordering::Relaxed) {
                     return;
                 }
-                torrent.nudge_urgent_peers();
+                if has_peers(&torrent) {
+                    torrent.nudge_urgent_peers();
+                }
                 std::thread::sleep(SEEK_NUDGE_EVERY);
             })
             .ok()?;
@@ -132,6 +145,9 @@ impl CoreReaderBackend {
                 .ok_or_else(|| io::Error::other("metadata unavailable"))?
                 .piece_length;
             let piece = (abs / piece_length) as u32;
+            // Readahead stops at the end of this file, not of the torrent.
+            let file_end = self.inner.file_offset + self.inner.file_length;
+            let end_piece = ((file_end + piece_length - 1) / piece_length).min(torrent.num_pieces() as i64);
             torrent.update_piece_completion(piece);
             // Publish the existing reader's demand without asking its verified
             // read path to wait. Storage can already have a delivered body block.
@@ -140,7 +156,7 @@ impl CoreReaderBackend {
                 PieceRange {
                     begin: piece,
                     end: ((abs + self.inner.readahead.max(1) + piece_length - 1) / piece_length)
-                        .min(torrent.num_pieces() as i64) as u32,
+                        .min(end_piece) as u32,
                 },
             );
             let waiting_since = std::time::Instant::now();
@@ -174,7 +190,9 @@ impl CoreReaderBackend {
                 if waiting_since.elapsed() >= std::time::Duration::from_secs(45) {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "playback read timed out"));
                 }
-                if seek_mode && last_nudge.is_none_or(|at| at.elapsed() >= SEEK_NUDGE_EVERY) {
+                if seek_mode && last_nudge.is_none_or(|at| at.elapsed() >= SEEK_NUDGE_EVERY)
+                    && has_peers(torrent)
+                {
                     torrent.nudge_urgent_peers();
                     last_nudge = Some(std::time::Instant::now());
                 }
@@ -197,7 +215,7 @@ impl CoreReaderBackend {
                     // it, and that seek cannot start until this read returns.
                     // Arriving blocks do wake it. The generation predates the
                     // read above, so a block landing in between is not missed.
-                    ready.wait_timeout(armed.unwrap_or(generation), std::time::Duration::from_millis(5));
+                    ready.wait_timeout(armed.unwrap_or(generation), cancel_poll(waiting_since.elapsed()));
                     armed = Some(ready.generation());
                 } else {
                     return Err(io::Error::new(

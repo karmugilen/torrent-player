@@ -466,3 +466,200 @@ fn magnet_with_a_tracker_waits_for_metadata_before_supplementing() {
     assert!(!rec.trackerless);
     assert_eq!(rec.supplemental_trackers, 0);
 }
+
+/// `files` videos of `pieces` 1 MiB pieces each, all selected, with storage in RAM.
+fn add_videos(server: &EngineServer, files: usize, pieces: usize) -> Arc<RwLock<TorrentRecord>> {
+    let length = (pieces as i64) << 20;
+    let info_bytes = wt_meta::encode_info(&wt_types::Info {
+        name: "show".into(),
+        piece_length: 1 << 20,
+        pieces: vec![0; 20 * files * pieces],
+        files: (0..files)
+            .map(|i| wt_types::FileInfo {
+                path: vec![format!("e{i}.mkv")],
+                length,
+                torrent_offset: i as i64 * length,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    })
+    .unwrap();
+    let hash = wt_meta::info_hash_v1(&info_bytes).to_hex();
+    let bytes = wt_meta::encode_metainfo(&wt_types::MetaInfo { info_bytes, ..Default::default() }).unwrap();
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    let body = json!({"prepare":true,"torrentData":data}).to_string();
+    assert_eq!(server.request("POST", "/add", &body).0, 200);
+    let rec = server.records_by_hash.read().get(&hash).unwrap().clone();
+    {
+        let mut record = rec.write();
+        record.configured = true;
+        record.selected = (0..files).collect();
+        record.refresh();
+        server.apply_transfer_state(&mut record);
+    }
+    rec
+}
+
+fn priority(rec: &RwLock<TorrentRecord>, piece: u32) -> wt_core::PiecePriority {
+    rec.read().torrent.piece_state(piece).priority
+}
+
+const BLOCKS_PER_PIECE: i64 = 64;
+
+fn focus_piece(rec: &RwLock<TorrentRecord>) -> Option<i64> {
+    rec.read().torrent.inner.request_focus_index().map(|block| i64::from(block) / BLOCKS_PER_PIECE)
+}
+
+#[test]
+fn reapplying_an_open_gate_changes_nothing() {
+    let (_dir, server) = test_server();
+    let rec = add_videos(&server, 1, 64);
+    let id = rec.read().id.clone();
+    let _reader = server.open_playback_at(&id, 0, 20 << 20).unwrap();
+    assert_eq!(priority(&rec, 20), wt_core::PiecePriority::Now);
+    let mut record = rec.write();
+    server.apply_transfer_state(&mut record);
+    let before = record.torrent.change_version();
+    server.apply_transfer_state(&mut record);
+    assert_eq!(record.torrent.change_version(), before, "peers must not be woken or re-planned");
+    assert_eq!(record.torrent.piece_state(20).priority, wt_core::PiecePriority::Now);
+    drop(record);
+    server.close();
+}
+
+#[test]
+fn overlapping_seek_reader_keeps_focus_and_urgency() {
+    let (_dir, server) = test_server();
+    let rec = add_videos(&server, 1, 64);
+    let id = rec.read().id.clone();
+    let old = server.open_playback_at(&id, 0, 10 << 20).unwrap();
+    assert_eq!(focus_piece(&rec), Some(10));
+    let new = server.open_playback_at(&id, 0, 40 << 20).unwrap();
+    assert_eq!(focus_piece(&rec), Some(40), "opening refreshes the old reader too");
+    old.refresh_window();
+    assert_eq!(focus_piece(&rec), Some(40));
+    assert_eq!(priority(&rec, 40), wt_core::PiecePriority::Now, "not capped by the old reader");
+    assert!(priority(&rec, 10) <= wt_core::PiecePriority::High);
+    old.close();
+    assert_eq!(focus_piece(&rec), Some(40));
+    assert_eq!(priority(&rec, 40), wt_core::PiecePriority::Now);
+    new.close();
+    assert_eq!(focus_piece(&rec), None);
+    server.close();
+}
+
+#[test]
+fn playing_an_episode_demotes_the_other_heads() {
+    let (_dir, server) = test_server();
+    let rec = add_videos(&server, 3, 64);
+    let id = rec.read().id.clone();
+    assert_eq!(priority(&rec, 0), wt_core::PiecePriority::Now);
+    assert_eq!(priority(&rec, 128), wt_core::PiecePriority::Now);
+    let reader = server.open_playback_at(&id, 1, 0).unwrap();
+    assert_eq!(priority(&rec, 64), wt_core::PiecePriority::Now);
+    assert_eq!(priority(&rec, 0), wt_core::PiecePriority::High);
+    assert_eq!(priority(&rec, 128), wt_core::PiecePriority::High);
+    reader.close();
+    server.direct_play_idle_tick(Instant::now());
+    assert_eq!(priority(&rec, 128), wt_core::PiecePriority::Now, "nothing plays any more");
+    server.close();
+}
+
+#[test]
+fn pausing_drops_connections_and_resuming_restores_the_limit() {
+    let (_dir, server) = test_server();
+    let rec = add_torrent(&server);
+    let body = json!({"id": rec.read().id}).to_string();
+    let limit = || rec.read().torrent.inner.max_established_conns.load(Ordering::Relaxed);
+    assert_eq!(limit(), 55);
+    assert_eq!(server.request("POST", "/pause", &body).0, 200);
+    assert_eq!(limit(), 0);
+    settings(&server, json!({"maxPeers":88}));
+    assert_eq!(limit(), 0, "a new limit waits for the resume");
+    // An idle Direct Play wake must not reconnect a paused torrent.
+    server.direct_play_idle_tick(Instant::now());
+    assert_eq!(limit(), 0);
+    assert_eq!(server.request("POST", "/resume", &body).0, 200);
+    assert_eq!(limit(), 88);
+    server.close();
+}
+
+#[test]
+fn paused_magnet_keeps_peers_until_it_has_metadata() {
+    let (_dir, server) = test_server();
+    let rec = add_magnet(&server, &format!("magnet:?xt=urn:btih:{}", "4".repeat(40)));
+    let body = json!({"id": rec.read().id}).to_string();
+    assert_eq!(server.request("POST", "/pause", &body).0, 200);
+    assert_eq!(rec.read().torrent.inner.max_established_conns.load(Ordering::Relaxed), 55);
+    server.close();
+}
+
+#[test]
+fn prefetch_is_next_and_a_real_seek_replaces_it() {
+    let (_dir, server) = test_server();
+    let rec = add_videos(&server, 2, 64);
+    let id = rec.read().id.clone();
+    let prefetch = |offset: i64| {
+        let body = json!({"id": id, "fileIndex": 0, "offset": offset, "length": 4 << 20}).to_string();
+        assert_eq!(server.request("POST", "/prefetch", &body).0, 200);
+    };
+    prefetch(30 << 20);
+    assert_eq!(priority(&rec, 30), wt_core::PiecePriority::Next);
+    assert_eq!(priority(&rec, 33), wt_core::PiecePriority::Next);
+    let reader = server.open_playback_at(&id, 0, 50 << 20).unwrap();
+    assert_eq!(priority(&rec, 50), wt_core::PiecePriority::Now);
+    assert_eq!(priority(&rec, 30), wt_core::PiecePriority::Normal, "stale prefetch dropped");
+    reader.close();
+    prefetch(20 << 20);
+    let body = json!({"id": id, "fileIndex": 1}).to_string();
+    assert_eq!(server.request("POST", "/focus", &body).0, 200);
+    assert!(!rec.read().playback_coordinator.has_resume_demand(), "nor does it follow to another episode");
+    server.close();
+}
+
+#[test]
+fn seeking_back_from_the_end_stops_the_next_episode_warm_up() {
+    let (_dir, server) = test_server();
+    let rec = add_videos(&server, 2, 64);
+    let id = rec.read().id.clone();
+    {
+        let mut record = rec.write();
+        record.focused_file = Some(0);
+        server.set_next_preload(&mut record, 0, Some(1));
+    }
+    server.start_next_preload(&id, 0);
+    assert!(rec.read().preload_plan.is_active());
+    assert_eq!(priority(&rec, 64), wt_core::PiecePriority::Now, "nothing plays yet");
+    let _reader = server.open_playback_at(&id, 0, 20 << 20).unwrap();
+    assert_eq!(priority(&rec, 20), wt_core::PiecePriority::Now);
+    assert!(priority(&rec, 64) <= wt_core::PiecePriority::High, "never level with the playhead");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rec.read().preload_plan.is_active() {
+        assert!(Instant::now() < deadline, "warm-up still running");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(rec.read().preload_plan.planned_next(), Some(1), "it can start again near the end");
+    server.close();
+}
+
+#[test]
+fn direct_play_prefetches_at_most_two_large_pieces() {
+    let (_dir, server) = test_server();
+    let rec = add_videos(&server, 1, 64);
+    let id = rec.read().id.clone();
+    let pieces = |direct_play: bool, piece_length: i64| {
+        {
+            let mut record = rec.write();
+            record.direct_play = direct_play;
+            record.piece_length = piece_length;
+        }
+        let body = json!({"id": id, "fileIndex": 0, "offset": 0, "length": 32 << 20}).to_string();
+        let (_, reply) = server.request("POST", "/prefetch", &body);
+        serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["pieces"].as_i64().unwrap()
+    };
+    assert_eq!(pieces(true, 8 << 20), 2);
+    assert_eq!(pieces(true, 1 << 20), 32, "small pieces do not crowd the cache");
+    assert_eq!(pieces(false, 8 << 20), 4, "downloads keep pieces on disk");
+    server.close();
+}

@@ -41,6 +41,9 @@ pub struct VideoHintContext {
     pub direct_play: bool,
     pub file_only: bool,
     pub focused_file: Option<usize>,
+    /// Files being played now. While there is one, other files' heads and
+    /// tails wait at High instead of competing with the playhead at Now.
+    pub playing_files: HashSet<usize>,
     pub selected: HashSet<usize>,
     pub piece_length: i64,
     pub ghost_pro: bool,
@@ -130,17 +133,25 @@ pub fn video_startup_hints(
             head = head.max(PLAYBACK_BOOST_HEAD_BYTES).max(2 * piece_len);
             tail = tail.max(PLAYBACK_BOOST_TAIL_BYTES).max(2 * piece_len);
         }
+        let priority = if ctx.playing_files.is_empty()
+            || ctx.playing_files.contains(&f.index)
+            || ctx.focused_file == Some(f.index)
+        {
+            PiecePriority::Now
+        } else {
+            PiecePriority::High
+        };
         let head_span = span_from_file(&f.layout, ctx.piece_length, 0, length.min(head));
-        raise_span(&mut demand, head_span, PiecePriority::Now);
+        raise_span(&mut demand, head_span, priority);
         // Until the player has the length, the container index comes first:
         // the exact `moov` range when known (whatever its size), else a guessed tail.
         if !f.length_known {
             if let Some(idx) = f.index_span {
                 let span = span_from_file(&f.layout, ctx.piece_length, idx.start.max(0), idx.end.min(length));
-                raise_span(&mut demand, span, PiecePriority::Now);
+                raise_span(&mut demand, span, priority);
             } else if length > tail {
                 let tail_span = span_from_file(&f.layout, ctx.piece_length, length - tail, length);
-                raise_span(&mut demand, tail_span, PiecePriority::Now);
+                raise_span(&mut demand, tail_span, priority);
             }
         }
     }
@@ -214,6 +225,45 @@ mod tests {
             ..Default::default()
         };
         (files, ctx)
+    }
+
+    #[test]
+    fn playing_one_episode_keeps_the_others_below_now() {
+        let mib = 1i64 << 20;
+        let files: Vec<VideoFileInput> = (0..4u32).map(|i| VideoFileInput {
+            index: i as usize,
+            display_path: format!("e{i}.mkv"),
+            layout: FileLayout {
+                torrent_offset: i64::from(i) * 100 * mib,
+                length: 100 * mib,
+                begin_piece: i * 100,
+                end_piece: (i + 1) * 100,
+            },
+            index_span: None,
+            length_known: false,
+        }).collect();
+        let mut ctx = VideoHintContext {
+            transfers_allowed: true,
+            configured: true,
+            selected: (0..4).collect(),
+            piece_length: mib,
+            ..Default::default()
+        };
+        let now_files = |ctx: &VideoHintContext| {
+            let mut files: Vec<u32> = video_startup_hints(&files, ctx).into_iter()
+                .filter(|(_, p)| *p == PiecePriority::Now).map(|(p, _)| p / 100).collect();
+            files.sort_unstable();
+            files.dedup();
+            files
+        };
+        assert_eq!(now_files(&ctx), [0, 1, 2, 3], "nothing plays: every head is urgent");
+        ctx.playing_files = [2].into();
+        assert_eq!(now_files(&ctx), [2]);
+        ctx.focused_file = Some(2);
+        assert_eq!(now_files(&ctx), [2]);
+        let demand = video_startup_hints(&files, &ctx);
+        assert_eq!(demand.get(&0), Some(&PiecePriority::High), "demoted, not dropped");
+        assert_eq!(demand.get(&99), Some(&PiecePriority::High));
     }
 
     #[test]
