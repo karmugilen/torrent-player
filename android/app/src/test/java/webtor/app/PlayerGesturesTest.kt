@@ -122,4 +122,34 @@ class PlayerGesturesTest {
         assertEquals("1:30  [-0:10]", scrub(90.0, ready = true).label)
         assertEquals("1:00:00  [+58:20]", scrub(3600.0, ready = true).label)
     }
+
+    private val chapters = listOf(
+        PlayerGestures.Chapter(0.0, "Intro"),
+        PlayerGestures.Chapter(60.0, "Chapter 2"),
+        PlayerGestures.Chapter(500.0, ""),
+    )
+
+    @Test
+    fun chapterAtPicksTheLastStartAtOrBeforeNow() {
+        assertEquals(0, PlayerGestures.chapterAt(chapters, 0.0))
+        assertEquals(0, PlayerGestures.chapterAt(chapters, 59.9))
+        assertEquals(1, PlayerGestures.chapterAt(chapters, 60.0))
+        assertEquals(2, PlayerGestures.chapterAt(chapters, 500.0))
+        assertEquals(-1, PlayerGestures.chapterAt(emptyList(), 10.0))
+        assertEquals(-1, PlayerGestures.chapterAt(listOf(PlayerGestures.Chapter(10.0, "Later")), 5.0))
+    }
+
+    @Test
+    fun chapterTitleFallsBackWhenUntitled() {
+        assertEquals("Intro", PlayerGestures.chapterTitle(chapters, 0) { "Chapter $it" })
+        assertEquals("Chapter 3", PlayerGestures.chapterTitle(chapters, 2) { "Chapter $it" })
+        assertNull(PlayerGestures.chapterTitle(chapters, 7) { "Chapter $it" })
+    }
+
+    @Test
+    fun chapterMarkersSkipTheStartAndStayInsideTheBar() {
+        assertEquals(listOf(0.1f, 500f / 600f), PlayerGestures.chapterMarkerFractions(chapters, 600.0))
+        assertEquals(emptyList<Float>(), PlayerGestures.chapterMarkerFractions(chapters, 0.0))
+        assertEquals(emptyList<Float>(), PlayerGestures.chapterMarkerFractions(listOf(PlayerGestures.Chapter(0.0, "Only")), 100.0))
+    }
 }

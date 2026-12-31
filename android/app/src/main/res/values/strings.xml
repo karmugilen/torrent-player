@@ -323,6 +323,7 @@
     <string name="player_direct_play_ram">Streaming · not saved</string>
     <string name="player_downloaded_pct">%1$s%% downloaded</string>
     <string name="player_buffered">buffered %1$s</string>
+    <string name="player_chapter">Chapter %1$d</string>
     <string name="player_up_next">Up next</string>
     <string name="player_up_next_in">Up next in %1$d</string>
     <string name="player_play_now">Play now</string>

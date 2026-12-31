@@ -114,4 +114,38 @@ object PlayerGestures {
         val s = seconds.toLong().coerceAtLeast(0)
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
     }
+
+    /** A chapter the file declares: start time in seconds, and an optional title. */
+    data class Chapter(val timeSec: Double, val title: String = "")
+
+    /**
+     * Index of the chapter playing at [seconds], or -1 before the first marker.
+     * Same rule as the desktop player: the last chapter whose start is at or before now.
+     */
+    fun chapterAt(chapters: List<Chapter>, seconds: Double): Int {
+        var at = -1
+        for (i in chapters.indices) {
+            if (chapters[i].timeSec <= seconds) at = i else break
+        }
+        return at
+    }
+
+    /** Title for the chapter at [index], or null when the index is out of range. */
+    fun chapterTitle(chapters: List<Chapter>, index: Int, untitled: (Int) -> String): String? {
+        if (index !in chapters.indices) return null
+        val title = chapters[index].title.trim()
+        return title.ifEmpty { untitled(index + 1) }
+    }
+
+    /**
+     * Seek-bar fractions (0..1) for chapter markers after the start. The first chapter
+     * at 0 is skipped so the bar does not draw a tick on the left edge, as YouTube does.
+     */
+    fun chapterMarkerFractions(chapters: List<Chapter>, durationSec: Double): List<Float> {
+        if (durationSec <= 0) return emptyList()
+        return chapters.mapNotNull { ch ->
+            if (ch.timeSec <= 0) null
+            else (ch.timeSec / durationSec).toFloat().coerceIn(0f, 1f).takeIf { it > 0f && it < 1f }
+        }.distinct()
+    }
 }
