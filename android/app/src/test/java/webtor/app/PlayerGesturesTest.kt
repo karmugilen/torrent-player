@@ -152,4 +152,25 @@ class PlayerGesturesTest {
         assertEquals(emptyList<Float>(), PlayerGestures.chapterMarkerFractions(chapters, 0.0))
         assertEquals(emptyList<Float>(), PlayerGestures.chapterMarkerFractions(listOf(PlayerGestures.Chapter(0.0, "Only")), 100.0))
     }
+
+    @Test
+    fun chaptersOutOfOrderOrBrokenStillWork() {
+        val messy = listOf(
+            PlayerGestures.Chapter(500.0, "C"),
+            PlayerGestures.Chapter(Double.NaN, "bad"),
+            PlayerGestures.Chapter(-3.0, "A"),
+            PlayerGestures.Chapter(60.0, "B"),
+            PlayerGestures.Chapter(Double.POSITIVE_INFINITY, "bad"),
+        )
+        // Unsorted input: still the latest start at or before now.
+        assertEquals(3, PlayerGestures.chapterAt(messy, 100.0))
+        assertEquals(0, PlayerGestures.chapterAt(messy, 600.0))
+        val clean = PlayerGestures.sanitizeChapters(messy)
+        assertEquals(listOf("A", "B", "C"), clean.map { it.title })
+        assertEquals(0.0, clean[0].timeSec, 0.0)
+        assertEquals(1, PlayerGestures.chapterAt(clean, 100.0))
+        assertEquals(listOf(0.1f, 500f / 600f), PlayerGestures.chapterMarkerFractions(clean, 600.0))
+        assertEquals(emptyList<Float>(), PlayerGestures.chapterMarkerFractions(clean, Double.NaN))
+        assertEquals(emptyList<Float>(), PlayerGestures.chapterMarkerFractions(clean, Double.POSITIVE_INFINITY))
+    }
 }

@@ -1013,7 +1013,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 if (value > 0) android.util.Log.i("webtor-player", "length on screen: $value s")
                 if (value > 0) { reportLength(); obey(gate.lengthKnown(value)); updateMediaSessionMetadata() }
                 // Chapters often arrive with the length; refresh if we still have none.
-                if (value > 0 && chapters.value.isEmpty()) mpvSend { refreshChapters() }
+                if (value > 0 && chapters.value.isEmpty()) { val gen = chapterGen.get(); mpvSend { refreshChapters(gen) } }
             }
             // Also reported many times a second while the buffer fills.
             "demuxer-cache-time" -> if (!casting) {
@@ -1059,6 +1059,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 // and mpv can be busy for many seconds fetching the first frame. Calls
                 // made here used to hold the end time back until playback had begun.
                 gate.fileLoaded()
+                val chapterGenAtLoad = chapterGen.get()
                 mpvSend {
                     // mpv only reports duration when it changes, so an episode with the same
                     // length as the last one may send nothing: read it once here as well.
@@ -1070,7 +1071,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         reportLength()
                         updateMediaSessionMetadata()
                     }
-                    refreshChapters()
+                    refreshChapters(chapterGenAtLoad)
                 }
                 runOnUiThread {
                     if (!alive) return@runOnUiThread
@@ -1087,6 +1088,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 // Paused before mpv gets far with the file: the next episode must not
                 // play a moment before its length is known. Queued, never waited on here.
                 obey(gate.fileStarting())
+                chapterGen.incrementAndGet() // chapter reads queued for the last file are stale
                 // On the UI thread, like every duration update, so this reset never wipes
                 // a length that already arrived.
                 runOnUiThread {
@@ -1278,6 +1280,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         videoFps = 0f
         applySurfaceFrameRate(0f)
         spans.value = emptyList(); fileDone.value = null; currentFile = null
+        chapterGen.incrementAndGet()
         chapters.value = emptyList()
         val target = fileOf(item)
         val start = target?.second?.takeIf { it.playbackPositionMs > 1000 }?.playbackPositionMs?.div(1000.0)
@@ -1772,6 +1775,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     private val spans = mutableStateOf<List<Span>>(emptyList())
     /** Chapters from mpv's chapter-list for the open file (YouTube-style seek-bar ticks). */
     private val chapters = mutableStateOf<List<PlayerGestures.Chapter>>(emptyList())
+    /** Bumped on every file change; a chapter read for an older file is dropped. */
+    private val chapterGen = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var currentFile: Triple<String, Int, Long>? = null
     private var prefetchJob: kotlinx.coroutines.Job? = null
 
@@ -1779,14 +1784,17 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
      * Read chapter markers from mpv. Indexed properties only: the JNI bridge has no
      * NODE format for chapter-list as a whole. Call on the mpv thread (mpvSend).
      */
-    private fun refreshChapters() {
-        val count = MPVLib.getPropertyInt("chapter-list/count") ?: 0
-        val list = (0 until count).mapNotNull { i ->
+    private fun refreshChapters(gen: Int) {
+        if (gen != chapterGen.get()) return
+        val count = (MPVLib.getPropertyInt("chapter-list/count") ?: 0).coerceIn(0, 1000)
+        val raw = (0 until count).mapNotNull { i ->
             val time = MPVLib.getPropertyDouble("chapter-list/$i/time") ?: return@mapNotNull null
             val title = MPVLib.getPropertyString("chapter-list/$i/title").orEmpty()
             PlayerGestures.Chapter(time, title)
         }
-        runOnUiThread { if (alive) chapters.value = list }
+        val list = PlayerGestures.sanitizeChapters(raw)
+        // Checked again on the UI thread: a file switch may have happened in between.
+        runOnUiThread { if (alive && gen == chapterGen.get()) chapters.value = list }
     }
 
     /**

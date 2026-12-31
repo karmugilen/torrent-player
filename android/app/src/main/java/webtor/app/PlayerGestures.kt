@@ -123,12 +123,23 @@ object PlayerGestures {
      * Same rule as the desktop player: the last chapter whose start is at or before now.
      */
     fun chapterAt(chapters: List<Chapter>, seconds: Double): Int {
+        // No early exit: correct even if a list arrives out of order.
         var at = -1
         for (i in chapters.indices) {
-            if (chapters[i].timeSec <= seconds) at = i else break
+            val t = chapters[i].timeSec
+            if (t <= seconds && (at < 0 || t >= chapters[at].timeSec)) at = i
         }
         return at
     }
+
+    /**
+     * mpv's chapter-list as the seek bar wants it: finite times only, negative starts
+     * moved to 0, sorted by start (stable, so equal starts keep the file's order).
+     */
+    fun sanitizeChapters(chapters: List<Chapter>): List<Chapter> =
+        chapters.filter { it.timeSec.isFinite() }
+            .map { if (it.timeSec < 0) it.copy(timeSec = 0.0) else it }
+            .sortedBy { it.timeSec }
 
     /** Title for the chapter at [index], or null when the index is out of range. */
     fun chapterTitle(chapters: List<Chapter>, index: Int, untitled: (Int) -> String): String? {
@@ -142,7 +153,7 @@ object PlayerGestures {
      * at 0 is skipped so the bar does not draw a tick on the left edge, as YouTube does.
      */
     fun chapterMarkerFractions(chapters: List<Chapter>, durationSec: Double): List<Float> {
-        if (durationSec <= 0) return emptyList()
+        if (!(durationSec > 0) || durationSec.isInfinite()) return emptyList()
         return chapters.mapNotNull { ch ->
             if (ch.timeSec <= 0) null
             else (ch.timeSec / durationSec).toFloat().coerceIn(0f, 1f).takeIf { it > 0f && it < 1f }
