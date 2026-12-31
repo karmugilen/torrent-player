@@ -115,6 +115,12 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -282,6 +288,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
      */
     private fun teardown(sync: Boolean = false) {
         loadJob?.cancel()
+        switchJob?.cancel()
         alive = false
         if (sync) {
             lock.write { destroyNativeIfOwned() }
@@ -415,7 +422,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     // ---- Casting: this screen becomes the TV's remote, mpv waits paused (or mirrors in Dual Watch) ----
 
     private val cast by lazy {
-        TvCast(applicationContext, lifecycleScope, onStatus = { status ->
+        TvCast(applicationContext, lifecycleScope, onStatus = status@{ status ->
+            if (switching) return@status // still about the episode being left
             status.position?.let { position.doubleValue = it }
             status.duration?.let { duration.doubleValue = it }
             val stopped = status.state != "PLAYING"
@@ -427,7 +435,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 }
                 updateMediaSessionState()
             }
-        }, onEnded = ::onEpisodeEnd, onLost = { why ->
+        }, onEnded = { if (!switching) onEpisodeEnd() }, onLost = { why ->
             leaveCast(resumeOnPhone = false)
             why?.let { android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_LONG).show() }
         })
@@ -598,6 +606,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         getSystemService(android.hardware.display.DisplayManager::class.java).registerDisplayListener(screenTurned, null)
+        // Paused video needs neither the CPU nor the radio: the session lets both sleep.
+        lifecycleScope.launch {
+            snapshotFlow { !paused.value || waits.value.waitingForLength }.distinctUntilChanged()
+                .collect { if (!finishing) (application as WebtorApp).playbackLeases.setPlaying(this@PlayerActivity, it) }
+        }
         // Save playback position every 10 s in PiP and every 20 s during normal playback so a crash
         // or OS process kill never loses more than a few seconds.
         lifecycleScope.launch {
@@ -892,6 +905,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             // data too, so the larger size is only for phones with memory to spare.
             "demuxer-max-bytes" to if (roomy) "64MiB" else "32MiB",
             "demuxer-max-back-bytes" to if (roomy) "48MiB" else "16MiB",
+            // Once full, let the buffer run down to 15 s before filling it again: the radio
+            // sleeps between bursts instead of fetching a trickle all the time.
+            "demuxer-hysteresis-secs" to "15",
             "hr-seek" to "no",
             "hr-seek-framedrop" to "yes",
             "cache-pause-initial" to "no",
@@ -1003,12 +1019,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             }
             // mpv reports this every frame; redrawing the controls that often costs CPU,
             // most of all in picture in picture or when controls are hidden. Small steps are enough.
-            "time-pos" -> if (!casting) {
+            "time-pos" -> if (!casting && !switching) {
                 val step = if (inPip.value || !controlsVisible) 1.0 else 0.25
                 if (kotlin.math.abs(value - position.doubleValue) >= step) position.doubleValue = value
             }
             "duration" -> runOnUiThread {
-                if (!alive) return@runOnUiThread
+                if (!alive || switching) return@runOnUiThread
                 duration.doubleValue = value
                 if (value > 0) android.util.Log.i("webtor-player", "length on screen: $value s")
                 if (value > 0) { reportLength(); obey(gate.lengthKnown(value)); updateMediaSessionMetadata() }
@@ -1016,8 +1032,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 if (value > 0 && chapters.value.isEmpty()) { val gen = chapterGen.get(); mpvSend { refreshChapters(gen) } }
             }
             // Also reported many times a second while the buffer fills.
-            "demuxer-cache-time" -> if (!casting) {
-                val step = if (inPip.value) 1.0 else 0.25
+            "demuxer-cache-time" -> if (!casting && !switching) {
+                val step = if (inPip.value || !controlsVisible) 1.0 else 0.25
                 if (kotlin.math.abs(value - cached.doubleValue) >= step) cached.doubleValue = value
             }
         }
@@ -1045,7 +1061,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             "seeking" -> gate.mpvSeeking(value)
             "idle-active" -> if (value && firstFileLoaded) runOnUiThread { if (alive) close() }
             "eof-reached" -> runOnUiThread {
-                if (!alive || casting) return@runOnUiThread
+                if (!alive || casting || switching) return@runOnUiThread
                 if (value) onEpisodeEnd() else { endHandled = false; nextCard.value = null }
             }
         }
@@ -1055,6 +1071,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         if (!alive) return
         when (eventId) {
             MPVLib.MPV_EVENT_FILE_LOADED -> {
+                if (switching) return // already left for another episode
                 // Nothing here may wait on mpv: this thread also delivers the duration,
                 // and mpv can be busy for many seconds fetching the first frame. Calls
                 // made here used to hold the end time back until playback had begun.
@@ -1264,12 +1281,25 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             PlaybackProvider.uriFor(entry, file).toString(), posMs, (dur * 1000).toLong(), autoNext = false)
     }
 
+    /**
+     * From leaving one episode until mpv is told to open the next: what mpv and the TV report
+     * meanwhile is about the old one. Also read from mpv's own thread.
+     */
+    @Volatile private var switching = false
+    /** Counts switches: only the newest one may end [switching]. */
+    @Volatile private var switchCount = 0
+    private var switchJob: kotlinx.coroutines.Job? = null
+
     /** Move to episode [at] in this same player: save the one left, open the new one at its own bookmark. */
     private fun switchTo(at: Int) {
         if (at !in items.indices || finishing || !alive) return
         nextCard.value = null
         if (at == playlistPos.intValue) return
         savePosition()
+        switchJob?.cancel()
+        prefetchJob?.cancel()
+        val turn = ++switchCount
+        switching = true
         endHandled = false
         if (subtitleLook.value.delayMs != 0) setSubtitleLook(subtitleLook.value.copy(delayMs = 0)) // belongs to one video
         playlistPos.intValue = at
@@ -1284,16 +1314,31 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         chapters.value = emptyList()
         val target = fileOf(item)
         val start = target?.second?.takeIf { it.playbackPositionMs > 1000 }?.playbackPositionMs?.div(1000.0)
-        target?.let { (entry, file) -> (application as WebtorApp).session.playerSwitched(entry.key, file.index) }
+        val told = target?.let { (entry, file) -> (application as WebtorApp).session.playerSwitched(entry.key, file.index) }
         gate.switching()
+        mpvSend { MPVLib.setPropertyBoolean("pause", true) } // the old episode must not play on under the new title
         updateMediaSessionMetadata()
         updateMediaSessionState()
+        switchJob = lifecycleScope.launch {
+            // The engine points its readers and next-episode warm-up at this file first, so the
+            // player's first request does not race it. A busy engine never holds the player long.
+            told?.let { withTimeoutOrNull(SWITCH_WAIT_MS) { it.join() } }
+            if (!alive || finishing) return@launch
+            openSwitched(item, start, turn)
+        }
+    }
+
+    private fun openSwitched(item: Item, start: Double?, turn: Int) {
         val keepPhoneWatch = casting && castPhoneWatch.value
         val keepPhoneMuted = castPhoneMuted.value
+        val tvOnly = casting && !keepPhoneWatch
         mpvSend {
+            if (turn != switchCount) return@mpvSend
             MPVLib.setPropertyString("start", start?.let { "%.3f".format(java.util.Locale.ROOT, it) } ?: "none")
+            // Off just before the load: the new file's own events must count.
+            switching = false
             MPVLib.command(arrayOf("loadfile", mpvPath(item.uri), "replace"))
-            if (casting && !keepPhoneWatch) {
+            if (tvOnly) {
                 MPVLib.setPropertyBoolean("pause", true)
                 MPVLib.setPropertyBoolean("mute", true)
             }
@@ -1701,6 +1746,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     override fun onStop() {
         super.onStop()
         activityStarted = false
+        prefetchJob?.cancel()
         resumeAfterFocusLoss = false
         abandonAudioFocus()
         gate.stopped()
@@ -1726,6 +1772,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         castLease?.close()
         castLease = null
+        (application as WebtorApp).playbackLeases.playerClosed(this)
         if (casting) {
             casting = false
             castPhoneWatch.value = false
@@ -1761,6 +1808,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         abandonAudioFocus()
         castLease?.close()
         castLease = null
+        (application as WebtorApp).playbackLeases.playerClosed(this)
         runCatching { mediaSession?.isActive = false; mediaSession?.release() }
         mediaSession = null
         teardown()
@@ -1803,14 +1851,19 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
      * Time maps to bytes by the file's average bitrate.
      */
     private fun prefetchFor(targetSeconds: Double, durationSeconds: Double) {
-        val (id, index, length) = currentFile ?: return
+        val file = currentFile ?: return
+        val (id, index, length) = file
         if (durationSeconds <= 0) return
+        // Already in mpv's own buffer: the seek needs nothing from the engine.
+        if (targetSeconds in position.doubleValue..cached.doubleValue) return
         if (readyAt((targetSeconds / durationSeconds).toFloat()) == true) return
         prefetchJob?.cancel()
         prefetchJob = lifecycleScope.launch(Dispatchers.IO) {
             delay(150) // only the spot the finger rests on
             val estimate = (length * (targetSeconds / durationSeconds)).toLong()
-            runCatching { (application as WebtorApp).engineClient.prefetch(id, index, estimate - (2L shl 20), 10L shl 20) }
+            if (currentFile !== file) return@launch // another episode since
+            // Kept small: with big pieces every extra MiB pulls in whole pieces nobody asked for.
+            runCatching { (application as WebtorApp).engineClient.prefetch(id, index, (estimate - (1L shl 20)).coerceAtLeast(0L), 5L shl 20) }
         }
     }
     private val swarm = mutableStateOf<String?>(null)
@@ -1832,10 +1885,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     /** Peers, speed and progress; [withPieces] also reads which parts of the file are ready. */
     private fun refreshTorrentInfo(withPieces: Boolean) {
-        val item = items.getOrNull(playlistPos.intValue) ?: return
+        val at = playlistPos.intValue
+        val item = items.getOrNull(at) ?: return
         val (id, fileIndex) = torrentOf(item.uri) ?: run { spans.value = emptyList(); swarm.value = null; fileDone.value = null; return }
         val client = (application as WebtorApp).engineClient
         val status = runCatching { client.torrent(id) }.getOrNull() ?: return
+        if (at != playlistPos.intValue) return // switched while reading: not this episode's numbers
         directPlay.value = libraryEntry(id)?.directPlay == true
         swarm.value = "${status.numPeers} peers · ${formatSpeed(status.downloadSpeed)}"
         val files = status.files.sortedBy { it.index }
@@ -1848,6 +1903,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         val offset = files.takeWhile { it.index != fileIndex }.sumOf { it.length }
         val pieces = runCatching { client.pieces(id, 4096) }.getOrNull() ?: return
         val pl = pieces.pieceLength.takeIf { it > 0 } ?: return
+        if (at != playlistPos.intValue) return
         val end = offset + file.length
         spans.value = pieces.buckets.mapNotNull { b ->
             val a = maxOf(b.start * pl, offset); val z = minOf((b.end + 1L) * pl, end)
@@ -2004,11 +2060,11 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         // After release, hold the bar at the target until mpv gets there (no jump back).
         var pendingSeek by remember { mutableStateOf<Double?>(null) }
         var lastScrubAt by remember { mutableStateOf(0L) }
-        val pos by position
+        // Read [position] and [cached] only in callbacks, effects, and the small time label and seek
+        // bar below: a read here would recompose the whole screen on every step of the clock.
         val dur by duration
         val isPaused by paused
         val wait by waits
-        val isBuffering = wait.buffering
         val seekingNow = wait.seekPending
         // Never spin forever if mpv drops a seek.
         LaunchedEffect(seekingNow) { if (seekingNow) { delay(20_000); gate.seekGaveUp() } }
@@ -2050,9 +2106,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 controls = false
             }
         }
-        LaunchedEffect(pendingSeek) { if (pendingSeek != null) { delay(4000); pendingSeek = null } }
-        LaunchedEffect(pos, isBuffering) {
-            pendingSeek?.let { t -> if (kotlin.math.abs(pos - t) < 3 && !gate.view.mpvSeeking) pendingSeek = null }
+        LaunchedEffect(pendingSeek) {
+            val target = pendingSeek ?: return@LaunchedEffect
+            withTimeoutOrNull(4000) {
+                // Only news counts: the place before the seek may already be near the target.
+                snapshotFlow { position.doubleValue to waits.value }.drop(1)
+                    .first { (at, wait) -> kotlin.math.abs(at - target) < 3 && !wait.mpvSeeking }
+            }
+            pendingSeek = null
         }
         LaunchedEffect(skipTick) {
             if (skipSide != 0) { delay(PlayerGestures.STREAK_MS); skipSide = 0; skipTotal = 0 }
@@ -2061,16 +2122,25 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         val currentPlaylistPos by playlistPos
         val pipNow by inPip
         // The piece list is the costly part and only a drag needs it fresh: read it as a drag
-        // starts and every second during it, otherwise now and then.
+        // starts and every second during it, otherwise now and then while the bar is shown.
+        // With the bar hidden only the loading circle needs news (peers and speed); with the
+        // screen off or the app away, nothing does.
         val dragging = scrubOrigin != null || sliderDragging
-        LaunchedEffect(controls, currentPlaylistPos, dragging, pipNow) {
-            if (pipNow) return@LaunchedEffect
-            var round = 0
-            while (true) {
-                val withPieces = dragging || !controls || round % 3 == 0
-                withContext(Dispatchers.IO) { refreshTorrentInfo(withPieces) }
-                round++
-                delay(when { dragging -> 1_000L; controls -> 2_000L; else -> 15_000L })
+        val barShown = controls || dragging
+        val loading = wait.spinning(paused = isPaused, scrubbing = dragging)
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        // One read per episode even while hidden: a seek needs the file's size.
+        LaunchedEffect(currentPlaylistPos) { if (!barShown) withContext(Dispatchers.IO) { refreshTorrentInfo(withPieces = false) } }
+        LaunchedEffect(barShown, loading && !barShown, currentPlaylistPos, dragging, pipNow, lifecycleOwner) {
+            if (pipNow || !(barShown || loading)) return@LaunchedEffect
+            lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                var round = 0
+                while (true) {
+                    val withPieces = barShown && (dragging || round % 3 == 0)
+                    withContext(Dispatchers.IO) { refreshTorrentInfo(withPieces) }
+                    round++
+                    delay(if (dragging) 1_000L else 2_000L)
+                }
             }
         }
 
@@ -2080,6 +2150,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
          * downloaded are only prefetched, then seeked once on release.
          */
         fun seekPopup(target: Double) {
+            val pos = position.doubleValue
             val origin = scrubOrigin ?: pos.also { scrubOrigin = it }
             val now = System.currentTimeMillis()
             val scrub = PlayerGestures.scrub(
@@ -2288,7 +2359,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                         Drag.VOLUME -> level = volumeFraction()
                                         Drag.BRIGHTNESS -> level = currentBrightness()
                                         Drag.SEEK -> {
-                                            origin = pos; target = pos
+                                            origin = position.doubleValue; target = origin
                                             wasPaused = paused.value
                                             if (!wasPaused && (!casting || castPhoneWatch.value)) {
                                                 mpvSend { MPVLib.setPropertyBoolean("pause", true) }
@@ -2552,21 +2623,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             else -> Modifier.navigationBarsPadding().padding(start = if (tv) 48.dp else 32.dp, end = if (tv) 48.dp else 32.dp, top = 14.dp, bottom = if (tv) 32.dp else 28.dp)
                         }
                     )) {
-                        val shown = when {
-                            sliderDragging -> sliderValue.toDouble()
-                            else -> pendingSeek ?: pos
-                        }
+                        val shown = { if (sliderDragging) sliderValue.toDouble() else pendingSeek ?: position.doubleValue }
                         // As on YouTube: "0:03 / 1:34:17" on the left, the screen-size button on the right.
                         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             // The buttons keep their size; the text gives way on a narrow screen.
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Text(clock(shown), color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            PlayedLabel(shown)
                             Text(" / " + clock(dur), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelLarge)
-                            val ahead = (cached.doubleValue - pos).coerceAtLeast(0.0)
-                            if (ahead >= 1) Text((if (compact) "  ·  " else "   ·   ") + stringResource(R.string.player_buffered, clock(ahead)),
-                                color = Color.White.copy(alpha = 0.55f),
-                                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            BufferedLabel(compact)
                             }
                             val casting = cast.tv.value != null // a TV keeps its own speed
                             val button = Modifier.size(48.dp).tvFocusRing(shape = CircleShape, focusedColor = Color.White)
@@ -2598,8 +2662,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             }
                         }
                         SeekBar(
-                            fraction = if (dur > 0) (shown / dur).toFloat().coerceIn(0f, 1f) else 0f,
-                            cachedFraction = if (dur > 0) (cached.doubleValue / dur).toFloat().coerceIn(0f, 1f) else 0f,
+                            fraction = { if (dur > 0) (shown() / dur).toFloat().coerceIn(0f, 1f) else 0f },
+                            cachedFraction = { if (dur > 0) (cached.doubleValue / dur).toFloat().coerceIn(0f, 1f) else 0f },
                             ready = remember(spans.value) { readyRanges(spans.value) },
                             chapters = remember(chapters.value, dur) {
                                 PlayerGestures.chapterMarkerFractions(chapters.value, dur)
@@ -2614,7 +2678,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             },
                             onStepSeek = { deltaSeconds ->
                                 if (dur > 0) {
-                                    val target = ((pendingSeek ?: pos) + deltaSeconds).coerceIn(0.0, dur)
+                                    val target = ((pendingSeek ?: position.doubleValue) + deltaSeconds).coerceIn(0.0, dur)
                                     pendingSeek = target
                                     prefetchFor(target, dur)
                                     seekTo(target)
@@ -2786,6 +2850,28 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
     }
 
+    /** Time played. Recomposes once a second, when the text changes. */
+    @Composable
+    private fun PlayedLabel(shown: () -> Double) {
+        val latest by rememberUpdatedState(shown)
+        val text by remember { derivedStateOf { clock(latest()) } }
+        Text(text, color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
+
+    /** How much mpv holds ahead of the picture; nothing under a second. */
+    @Composable
+    private fun BufferedLabel(compact: Boolean) {
+        val ahead by remember { derivedStateOf {
+            (cached.doubleValue - position.doubleValue).takeIf { it >= 1 }?.let(::clock)
+        } }
+        ahead?.let {
+            Text((if (compact) "  ·  " else "   ·   ") + stringResource(R.string.player_buffered, it),
+                color = Color.White.copy(alpha = 0.55f),
+                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
     /** The stretches of the file that are fully here, neighbours joined, positions 0..1. */
     private fun readyRanges(list: List<Span>): List<ClosedFloatingPointRange<Float>> {
         val out = ArrayList<ClosedFloatingPointRange<Float>>()
@@ -2805,8 +2891,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
      */
     @Composable
     private fun SeekBar(
-        fraction: Float,
-        cachedFraction: Float,
+        fraction: () -> Float,
+        cachedFraction: () -> Float,
         ready: List<ClosedFloatingPointRange<Float>>,
         chapters: List<Float> = emptyList(),
         onDrag: (Float) -> Unit,
@@ -2851,6 +2937,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     }
                 },
         ) {
+            // Read here, so a step of the clock only redraws the bar.
+            val fraction = fraction()
+            val cachedFraction = cachedFraction()
             val h = (if (active) 6.dp else 4.5.dp).toPx()
             val y = size.height / 2 - h / 2
             val r = CornerRadius(h / 2)
@@ -3143,6 +3232,8 @@ private fun clock(seconds: Double): String = PlayerGestures.clock(seconds)
 private data class Look(val dark: Boolean, val theme: AppTheme, val reduced: Boolean, val dynamic: Boolean)
 private data class DetailSlice(val entry: DownloadEntry?, val error: String?, val deleteRequest: DeleteRequest?)
 
+/** Longest an episode switch waits for the engine before opening the file anyway. */
+private const val SWITCH_WAIT_MS = 800L
 private const val SUBFONT_VERSION = "2"
 private val TEXT_SUBTITLE_EXTS = setOf("srt", "ass", "ssa", "vtt", "smi", "sub")
 private val THAI_NAME_REGEX = Regex("""(^|[^a-zA-Z])(th|tha|thai)([^a-zA-Z]|$)""", RegexOption.IGNORE_CASE)

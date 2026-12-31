@@ -8,6 +8,22 @@ class PlaybackLeases(private val onChanged: () -> Unit = {}) {
 
     fun activeKeys(): Set<String> = synchronized(counts) { counts.keys.toSet() }
 
+    /** Built-in players on screen, and whether each is playing (here or on a TV). */
+    private val players = mutableMapOf<Any, Boolean>()
+
+    /** A lease outlives a pause, so the player says itself whether video is moving. */
+    fun setPlaying(player: Any, playing: Boolean) {
+        val changed = synchronized(players) { players.put(player, playing) != playing }
+        if (changed) onChanged()
+    }
+
+    fun playerClosed(player: Any) {
+        val changed = synchronized(players) { players.remove(player) != null }
+        if (changed) onChanged()
+    }
+
+    fun isPlaying(): Boolean = synchronized(players) { players.values.any { it } }
+
     fun acquire(key: String): AutoCloseable {
         synchronized(counts) { counts[key] = (counts[key] ?: 0) + 1 }
         onChanged()

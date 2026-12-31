@@ -65,7 +65,7 @@ class LibrarySession(
     private var eventJob: Job? = null
     private var externalPlaybackJob: Job? = null
     private var lastServiceUpdate = 0L
-    private var lastServiceSent: List<Any>? = null
+    private var lastServiceSent: ServiceNotice? = null
     private var lastTrafficAt = 0L
 
     private var draftGeneration = 0L
@@ -79,7 +79,7 @@ class LibrarySession(
     private var pendingAntiDpiTarget: Boolean? = null
     private var batteryReceiverRegistered = false
     private var batteryPercent: Int = -1
-    private var batteryCharging = false
+    @Volatile private var batteryCharging = false
     private var playNextLatchedUri: String? = null
     private var activeFileOnlyPlayback: Pair<String, String>? = null
 
@@ -712,11 +712,8 @@ class LibrarySession(
     private suspend fun applySeedingSettings(force: Boolean = false) {
         if (!_ui.value.engineReady) return
         val state = _ui.value
-        val battery = app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
-        val batteryStatus = battery?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
-        val charging = batteryStatus == android.os.BatteryManager.BATTERY_STATUS_CHARGING || batteryStatus == android.os.BatteryManager.BATTERY_STATUS_FULL
         val playing = (app as? WebtorApp)?.playbackLeases?.activeKeys().orEmpty().isNotEmpty()
-        val allowed = state.networkAllowed && networkSnapshot.connected && (!state.seedWiFiOnly || networkSnapshot.wifi) && (!state.seedChargingOnly || charging) && !playing
+        val allowed = state.networkAllowed && networkSnapshot.connected && (!state.seedWiFiOnly || networkSnapshot.wifi) && (!state.seedChargingOnly || batteryCharging) && !playing
         val signature = "${state.seedingEnabled}:$allowed:${state.seedRatioMilli}:${state.seedTimeMinutes}:${state.seedUploadKiB}"
         if (!force && signature == lastSeedSignature) return
         runCatching { withContext(io) { client.setSeeding(state.seedingEnabled, allowed, state.seedRatioMilli, state.seedTimeMinutes, state.seedUploadKiB) } }
@@ -1695,9 +1692,9 @@ class LibrarySession(
     /**
      * The built-in player moved to another episode of the same torrent by itself (next,
      * previous, a tap in the list): point the engine at that file, as Play does, without
-     * opening a new player.
+     * opening a new player. The job ends once the engine has been told.
      */
-    fun playerSwitched(entryKey: String, fileIndex: Int) {
+    fun playerSwitched(entryKey: String, fileIndex: Int): Job =
         scope.launchCommand {
             val current = _ui.value.library.find { it.key == entryKey } ?: return@launchCommand
             val id = current.engineId ?: return@launchCommand
@@ -1714,7 +1711,6 @@ class LibrarySession(
                 }
             }
         }
-    }
 
     fun play(entry: DownloadEntry, fileIndex: Int? = null, fromStart: Boolean = false) {
         scope.launchCommand {
@@ -2997,8 +2993,15 @@ class LibrarySession(
     private suspend fun eventLoop() {
         initialized.await()
         var eventVersion = -1L
+        val uiVisible = (app as? WebtorApp)?.uiVisible
         while (true) {
             if (isShuttingDown.get()) break
+            // The engine reports a change every second while bytes move. With no screen
+            // open nobody sees that; opening one ends the wait at once.
+            if (uiVisible?.value == false) {
+                withTimeoutOrNull(BACKGROUND_POLL_MS) { uiVisible.first { it } }
+                if (isShuttingDown.get()) break
+            }
             val nextVersion = try {
                 // Bound recovery reads for newly attached/missing status and
                 // metadata-pending records; ordinary idle rows stay event-driven.
@@ -3083,24 +3086,15 @@ class LibrarySession(
 
     private fun applyStatus(t: TorrentStatus, key: String, generation: Long) {
         var completed: DownloadEntry? = null
+        val byIndex = t.files.associateBy { it.index }
         _ui.update { state ->
             val idx = state.library.indexOfFirst { it.key == key }
             if (idx < 0) return@update state
             val entry = state.library[idx]
             if (entry.generation != generation || entry.isDeleting) return@update state
-            val files = entry.files.map { f ->
-                val tf = t.files.find { it.index == f.index }
-                // Keep the saved progress visible while rechecking. Only the
-                // final verified result may correct it (e.g. after corruption).
-                if (tf != null && !t.checking) {
-                    f.copy(
-                        progress = tf.progress,
-                        verifiedBytes = tf.verifiedBytes.coerceIn(0L, f.length.coerceAtLeast(0L)),
-                    )
-                } else {
-                    f
-                }
-            }
+            // Keep the saved progress visible while rechecking. Only the
+            // final verified result may correct it (e.g. after corruption).
+            val files = if (t.checking) entry.files else withEngineProgress(entry.files, byIndex)
             val lifecycleState = when {
                 t.error != null -> EntryLifecycleState.ERROR
                 !entry.metadataReady -> if (t.paused) EntryLifecycleState.PAUSED else EntryLifecycleState.DOWNLOADING
@@ -3255,19 +3249,17 @@ class LibrarySession(
         val now = android.os.SystemClock.elapsedRealtime()
         // The wake and Wi-Fi locks are for data that is moving. A download with no
         // peers would otherwise keep the CPU and radio up all night for nothing.
-        val moving = lastServiceSent == null || playbackKeys.isNotEmpty() || library.any {
+        // A paused video keeps its lease but moves nothing. Players outside this app do not
+        // say whether they play; theirs counts while the engine moves bytes for them.
+        val playing = playbackKeys.isNotEmpty() && (app as? WebtorApp)?.playbackLeases?.isPlaying() == true
+        val moving = lastServiceSent == null || playing || library.any {
             it.checking || (it.liveDownloadSpeed() ?: 0L) > 0L || (it.liveUploadSpeed() ?: 0L) > 0L
         }
         if (moving) lastTrafficAt = now
         val holdLocks = now - lastTrafficAt < TRANSFER_LOCK_GRACE_MS
-        val sent = listOf<Any>(
-            notification.title, notification.progress, notification.text, notification.multiple,
-            notification.playbackOnly, notification.streaming, playbackStatsLine(_ui.value), holdLocks,
-        )
-        // An unchanged notification is not redrawn every second, which costs the
-        // system more than the app. The slow refresh restores one lost to a restart.
-        val due = now - lastServiceUpdate >= if (sent == lastServiceSent) SERVICE_REFRESH_MS else 1000L
-        if (force || due) {
+        val next = ServiceNotice(notification, playbackStatsLine(_ui.value), holdLocks)
+        val uiVisible = (app as? WebtorApp)?.uiVisible?.value != false
+        if (force || serviceUpdateDue(lastServiceSent, next, now - lastServiceUpdate, uiVisible)) {
             PlayService.start(
                 app,
                 notification.title,
@@ -3277,11 +3269,11 @@ class LibrarySession(
                 multiple = notification.multiple,
                 playbackOnly = notification.playbackOnly,
                 streaming = notification.streaming,
-                stats = playbackStatsLine(_ui.value),
+                stats = next.stats,
                 holdLocks = holdLocks,
             )
             lastServiceUpdate = now
-            lastServiceSent = sent
+            lastServiceSent = next
         }
     }
 
@@ -3364,7 +3356,8 @@ internal fun nextEpisodeToWarm(entry: DownloadEntry, playing: SavedFile, playNex
 
 /** The engine signals readiness only after a rest with no player open; the app still checks its own state. */
 private const val TRANSFER_LOCK_GRACE_MS = 180_000L
-private const val SERVICE_REFRESH_MS = 60_000L
+/** How often the library is read from the engine while no screen of the app shows. */
+private const val BACKGROUND_POLL_MS = 5_000L
 private const val EXTERNAL_PLAYBACK_POLL_MS = 10_000L
 internal const val EXTERNAL_PLAYBACK_IDLE_MS = 120_000L
 
@@ -3389,6 +3382,16 @@ internal class ExternalPlaybackIdle(private val idleMs: Long = EXTERNAL_PLAYBACK
         return true
     }
 }
+
+/** [files] with the progress the engine reports; files it does not list keep theirs. */
+internal fun withEngineProgress(files: List<SavedFile>, byIndex: Map<Int, webtor.core.TorrentFile>): List<SavedFile> =
+    files.map { f ->
+        val tf = byIndex[f.index] ?: return@map f
+        f.copy(
+            progress = tf.progress,
+            verifiedBytes = tf.verifiedBytes.coerceIn(0L, f.length.coerceAtLeast(0L)),
+        )
+    }
 
 internal fun shouldDropIdleDirectPlay(entry: DownloadEntry, status: TorrentStatus, idleMinutes: Int): Boolean =
     idleMinutes > 0 && entry.directPlay && status.idleDropReady && status.playbackReaders == 0 &&

@@ -18,4 +18,23 @@ class PlaybackLeasesTest {
         second.close()
         assertTrue(leases.activeKeys().isEmpty())
     }
+
+    @Test
+    fun pausedPlayerKeepsItsLeaseButIsNotPlaying() {
+        var changes = 0
+        val leases = PlaybackLeases { changes++ }
+        val player = Any()
+        leases.acquire("a").use {
+            leases.setPlaying(player, true)
+            assertTrue(leases.isPlaying())
+            leases.setPlaying(player, false)
+            leases.setPlaying(player, false)
+            assertFalse(leases.isPlaying())
+            assertEquals(setOf("a"), leases.activeKeys())
+            assertEquals(3, changes) // acquire, play, pause: a repeat says nothing new
+            leases.setPlaying(player, true)
+            leases.playerClosed(player)
+            assertFalse(leases.isPlaying())
+        }
+    }
 }
