@@ -141,6 +141,8 @@ pub struct TorrentInner {
     pub(crate) warm_epoch: Instant,
     /// Bumped under the `pieces` write lock; see [`Self::pieces_mut`].
     pieces_generation: AtomicU64,
+    /// Last answer of [`Self::all_pieces_complete`]: `generation << 1 | answer`.
+    all_complete: AtomicU64,
     pub(crate) wanted_pieces: Mutex<Option<Arc<WantedPieces>>>,
     pub(crate) saved_queue: Mutex<SharedQueue>,
     /// Saved to the user's files, not Direct Play.
@@ -169,6 +171,8 @@ pub struct TorrentInner {
     pub peer_notify: tokio::sync::Notify,
     pub trackers: RwLock<Vec<Vec<String>>>,
     pub web_seeds: RwLock<Vec<String>>,
+    /// Wakes the web seed task; see [`Self::wake_web_seeds`].
+    pub(crate) webseed_wake: Arc<tokio::sync::Notify>,
     pub webseed_stats: crate::stats::AtomicConnStats,
 
     pub request_focus: AtomicI64, // 0 = none, offset + 1
@@ -223,9 +227,33 @@ fn background_rank(priority: PiecePriority, partial: bool, availability: i32) ->
     }
 }
 
+/// What is being played (set by `Torrent::set_playback_interest`): the pieces
+/// of that file and the one at its playhead. Several episodes of one torrent
+/// can hold pieces of equal priority; the one on screen goes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlayRange {
+    pub(crate) begin: PieceIndex,
+    pub(crate) end: PieceIndex,
+    pub(crate) focus: PieceIndex,
+}
+
+impl PlayRange {
+    pub(crate) fn contains(&self, piece: PieceIndex) -> bool {
+        (self.begin..self.end).contains(&piece)
+    }
+
+    /// Tie-break among pieces of equal priority, lowest first: distance to the
+    /// playhead, ahead of it before behind it.
+    pub(crate) fn distance(&self, piece: PieceIndex) -> (u32, bool) {
+        (piece.abs_diff(self.focus), piece < self.focus)
+    }
+}
+
 /// One scan of `pieces` shared by every peer's refill.
 pub(crate) struct WantedPieces {
     pub(crate) generation: u64,
+    /// What `candidates` was ordered for.
+    play: Option<PlayRange>,
     /// Being hashed or written; they hold RAM but left `candidates`.
     pub(crate) checking: usize,
     built_at: Instant,
@@ -305,6 +333,7 @@ impl TorrentInner {
             last_seek_nudge_ms: AtomicU64::new(0),
             warm_epoch: Instant::now(),
             pieces_generation: AtomicU64::new(0),
+            all_complete: AtomicU64::new(u64::MAX),
             wanted_pieces: Mutex::new(None),
             saved_queue: Mutex::new(SharedQueue::default()),
             saved_mode: std::sync::atomic::AtomicBool::new(false),
@@ -326,6 +355,7 @@ impl TorrentInner {
             peer_notify: tokio::sync::Notify::new(),
             trackers: RwLock::new(Vec::new()),
             web_seeds: RwLock::new(Vec::new()),
+            webseed_wake: Arc::default(),
             webseed_stats: crate::stats::AtomicConnStats::default(),
             request_focus: AtomicI64::new(0),
             interest_begin: AtomicI64::new(0),
@@ -351,7 +381,61 @@ impl TorrentInner {
         }
     }
 
-    /// The only way to write `pieces`: invalidates [`WantedPieces`]. The bump
+    /// Write `pieces` where often nothing changes: `edit` returns whether it
+    /// changed anything, and only then is [`WantedPieces`] invalidated. The
+    /// other way to write is [`Self::pieces_mut`]. Returns `edit`'s answer.
+    pub(crate) fn update_pieces(&self, edit: impl FnOnce(&mut [PieceEntry]) -> bool) -> bool {
+        let mut pieces = self.pieces.write();
+        let changed = edit(&mut pieces);
+        if changed {
+            self.pieces_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        changed
+    }
+
+    /// There are pieces and all are complete. Every peer asks on every wake,
+    /// so the scan is reused until `pieces` changes.
+    pub(crate) fn all_pieces_complete(&self) -> bool {
+        let cached = self.all_complete.load(Ordering::Relaxed);
+        if cached >> 1 == self.pieces_generation.load(Ordering::Relaxed) {
+            return cached & 1 == 1;
+        }
+        let pieces = self.pieces.read();
+        let complete = !pieces.is_empty() && pieces.iter().all(|p| p.complete);
+        let generation = self.pieces_generation.load(Ordering::Relaxed);
+        self.all_complete.store(generation << 1 | u64::from(complete), Ordering::Relaxed);
+        complete
+    }
+
+    /// The played file and its playhead piece; `None` when nothing was played.
+    pub(crate) fn play_range(&self) -> Option<PlayRange> {
+        let begin = self.interest_begin.load(Ordering::Relaxed) - 1;
+        let end = self.interest_end.load(Ordering::Relaxed) - 1;
+        if begin < 0 || begin >= end {
+            return None;
+        }
+        let (begin, end) = (begin as PieceIndex, end as PieceIndex);
+        // A focus left over from another file says nothing about this one.
+        let focus = self.focus_piece().filter(|p| (begin..end).contains(p)).unwrap_or(begin);
+        Some(PlayRange { begin, end, focus })
+    }
+
+    /// The piece at the request focus.
+    pub(crate) fn focus_piece(&self) -> Option<PieceIndex> {
+        let offset = self.request_focus.load(Ordering::Relaxed) - 1;
+        let piece_length = self.info.read().as_ref()?.piece_length;
+        (offset >= 0 && piece_length > 0).then(|| (offset / piece_length) as PieceIndex)
+    }
+
+    /// Something the web seed task waits for changed. Without web seeds there
+    /// is nothing for it to do, so it sleeps on.
+    fn wake_web_seeds(&self) {
+        if !self.web_seeds.read().is_empty() || self.closed.load(Ordering::Relaxed) {
+            self.webseed_wake.notify_one();
+        }
+    }
+
+    /// Writes `pieces` and invalidates [`WantedPieces`]. The bump
     /// happens with the lock held, so a reader never pairs new data with an
     /// old generation or the reverse.
     pub fn pieces_mut(&self) -> parking_lot::RwLockWriteGuard<'_, Vec<PieceEntry>> {
@@ -363,12 +447,13 @@ impl TorrentInner {
     /// The per-piece refill inputs, rebuilt only when `pieces` changed. Every
     /// peer refills at once after a seek; all of them share one scan.
     pub(crate) fn wanted_pieces(&self) -> Arc<WantedPieces> {
+        let play = self.play_range();
         let pieces = self.pieces.read();
         let generation = self.pieces_generation.load(Ordering::Relaxed);
         let mut cached = self.wanted_pieces.lock();
         if let Some(wanted) = cached
             .as_ref()
-            .filter(|w| w.generation == generation && w.built_at.elapsed() < WANTED_MAX_AGE)
+            .filter(|w| w.generation == generation && w.play == play && w.built_at.elapsed() < WANTED_MAX_AGE)
         {
             return wanted.clone();
         }
@@ -387,13 +472,20 @@ impl TorrentInner {
                 candidates.push((p.index, p.priority, p.partial, p.chunks_total, self.availability(p.index)));
             }
         }
-        // Pieces were collected in index order, so a stable sort keeps index
-        // as the tie-break. Same order as `piece_order_cmp`.
+        // Equal priority: the played file first, then nearest its playhead.
+        // Pieces were collected in index order, so without playback a stable
+        // sort keeps index as the tie-break.
         candidates.sort_by_key(|c| {
-            (std::cmp::Reverse(c.1), background_rank(c.1, c.2, c.4))
+            (
+                std::cmp::Reverse(c.1),
+                play.is_some_and(|p| !p.contains(c.0)),
+                background_rank(c.1, c.2, c.4),
+                play.map(|p| p.distance(c.0)),
+            )
         });
         let wanted = Arc::new(WantedPieces {
             generation,
+            play,
             checking,
             built_at: Instant::now(),
             num_pieces: pieces.len() as u32,
@@ -411,6 +503,7 @@ impl TorrentInner {
         for handle in self.conn_handles.read().values() {
             handle.wake();
         }
+        self.wake_web_seeds();
         self.notify_progress();
     }
 
@@ -722,6 +815,7 @@ impl TorrentInner {
                 torrent.apply_hash_result(result);
             }
         });
+        pool.set_play_range(self.play_range());
         *slot = Some(pool);
     }
 

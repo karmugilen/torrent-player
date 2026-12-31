@@ -45,6 +45,11 @@ pub trait TorrentAnnounceInfo: Send + Sync {
     fn want_conns(&self) -> bool {
         self.need_data() || self.want_peers()
     }
+    /// Enough connected peers that the torrent need not hunt for more in a
+    /// hurry. False while starting or starved.
+    fn swarm_healthy(&self) -> bool {
+        false
+    }
     fn completed(&self) -> bool;
     /// BEP 27 private torrent: trackers only, never DHT or PEX.
     fn private(&self) -> bool {

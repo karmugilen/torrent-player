@@ -48,6 +48,7 @@ impl PeerSink for TorrentSourcesAdapter {
                 ws.push(u);
             }
         }
+        drop(ws); // `bump_change` reads it.
         self.torrent.bump_change();
     }
 
@@ -177,18 +178,21 @@ impl TorrentAnnounceInfo for TorrentSourcesAdapter {
         self.need_data() || self.torrent.seeding.load(Ordering::Relaxed)
     }
 
+    fn swarm_healthy(&self) -> bool {
+        let limit = self.torrent.conn_limit();
+        if limit == 0 {
+            return true; // Resting: no peer would be connected anyway.
+        }
+        let connected = self.torrent.conn_handles.read().values().filter(|h| !h.is_closed()).count();
+        // Peers that all choke us deliver nothing: that is still starving.
+        connected >= HEALTHY_PEERS.min(limit.div_ceil(2))
+            && (self.torrent.wanted_pieces().incomplete == 0
+                || self.torrent.live_peers.read().iter().any(|p| !p.is_choking()))
+    }
+
     fn completed(&self) -> bool {
         self.torrent.seeding.load(Ordering::Relaxed)
-            || self
-                .torrent
-                .info
-                .read()
-                .as_ref()
-                .map(|_info| {
-                    let pieces = self.torrent.pieces.read();
-                    !pieces.is_empty() && pieces.iter().all(|p| p.complete)
-                })
-                .unwrap_or(false)
+            || (self.torrent.info.read().is_some() && self.torrent.all_pieces_complete())
     }
 
     fn newly_completed(&self) -> bool {
@@ -232,6 +236,21 @@ pub struct ClientInner {
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
+/// Tokio worker threads for `cpus` cores.
+fn runtime_workers(cpus: Option<usize>) -> usize {
+    // On a phone more workers only spread the same work over more awake cores.
+    #[cfg(target_os = "android")]
+    return cpus.unwrap_or(4).clamp(2, 4);
+    // 4 workers starved dials under Ubuntu stream load (dial_ok ~19 with
+    // reader vs ~60 without). Match host CPUs so handshake/dial tasks keep
+    // pace with piece IO on the same runtime.
+    #[cfg(not(target_os = "android"))]
+    cpus.unwrap_or(8).clamp(8, 16)
+}
+
+/// Connected peers from which a torrent stops hunting for more in a hurry.
+const HEALTHY_PEERS: usize = 8;
+
 struct ClientRuntime(Option<tokio::runtime::Runtime>);
 
 impl Drop for ClientRuntime {
@@ -247,13 +266,7 @@ impl ClientInner {
         // Android stream_http shares this runtime with long-lived magnet
         // metadata waiters, so keep Tokio's 512 blocking thread cap instead
         // of capping it to a small multiple of piece hashers.
-        // 4 workers starved dials under Ubuntu stream load (dial_ok ~19 with
-        // reader vs ~60 without). Match host CPUs so handshake/dial tasks keep
-        // pace with piece IO on the same runtime.
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(8)
-            .clamp(8, 16);
+        let workers = runtime_workers(std::thread::available_parallelism().ok().map(|n| n.get()));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
             .max_blocking_threads(512)

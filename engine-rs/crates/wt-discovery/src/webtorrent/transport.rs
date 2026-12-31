@@ -70,8 +70,40 @@ pub struct SessionDescription {
     pub sdp: String,
 }
 
+/// Closes the peer connection when dropped. `RTCPeerConnection` does not do so
+/// itself: its ICE, DTLS and SCTP tasks and UDP sockets would live on.
+struct PcGuard {
+    pc: Arc<RTCPeerConnection>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl PcGuard {
+    /// Call from an async runtime.
+    fn new(pc: RTCPeerConnection) -> Self {
+        Self { pc: Arc::new(pc), runtime: tokio::runtime::Handle::current() }
+    }
+}
+
+impl std::ops::Deref for PcGuard {
+    type Target = RTCPeerConnection;
+    fn deref(&self) -> &RTCPeerConnection {
+        &self.pc
+    }
+}
+
+impl Drop for PcGuard {
+    fn drop(&mut self) {
+        let pc = Arc::clone(&self.pc);
+        self.runtime.spawn(async move {
+            let _ = pc.close().await;
+        });
+    }
+}
+
 /// An established data channel wrapped as a byte stream.
 pub struct DataChannelStream {
+    /// The connection under the channel, closed with it.
+    pc: Option<PcGuard>,
     dc: Arc<RTCDataChannel>,
     incoming: mpsc::UnboundedReceiver<Bytes>,
     outgoing: mpsc::UnboundedSender<Bytes>,
@@ -80,6 +112,11 @@ pub struct DataChannelStream {
 }
 
 impl DataChannelStream {
+    /// Tie the answering side's peer connection to this stream's lifetime.
+    pub(super) fn hold(&mut self, mut transport: Transport) {
+        self.pc = transport.pc.take();
+    }
+
     pub async fn close(&self) -> Result<(), WebTorrentError> {
         self.dc
             .close()
@@ -147,8 +184,9 @@ impl AsyncWrite for DataChannelStream {
     }
 }
 
+/// Dropping it closes the peer connection, unless an open stream took it over.
 pub struct Transport {
-    pc: Arc<RTCPeerConnection>,
+    pc: Option<PcGuard>,
     dc: Option<Arc<RTCDataChannel>>,
 }
 
@@ -192,7 +230,7 @@ impl Transport {
             .new_peer_connection(Self::config(ice))
             .await
             .map_err(|e| WebTorrentError::Webrtc(e.to_string()))?;
-        let pc = Arc::new(pc);
+        let pc = PcGuard::new(pc);
 
         let dc = pc
             .create_data_channel(DATA_CHANNEL_LABEL, None)
@@ -215,7 +253,7 @@ impl Transport {
             .ok_or_else(|| WebTorrentError::Webrtc("no local description".into()))?;
 
         Ok((
-            Self { pc, dc: Some(dc) },
+            Self { pc: Some(pc), dc: Some(dc) },
             SessionDescription {
                 sdp_type: local.sdp_type.to_string(),
                 sdp: local.sdp,
@@ -233,17 +271,20 @@ impl Transport {
             .clone()
             .ok_or_else(|| WebTorrentError::Webrtc("no data channel".into()))?;
         // Attach message handler before ICE completes so we never miss early data.
-        let stream = attach_messages(Arc::clone(&dc));
+        let mut stream = attach_messages(Arc::clone(&dc));
 
         let answer = RTCSessionDescription::answer(sdp.to_string())
             .map_err(|e| WebTorrentError::Webrtc(e.to_string()))?;
         let _ = sdp_type;
         self.pc
+            .as_ref()
+            .ok_or(WebTorrentError::Closed)?
             .set_remote_description(answer)
             .await
             .map_err(|e| WebTorrentError::Webrtc(e.to_string()))?;
 
         wait_dc_open(&dc).await?;
+        stream.pc = self.pc.take();
         Ok(stream)
     }
 
@@ -264,7 +305,7 @@ impl Transport {
             .new_peer_connection(Self::config(ice))
             .await
             .map_err(|e| WebTorrentError::Webrtc(e.to_string()))?;
-        let pc = Arc::new(pc);
+        let pc = PcGuard::new(pc);
 
         let (stream_tx, stream_rx) = oneshot::channel();
         let stream_tx = Arc::new(MutexOnce::new(Some(stream_tx)));
@@ -332,7 +373,7 @@ impl Transport {
             .ok_or_else(|| WebTorrentError::Webrtc("no local description".into()))?;
 
         // Keep PC alive until stream is delivered by holding it in Transport.
-        let transport = Self { pc, dc: None };
+        let transport = Self { pc: Some(pc), dc: None };
         let _ = RTCPeerConnectionState::Connected; // silence unused import if any
 
         Ok((
@@ -399,10 +440,51 @@ fn attach_messages(dc: Arc<RTCDataChannel>) -> DataChannelStream {
         }
     });
     DataChannelStream {
+        pc: None,
         dc,
         incoming: in_rx,
         outgoing: out_tx,
         read_buf: BytesMut::new(),
         closed: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn closed(pc: &RTCPeerConnection) -> bool {
+        for _ in 0..100 {
+            if pc.connection_state() == RTCPeerConnectionState::Closed {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn dropping_an_unanswered_offer_closes_its_peer_connection() {
+        let (transport, _) = Transport::create_offer(&[]).await.unwrap();
+        let pc = Arc::clone(&transport.pc.as_ref().unwrap().pc);
+        assert_ne!(pc.connection_state(), RTCPeerConnectionState::Closed);
+        drop(transport);
+        assert!(closed(&pc).await);
+    }
+
+    #[tokio::test]
+    async fn the_open_stream_owns_the_peer_connection() {
+        let (mut offerer, offer) = Transport::create_offer(&[]).await.unwrap();
+        let (answerer, answer, rx) =
+            Transport::create_answer(&[], &offer.sdp_type, &offer.sdp).await.unwrap();
+        let pc = Arc::clone(&offerer.pc.as_ref().unwrap().pc);
+        let stream = offerer.accept_answer(&answer.sdp_type, &answer.sdp).await.unwrap();
+        let mut remote = rx.await.unwrap();
+        remote.hold(answerer);
+        drop(offerer);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(pc.connection_state(), RTCPeerConnectionState::Connected);
+        drop(stream);
+        assert!(closed(&pc).await);
     }
 }

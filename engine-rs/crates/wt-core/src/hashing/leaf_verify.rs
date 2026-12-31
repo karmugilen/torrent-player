@@ -8,8 +8,7 @@
 //! ([`ExpectedHash::V2PieceLayer`] / [`ExpectedHash::V2FileRoot`]). No proof
 //! layers are needed, because that hash is itself the proof.
 
-use sha2::{Digest, Sha256};
-use wt_meta::merkle::{root, round_up_to_power_of_two, BLOCK_SIZE};
+use wt_meta::merkle::{round_up_to_power_of_two, BLOCK_SIZE};
 use wt_types::{FileInfo, Info, PieceIndex};
 
 use super::hash_exchange::{file_by_pieces_root, HashRequestKey, MAX_HASH_REQUEST_LENGTH};
@@ -30,7 +29,7 @@ pub enum LeafCheck {
 /// SHA-256 of one block: a v2 Merkle leaf. A short final block is hashed as
 /// is, without padding.
 pub fn leaf_hash(block: &[u8]) -> [u8; 32] {
-    Sha256::digest(block).into()
+    super::sha256::sha256(block)
 }
 
 /// Leaves per full piece; `None` unless the piece length is a power-of-two
@@ -118,7 +117,9 @@ pub fn leaf_layer_matches(expected: &ExpectedHash, leaves: &[[u8; 32]]) -> bool 
         Some(ExpectedHash::V2PieceLayer(h) | ExpectedHash::V2FileRoot(h)) => h,
         _ => return false,
     };
-    leaves.len() >= 2 && root(leaves).is_ok_and(|r| r == want)
+    leaves.len() >= 2
+        && leaves.len().is_power_of_two()
+        && super::sha256::root_with_pad(leaves.to_vec(), [0; 32]) == want
 }
 
 /// Check the block at byte offset `begin` of its piece against `leaves`.

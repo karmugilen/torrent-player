@@ -15,8 +15,21 @@ use crate::torrent::TorrentInner;
 
 const MAX_FETCH_BYTES: i64 = 1 << 20;
 const MAX_FETCHES: usize = 4;
+/// Changes arrive in bursts; look at the pieces once for all of them.
+const SETTLE: Duration = Duration::from_millis(25);
+/// Safety net while data is still wanted and no fetch is running.
+const RECHECK: Duration = Duration::from_secs(1);
+
+fn release(pending: &mut HashSet<u32>, begin: u32, end: u32) {
+    for req in begin..end {
+        pending.remove(&req);
+    }
+}
 
 pub(crate) async fn run(client: Weak<ClientInner>, torrent: Weak<TorrentInner>) {
+    let Some(wake) = torrent.upgrade().map(|t| Arc::clone(&t.webseed_wake)) else {
+        return;
+    };
     let mut sources = HashMap::new();
     let mut pending = HashSet::new();
     let mut jobs = JoinSet::new();
@@ -30,14 +43,13 @@ pub(crate) async fn run(client: Weak<ClientInner>, torrent: Weak<TorrentInner>) 
         }
         while let Some(result) = jobs.try_join_next() {
             if let Ok((begin, end)) = result {
-                for req in begin..end {
-                    pending.remove(&req);
-                }
+                release(&mut pending, begin, end);
             }
         }
-        if !torrent.data_download_disallowed.load(Ordering::Relaxed) {
-            torrent.start_hashing();
-            if let Some(info) = torrent.info.read().clone() {
+        let allowed = || !torrent.data_download_disallowed.load(Ordering::Relaxed);
+        if allowed() {
+            let info = torrent.info.read().clone();
+            if let Some(info) = info {
                 for url in torrent.web_seeds.read().iter() {
                     if !sources.contains_key(url) {
                         if let Ok(mut source) = WebSeedClient::new(url, MAX_FETCHES) {
@@ -46,7 +58,8 @@ pub(crate) async fn run(client: Weak<ClientInner>, torrent: Weak<TorrentInner>) 
                         }
                     }
                 }
-                while jobs.len() < MAX_FETCHES && !sources.is_empty() {
+                // Building a client takes a moment: look at the gate again.
+                while jobs.len() < MAX_FETCHES && !sources.is_empty() && allowed() {
                     let focus = torrent
                         .request_focus
                         .load(Ordering::Relaxed)
@@ -91,6 +104,8 @@ pub(crate) async fn run(client: Weak<ClientInner>, torrent: Weak<TorrentInner>) 
                     let Some((_, _, piece, block, begin, end)) = next else {
                         break;
                     };
+                    // Without peers nobody else has started the hashers.
+                    torrent.start_hashing();
                     pending.extend(begin..end);
                     let source = sources
                         .values()
@@ -179,11 +194,20 @@ pub(crate) async fn run(client: Weak<ClientInner>, torrent: Weak<TorrentInner>) 
             while jobs.join_next().await.is_some() {}
             pending.clear();
         }
+        let recheck = !sources.is_empty() && allowed() && torrent.any_wanted_incomplete();
         drop(torrent);
         drop(client);
-        // Most torrents have no web seed: poll those gently, not 40 times a second.
-        let idle = if sources.is_empty() { 1_000 } else { 25 };
-        tokio::time::sleep(Duration::from_millis(idle)).await;
+        // Most torrents have no web seed, and a finished or paused one needs
+        // nothing: those sleep until `bump_change` wakes them.
+        tokio::select! {
+            Some(done) = jobs.join_next(), if !jobs.is_empty() => {
+                if let Ok((begin, end)) = done {
+                    release(&mut pending, begin, end);
+                }
+            }
+            _ = wake.notified() => tokio::time::sleep(SETTLE).await,
+            _ = tokio::time::sleep(RECHECK), if recheck => {}
+        }
     }
     jobs.abort_all();
 }

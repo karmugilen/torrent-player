@@ -29,6 +29,8 @@ use crate::{ClientConfig, CoreError, Result, StatusEvent, TorrentSpec};
 pub const DHT_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Least time from the start of one DHT traversal to the next.
 pub const DHT_ANNOUNCE_MIN_GAP: Duration = Duration::from_secs(30);
+/// The same while the torrent has healthy connected peers.
+pub const DHT_HEALTHY_MIN_GAP: Duration = Duration::from_secs(5 * 60);
 /// Go `dhtAnnouncer` sleeps 5 minutes after an announce error (DNS etc.).
 pub const DHT_ANNOUNCE_ERROR_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// Go `timeboxedAnnounceToDht` keeps one get_peers traversal open this long.
@@ -337,6 +339,9 @@ impl Sources {
                 self.push_snapshot(ih, &e.info, port);
                 self.dispatcher.announce_now(ih);
             }
+            for ws in &e.ws_clients {
+                ws.reconnect_now();
+            }
         }
         self.spawn_dht_announcer(entry);
     }
@@ -527,6 +532,7 @@ impl Sources {
     }
 
     fn push_snapshot(&self, ih: InfoHash, info: &Arc<dyn TorrentAnnounceInfo>, port: u16) {
+        self.dispatcher.set_swarm_healthy(ih, info.swarm_healthy());
         self.dispatcher
             .update_torrent(wt_discovery::tracker::TorrentAnnounceSnapshot {
                 info_hash: ih,
@@ -641,7 +647,18 @@ impl Sources {
                 }
                 // A traversal that ends at once, as with few nodes, must not restart
                 // at once: that keeps the radio up for no new peers.
-                tokio::time::sleep(DHT_ANNOUNCE_MIN_GAP.saturating_sub(started.elapsed())).await;
+                // Looked at again on the way: losing the peers ends a long gap.
+                loop {
+                    let healthy = {
+                        let info = Arc::clone(&entry_task.lock().info);
+                        info.swarm_healthy()
+                    };
+                    let left = dht_gap(healthy).saturating_sub(started.elapsed());
+                    if left.is_zero() {
+                        break;
+                    }
+                    tokio::time::sleep(left.min(DHT_ANNOUNCE_MIN_GAP)).await;
+                }
             }
         });
         entry.lock().dht_announcer = Some(handle);
@@ -726,6 +743,11 @@ impl Sources {
         tasks.retain(|task| !task.is_finished());
         tasks.push(handle);
     }
+}
+
+/// Least time from the start of one DHT traversal to the next.
+fn dht_gap(healthy: bool) -> Duration {
+    if healthy { DHT_HEALTHY_MIN_GAP } else { DHT_ANNOUNCE_MIN_GAP }
 }
 
 /// Returns false when every short-hash announce failed to start (Go backs off).

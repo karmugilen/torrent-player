@@ -34,6 +34,8 @@ pub const MAX_CWND: usize = 8 * 1024 * 1024; // 8 MiB for high loopback throughp
 pub const DEFAULT_RECV_WND: u32 = 8 * 1024 * 1024;
 pub const DUP_ACKS_BEFORE_RESEND: u16 = 3;
 const WINDOW_UPDATE_BYTES: u32 = 64 * 1024;
+/// In-order DATA packets per ACK within one receive batch.
+const ACK_EVERY_PACKETS: usize = 2;
 const MAX_SACK_BYTES: usize = 32;
 const MAX_OOO_PACKETS: usize = 6144;
 const MAX_UTP_STREAMS: usize = 512;
@@ -350,6 +352,14 @@ fn encode_ack_packet(st: &mut StreamState, delay: u32, sack: Option<&[u8]>) -> B
     b.freeze()
 }
 
+/// The ACK for everything received so far, and where to send it.
+fn flush_ack(st: &mut StreamState) -> (Bytes, SocketAddr) {
+    st.unacked_recv_count = 0;
+    let delay = st.last_measured_delay;
+    let sack = st.selective_ack_bitmask();
+    (encode_ack_packet(st, delay, sack.as_deref()), st.remote_addr)
+}
+
 /// A uTP Stream socket implementing `AsyncRead + AsyncWrite`.
 pub struct UtpStream {
     inner: Arc<UtpStreamInner>,
@@ -489,12 +499,8 @@ impl AsyncRead for UtpStream {
                 || reopened >= WINDOW_UPDATE_BYTES
                 || (st.last_advertised_window == 0 && window > 0)
             {
-                st.unacked_recv_count = 0;
-                let delay = st.last_measured_delay;
-                let sack = st.selective_ack_bitmask();
-                let packet = encode_ack_packet(&mut st, delay, sack.as_deref());
-                let target = st.remote_addr;
-                let _ = this.inner.socket_tx.send((packet, target));
+                let ack = flush_ack(&mut st);
+                let _ = this.inner.socket_tx.send(ack);
             }
 
             return Poll::Ready(Ok(()));
@@ -772,9 +778,19 @@ impl UtpSocket {
             let mut reader = crate::udp_batch::DatagramReader::new();
             let mut queued = std::collections::VecDeque::new();
             let mut cores = crate::fast_core::CorePin::new();
+            // Streams holding a DATA packet that is not ACKed yet.
+            let mut ack_due: Vec<Arc<UtpStreamInner>> = Vec::new();
 
             while !closed_in.load(Ordering::Relaxed) {
                 if queued.is_empty() {
+                    // The batch is done: ACK what is left before waiting, so a
+                    // lone packet is never held back.
+                    for inner in ack_due.drain(..) {
+                        let mut st = inner.state.lock();
+                        if st.unacked_recv_count > 0 && !st.is_reset {
+                            let _ = out_tx_in.send(flush_ack(&mut st));
+                        }
+                    }
                     cores.follow_playback();
                     if reader.read(&udp_in, &mut queued).await.is_err() {
                         // The runtime that owns the socket has gone.
@@ -1084,6 +1100,10 @@ impl UtpSocket {
 
                 match pkt_type {
                     ST_DATA => {
+                        // A gap, a duplicate, or the packet that fills a gap:
+                        // the sender needs to know at once.
+                        let irregular = hdr.seq_nr != st.expected_seq_nr
+                            || !st.out_of_order.is_empty();
                         if hdr.seq_nr == st.expected_seq_nr {
                             st.recv_buf.extend_from_slice(&payload);
                             st.expected_seq_nr = st.expected_seq_nr.wrapping_add(1);
@@ -1112,14 +1132,15 @@ impl UtpSocket {
                         st.ack_nr = st.expected_seq_nr.wrapping_sub(1);
                         st.unacked_recv_count += 1;
 
-                        // ACK every DATA promptly — delayed ACK (>=2) starved
-                        // public-swarm peers that wait for ack before more data.
-                        let should_ack = st.unacked_recv_count >= 1 || !st.out_of_order.is_empty();
-                        if should_ack {
-                            st.unacked_recv_count = 0;
-                            let sack_bytes = st.selective_ack_bitmask();
-                            let pkt = encode_ack_packet(&mut st, delay, sack_bytes.as_deref());
-                            let _ = out_tx_in.send((pkt, peer));
+                        // One ACK per two packets halves the uplink packets of
+                        // a fast download. The odd one out is ACKed as soon as
+                        // this batch is processed, not on a timer: peers that
+                        // wait for the ACK before sending more never stall.
+                        if irregular || st.unacked_recv_count >= ACK_EVERY_PACKETS {
+                            let _ = out_tx_in.send(flush_ack(&mut st));
+                        } else {
+                            drop(st);
+                            ack_due.push(inner);
                         }
                     }
                     ST_FIN => {

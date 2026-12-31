@@ -4,6 +4,7 @@ mod leaf_verify;
 mod piece_layers;
 mod pool;
 mod sha1_backend;
+mod sha256;
 mod smartban;
 mod verify;
 
