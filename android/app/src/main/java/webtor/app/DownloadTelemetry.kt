@@ -48,7 +48,32 @@ data class DownloadNotification(
     val playbackOnly: Boolean = false,
     /** Only Direct Play is active: shown as playback (play icon, no progress bar), Stop kept. */
     val streaming: Boolean = false,
+    /** What is going on and how many of each, without the live numbers: a change here is shown at once. */
+    val phase: String = "",
 )
+
+/** Everything the transfer service is told. */
+internal data class ServiceNotice(
+    val notification: DownloadNotification,
+    val stats: String,
+    val holdLocks: Boolean,
+) {
+    /** The part that matters at once: not the speed, size and percentage. */
+    private fun state() = copy(notification = notification.copy(text = "", progress = 0), stats = "")
+    fun sameState(other: ServiceNotice) = state() == other.state()
+}
+
+/**
+ * Whether [next] goes to the service now, [elapsedMs] after [last]. Every update makes the
+ * system redraw the notification, so live numbers are slow, and slower with no screen open.
+ * An unchanged one is only repeated now and then, to restore one lost to a restart.
+ */
+internal fun serviceUpdateDue(last: ServiceNotice?, next: ServiceNotice, elapsedMs: Long, uiVisible: Boolean): Boolean = when {
+    last == null -> true
+    next == last -> elapsedMs >= 60_000L
+    !next.sameState(last) -> elapsedMs >= 1_000L
+    else -> elapsedMs >= if (uiVisible) 5_000L else 30_000L
+}
 
 fun downloadNotification(all: List<DownloadEntry>, playbackKeys: Set<String> = emptySet()): DownloadNotification? {
     // Direct Play shows a notification only while a player is reading it. An
@@ -60,11 +85,11 @@ fun downloadNotification(all: List<DownloadEntry>, playbackKeys: Set<String> = e
         val seeds = entries.filter { !it.paused && !it.isDeleting && it.liveStatus()?.seeding == true }
         if (seeds.isNotEmpty()) return DownloadNotification(
             title = if (seeds.size == 1) seeds.first().title else "${seeds.size} torrents seeding",
-            text = "Seeding · ↑ ${formatSpeed(seeds.sumOf { it.liveStatus()?.uploadSpeed ?: 0L })}", progress = 100, multiple = seeds.size > 1)
+            text = "Seeding · ↑ ${formatSpeed(seeds.sumOf { it.liveStatus()?.uploadSpeed ?: 0L })}", progress = 100, multiple = seeds.size > 1, phase = "seeding ${seeds.size}")
         val playing = entries.filter { it.key in playbackKeys && !it.isDeleting }
         return if (playing.isEmpty()) null else DownloadNotification(
             title = if (playing.size == 1) playing.first().title else "Video playback",
-            text = "Serving video to your player", progress = 100, multiple = playing.size > 1, playbackOnly = true)
+            text = "Serving video to your player", progress = 100, multiple = playing.size > 1, playbackOnly = true, phase = "playing ${playing.size}")
     }
     val streaming = active.filter { it.directPlay && !it.checking }
     val downloading = active.filter { !it.directPlay && it.metadataReady && !it.checking }
@@ -107,6 +132,7 @@ fun downloadNotification(all: List<DownloadEntry>, playbackKeys: Set<String> = e
         progress = progress,
         multiple = active.size > 1,
         streaming = streamingOnly,
+        phase = "active ${downloading.size} ${streaming.size} ${checking.size} $waiting",
     )
 }
 

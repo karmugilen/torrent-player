@@ -9,6 +9,9 @@ import java.util.WeakHashMap
 import webtor.core.EngineClient
 import android.net.ConnectivityManager
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class WebtorApp : Application() {
     val playbackLeases = PlaybackLeases { if (::session.isInitialized) session.refreshTransferNotification() }
@@ -25,6 +28,11 @@ class WebtorApp : Application() {
 
     @Volatile private var activityRef: WeakReference<Activity>? = null
     private val liveActivities = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Activity, Boolean>()))
+
+    private val startedActivities = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
+    private val _uiVisible = MutableStateFlow(false)
+    /** Any screen of the app is showing, the small video window included. False with the screen off. */
+    val uiVisible: StateFlow<Boolean> = _uiVisible.asStateFlow()
 
     fun setCurrentActivity(activity: Activity) {
         activityRef = WeakReference(activity)
@@ -54,10 +62,16 @@ class WebtorApp : Application() {
         super.onCreate()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) { liveActivities.add(activity) }
-            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities.add(activity)
+                _uiVisible.value = true
+            }
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
-            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities.remove(activity)
+                _uiVisible.value = startedActivities.isNotEmpty()
+            }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) { liveActivities.remove(activity) }
         })

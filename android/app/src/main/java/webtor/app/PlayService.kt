@@ -12,6 +12,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
@@ -32,6 +33,9 @@ class PlayService : Service() {
     private var stats: String = ""
     // Off once nothing has moved for a while, so a stalled download sleeps.
     private var holdLocks: Boolean = true
+    private var locksHeldAt = 0L
+    /** The channel kind now on screen; moving to the other one goes through startForeground. */
+    private var shownMinimal: Boolean? = null
     // With the screen off Android lets the CPU sleep and puts Wi-Fi into
     // power save, which throttles transfers. Held only while this runs.
     private var wakeLock: PowerManager.WakeLock? = null
@@ -86,10 +90,12 @@ class PlayService : Service() {
         notifyTimedOut(this)
         // Without this the session asks for the service again a second later.
         runCatching { (application as? WebtorApp)?.session?.onServiceTimeout() }
+        leaveForeground()
         stopSelf()
     }
 
     override fun onDestroy() {
+        leaveForeground()
         releaseTransferLocks()
         if (Build.VERSION.SDK_INT >= 24) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -101,7 +107,24 @@ class PlayService : Service() {
         super.onDestroy()
     }
 
+    private fun leaveForeground() { if (running === this) running = null }
+
+    /**
+     * New content while already in the foreground: only the notification is redrawn, and the
+     * locks are touched only when they must change or their time limit needs renewing.
+     */
+    private fun updateInPlace(intent: Intent) {
+        applyExtras(intent)
+        val value = notification(commandInProgress = false)
+        if (shownMinimal != (playbackOnly || streaming)) { showForeground(value); return }
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, value)
+        val held = wakeLock?.isHeld == true
+        if (!holdLocks) { if (held || wifiLock != null) releaseTransferLocks() }
+        else if (!held || SystemClock.elapsedRealtime() - locksHeldAt >= WAKELOCK_RENEW_MS) holdTransferLocks()
+    }
+
     private fun holdTransferLocks() {
+        locksHeldAt = SystemClock.elapsedRealtime()
         val wl = wakeLock ?: runCatching {
             getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "webtor:transfers")
@@ -165,8 +188,11 @@ class PlayService : Service() {
             startForeground(NOTIF_ID, value)
         }
         if (holdLocks) holdTransferLocks() else releaseTransferLocks()
+        shownMinimal = playbackOnly || streaming
+        running = this
         true
     }.getOrElse {
+        leaveForeground()
         stopSelf()
         false
     }
@@ -309,6 +335,10 @@ class PlayService : Service() {
         private const val REQUEST_STOP = 3
         private const val REQUEST_REFRESH = 4
         private const val WAKELOCK_TIMEOUT_MS = 15L * 60L * 1000L
+        private const val WAKELOCK_RENEW_MS = 5L * 60L * 1000L
+
+        /** The service while it is in the foreground. Main thread only, like every caller of [start] and [stop]. */
+        private var running: PlayService? = null
 
         fun start(
             ctx: Context,
@@ -332,10 +362,13 @@ class PlayService : Service() {
                 .putExtra(EXTRA_PLAYBACK_ONLY, playbackOnly)
                 .putExtra(EXTRA_STREAMING, streaming)
                 .putExtra(EXTRA_STATS, stats)
+            val service = running
+            if (service != null && runCatching { service.updateInPlace(intent) }.isSuccess) return
             runCatching { ContextCompat.startForegroundService(ctx, intent) }
         }
 
         fun stop(ctx: Context) {
+            running = null // a start right after this needs a new service
             ctx.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
             ctx.stopService(Intent(ctx, PlayService::class.java))
         }
