@@ -44,10 +44,12 @@ Page {
     // The times sit beside the seek bar until there is room for them next to the buttons.
     readonly property bool roomy: width >= 820 && !tiny
     readonly property bool menuOpen: panel.open || playerMenu.visible
-    // Series with more than one episode: the right-hand list can stay open across switches.
+    // Series with more than one episode: right-edge hover peeks the list; E pins it open.
     readonly property bool canShowEpisodes: playlist.length > 1 && !win.inPip
-    readonly property bool episodesOpen: canShowEpisodes && stats.episodesShown
+    property bool episodesPeek: false   // mouse on the right edge / rail (no click)
+    readonly property bool episodesOpen: canShowEpisodes && (stats.episodesShown || episodesPeek)
     readonly property int episodeRailWidth: episodesOpen ? Math.min(300, Math.max(220, Math.round(width * 0.28))) : 0
+    readonly property int episodeEdgeWidth: 28
     readonly property bool subtitleFetching: pendingSubtitle.running
     // Waiting for data, for the file to open, or for a seek (including pending outside-buffer seeks).
     readonly property bool waiting: player.errorString === "" && (player.buffering || seekSpinning)
@@ -116,7 +118,29 @@ Page {
     function toggleEpisodes() {
         if (!canShowEpisodes) return
         stats.episodesShown = !stats.episodesShown
-        if (stats.episodesShown) showControls()
+        if (stats.episodesShown) {
+            episodesPeek = false
+            showControls()
+        } else {
+            episodesPeek = false
+            episodeHideTimer.stop()
+        }
+    }
+    function peekEpisodes() {
+        if (!canShowEpisodes) return
+        episodeHideTimer.stop()
+        episodesPeek = true
+        showControls()
+        Qt.callLater(() => { if (episodesOpen) episodeList.revealCurrent() })
+    }
+    function scheduleHideEpisodesPeek() {
+        if (stats.episodesShown) return   // E / button pinned it
+        episodeHideTimer.restart()
+    }
+    function hideEpisodesPeek() {
+        if (stats.episodesShown) return
+        if (episodeEdgeHover.hovered || episodeHover.hovered) return
+        episodesPeek = false
     }
     function clampMs(ms) { return Math.max(0, player.duration > 0 ? Math.min(player.duration, ms) : ms) }
     function clearPendingSeek() { pendingSeekMs = -1; pendingSeekClear.stop() }
@@ -377,7 +401,10 @@ Page {
     }
 
     StackView.onRemoved: leave()
-    Component.onDestruction: leave()
+    Component.onDestruction: {
+        leave()
+        idleInhibit.release("player-page")
+    }
     onActiveChanged: if (active) keyCatcher.forceActiveFocus()
     onMediaChanged: clearPendingSeek()
     onWaitingChanged: {
@@ -386,6 +413,12 @@ Page {
     }
     Timer { id: waitingDelay; interval: 350; onTriggered: page.showWaiting = page.waiting }
     Component.onCompleted: if (waiting) waitingDelay.restart()
+    // Leave the right edge / episode rail → list slides away (unless pinned with E).
+    Timer {
+        id: episodeHideTimer
+        interval: 450
+        onTriggered: page.hideEpisodesPeek()
+    }
 
     readonly property var engineHandle: engine
     PlaybackControl {
@@ -406,6 +439,7 @@ Page {
             subtitleScale = stats.subtitleScale
             aspectMode = stats.aspect
             speed = stats.speed
+            page.syncIdleInhibit()
         }
         onFileLoaded: if (startMs > 0) osd.show(qsTr("Resumed at %1").arg(fmt.clock(startMs)))
         onScreenshotSaved: (path, ok) => { if (!ok) page.thumbnailTaken = false }
@@ -413,7 +447,18 @@ Page {
         onEofChanged: {
             if (eof) page.onEpisodeEnd()
             else { page.endHandled = false; page.upNext = -1 }
+            page.syncIdleInhibit()
         }
+        onPausedChanged: page.syncIdleInhibit()
+        onSourceChanged: page.syncIdleInhibit()
+    }
+    // Playing: inhibit idle (no screen-off / screensaver). Paused or ended: release
+    // so Omarchy can blank the panel and run the screensaver (OLED burn-in).
+    function syncIdleInhibit() {
+        if (idleInhibit.shouldHold(!!player.source, player.paused, player.eof))
+            idleInhibit.hold("player-page")
+        else
+            idleInhibit.release("player-page")
     }
     PlayerStats { id: stats }
     // Play next on: the card counts down, then the next episode plays.
@@ -481,6 +526,8 @@ Page {
             if (event.key === Qt.Key_Escape && page.episodesOpen) {
                 event.accepted = true
                 stats.episodesShown = false
+                page.episodesPeek = false
+                episodeHideTimer.stop()
                 return
             }
             if (event.key === Qt.Key_Backspace && event.modifiers === Qt.NoModifier) {
@@ -568,7 +615,7 @@ Page {
         interval: 3000
         running: true
         // Android keeps the controls up while paused.
-        onTriggered: if (!page.menuOpen && !seekBar.dragging && !controlsHover.hovered && !topHover.hovered && !episodeHover.hovered && !player.paused) page.controlsVisible = false
+        onTriggered: if (!page.menuOpen && !seekBar.dragging && !controlsHover.hovered && !topHover.hovered && !episodeHover.hovered && !episodeEdgeHover.hovered && !player.paused) page.controlsVisible = false
     }
     // Paused and playing again: count down from there.
     Connections {
@@ -984,6 +1031,23 @@ Page {
         }
     }
 
+    // Invisible right-edge hit zone: move here (no click) → episode list; leave → auto-hide.
+    // No arrow or strip while hidden — only the hover area.
+    Item {
+        id: episodeEdge
+        anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+        width: page.canShowEpisodes && !page.episodesOpen ? page.episodeEdgeWidth : 0
+        visible: width > 0
+        z: 3
+        HoverHandler {
+            id: episodeEdgeHover
+            onHoveredChanged: {
+                if (hovered) page.peekEpisodes()
+                else page.scheduleHideEpisodesPeek()
+            }
+        }
+    }
+
     // Episodes on the right while playing: tap one to switch without leaving the player.
     Rectangle {
         id: episodeRail
@@ -992,7 +1056,18 @@ Page {
         visible: page.episodesOpen
         z: 3
         color: Qt.rgba(0, 0, 0, 0.82)
-        HoverHandler { id: episodeHover; onHoveredChanged: if (hovered) page.showControls(); else hideTimer.restart() }
+        HoverHandler {
+            id: episodeHover
+            onHoveredChanged: {
+                if (hovered) {
+                    page.peekEpisodes()
+                    page.showControls()
+                } else {
+                    hideTimer.restart()
+                    page.scheduleHideEpisodesPeek()
+                }
+            }
+        }
 
         ColumnLayout {
             anchors.fill: parent
@@ -1028,7 +1103,11 @@ Page {
                     tip: qsTr("Hide episodes (Esc)")
                     implicitHeight: 36
                     iconSize: 20
-                    onClicked: stats.episodesShown = false
+                    onClicked: {
+                        stats.episodesShown = false
+                        page.episodesPeek = false
+                        episodeHideTimer.stop()
+                    }
                 }
             }
             Rectangle { Layout.fillWidth: true; height: 1; color: Qt.rgba(1, 1, 1, 0.08) }

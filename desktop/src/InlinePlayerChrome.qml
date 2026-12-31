@@ -93,7 +93,10 @@ Item {
         else { waitingDelay.stop(); showWaiting = false }
     }
     Timer { id: waitingDelay; interval: 350; onTriggered: chrome.showWaiting = chrome.waiting }
-    Component.onCompleted: if (waiting) waitingDelay.restart()
+    Component.onCompleted: {
+        if (waiting) waitingDelay.restart()
+        syncIdleInhibit()
+    }
 
     Timer {
         id: hideTimer
@@ -109,10 +112,22 @@ Item {
         function onPausedChanged() {
             if (!player.paused) hideTimer.restart()
             else chrome.controlsVisible = true
+            chrome.syncIdleInhibit()
         }
+        function onSourceChanged() { chrome.syncIdleInhibit() }
+        function onEofChanged() { chrome.syncIdleInhibit() }
         function onPositionChanged() { chrome.maybeClearPendingSeek() }
         function onBufferingChanged() { chrome.maybeClearPendingSeek() }
     }
+    // Playing only: inhibit idle. Pause / end of file release it so the
+    // screensaver and screen-off can run (OLED-safe still frame).
+    function syncIdleInhibit() {
+        if (idleInhibit.shouldHold(!!player.source, player.paused, player.eof))
+            idleInhibit.hold("inline-player")
+        else
+            idleInhibit.release("inline-player")
+    }
+    Component.onDestruction: idleInhibit.release("inline-player")
     Timer {
         id: pendingSeekClear
         interval: 4000

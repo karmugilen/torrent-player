@@ -41,7 +41,7 @@ Rectangle {
             ["Z X", qsTr("Subtitle delay")],
             ["Ctrl − +", qsTr("Subtitle size")],
             ["N  Shift+N", qsTr("Next or previous episode")],
-            ["E", qsTr("Episodes panel (like YouTube / Stremio)")],
+            ["E", qsTr("Pin episodes panel (or hover the right edge)")],
             ["PgUp PgDn", qsTr("Previous or next chapter")],
             ["I", qsTr("Show or hide stats and pieces")],
             ["V", qsTr("Open in mpv")],

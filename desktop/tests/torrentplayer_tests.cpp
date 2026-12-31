@@ -8,6 +8,7 @@
 
 #include "addsession.h"
 #include "autostart.h"
+#include "idleinhibit.h"
 #include "battery.h"
 #include "connections.h"
 #include "engine.h"
@@ -1387,6 +1388,32 @@ private slots:
         QVERIFY(NativeFilePicker::nameFilters("torrent").first().contains("*.torrent"));
         QVERIFY(NativeFilePicker::nameFilters("subtitle").first().contains("*.srt"));
         QVERIFY(NativeFilePicker::nameFilters("subtitle").first().contains("*.vtt"));
+    }
+
+    void idleInhibitShouldHoldWhilePlaying() {
+        // Playing: hold. Paused or ended (still frame): release for screensaver / OLED.
+        QVERIFY(IdleInhibit::shouldHold(true, false, false));
+        QVERIFY(!IdleInhibit::shouldHold(true, true, false));   // paused → screen may blank
+        QVERIFY(!IdleInhibit::shouldHold(true, false, true));   // ended → screen may blank
+        QVERIFY(!IdleInhibit::shouldHold(false, false, false));
+        QVERIFY(!IdleInhibit::shouldHold(false, true, true));
+
+        IdleInhibit inhibit;
+        QVERIFY(!inhibit.active());
+        inhibit.hold("page");
+        QVERIFY(inhibit.active());
+        inhibit.hold("page"); // same id stays one holder
+        QVERIFY(inhibit.active());
+        inhibit.hold("inline");
+        QVERIFY(inhibit.active());
+        inhibit.release("page");
+        QVERIFY(inhibit.active());
+        inhibit.release("inline");
+        QVERIFY(!inhibit.active());
+        inhibit.release("missing"); // no-op
+        QVERIFY(!inhibit.active());
+        inhibit.hold("");
+        QVERIFY(!inhibit.active());
     }
 
     void windowsAndMacPower() {

@@ -45,6 +45,7 @@
 #include "theme.h"
 #include "translator.h"
 #include "tray.h"
+#include "idleinhibit.h"
 #include "updater.h"
 #include "worldmap.h"
 
@@ -286,6 +287,9 @@ int main(int argc, char *argv[]) {
     qml.rootContext()->setContextProperty("updater", &updater);
     PipWindow pipWindow;
     qml.rootContext()->setContextProperty("pipWindow", &pipWindow);
+    // Keep the screen awake while a video plays (Linux ScreenSaver Inhibit; Android FLAG_KEEP_SCREEN_ON).
+    IdleInhibit idleInhibit;
+    qml.rootContext()->setContextProperty("idleInhibit", &idleInhibit);
     qml.load(QUrl("qrc:/Main.qml"));
     if (qml.rootObjects().isEmpty())
         return 1;
