@@ -121,10 +121,7 @@ impl PeerTorrent for TorrentInner {
     }
 
     fn is_seeding(&self) -> bool {
-        self.seeding.load(Ordering::Relaxed) || {
-            let pieces = self.pieces.read();
-            !pieces.is_empty() && pieces.iter().all(|p| p.complete)
-        }
+        self.seeding.load(Ordering::Relaxed) || self.all_pieces_complete()
     }
 
     fn closed(&self) -> bool {
@@ -206,6 +203,10 @@ impl PeerTorrent for TorrentInner {
             self.mark_chunk_dirty(req);
         }
         self.blocks.end_write(req);
+    }
+
+    fn outside_playback(&self, piece: PieceIndex) -> bool {
+        self.play_range().is_some_and(|play| !play.contains(piece))
     }
 
     fn any_wanted_incomplete(&self) -> bool {
@@ -528,11 +529,15 @@ impl PeerTorrent for TorrentInner {
             smartban: None,
             seq: self.hash_seq.fetch_add(1, Ordering::Relaxed),
         };
+        let play = self.play_range();
         if !self
             .hasher
             .lock()
             .as_ref()
-            .is_some_and(|pool| pool.queue(job).is_ok())
+            .is_some_and(|pool| {
+                pool.set_play_range(play);
+                pool.queue(job).is_ok()
+            })
         {
             if let Some(p) = self.pieces_mut().get_mut(piece as usize) {
                 p.checking = false;

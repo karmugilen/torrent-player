@@ -34,7 +34,23 @@ use crate::tracker::{AnnounceEvent, DialerHook};
 const PING_INTERVAL: Duration = Duration::from_secs(60);
 /// Go reconnects promptly; 60s left WebTorrent trackers stuck on "waiting"
 /// for a full minute after the first dial failure.
-const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+///
+/// Waits after 1, 2, 3, 4 and 5+ connections in a row that failed or did not
+/// last: a dead tracker must not cost a TLS handshake every few seconds.
+const RECONNECT_DELAYS: [Duration; 5] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
+/// A connection that lasted this long starts the delays over.
+const STABLE_CONNECTION: Duration = Duration::from_secs(60);
+
+/// Wait before the next connection after `failures` short ones (from 1).
+fn reconnect_delay(failures: u32) -> Duration {
+    RECONNECT_DELAYS[(failures.max(1) as usize - 1).min(RECONNECT_DELAYS.len() - 1)]
+}
 const OFFER_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +132,8 @@ pub struct TrackerClient {
     inner: Arc<Mutex<Inner>>,
     peers_rx: Mutex<Option<mpsc::UnboundedReceiver<OpenedPeer>>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Ends the wait before the next connection.
+    reconnect: tokio::sync::Notify,
 }
 
 impl TrackerClient {
@@ -134,6 +152,7 @@ impl TrackerClient {
             })),
             peers_rx: Mutex::new(Some(peers_rx)),
             task: Mutex::new(None),
+            reconnect: tokio::sync::Notify::new(),
         })
     }
 
@@ -148,10 +167,21 @@ impl TrackerClient {
     }
 
     pub fn close(&self) {
-        self.inner.lock().closed = true;
+        let offers = {
+            let mut g = self.inner.lock();
+            g.closed = true;
+            std::mem::take(&mut g.outbound)
+        };
+        // Dropping an unanswered offer closes its peer connection.
+        drop(offers);
         if let Some(h) = self.task.lock().take() {
             h.abort();
         }
+    }
+
+    /// The network changed: if waiting out a reconnect delay, connect now.
+    pub fn reconnect_now(&self) {
+        self.reconnect.notify_waiters();
     }
 
     pub fn stats(&self) -> PeerConnStats {
@@ -186,7 +216,11 @@ impl TrackerClient {
                         sdp_type: sdp.sdp_type.clone(),
                         sdp: sdp.sdp.clone(),
                     }));
-                    self.inner.lock().outbound.insert(
+                    let mut g = self.inner.lock();
+                    if g.closed {
+                        return;
+                    }
+                    g.outbound.insert(
                         offer_id,
                         OutboundOffer {
                             info_hash,
@@ -230,6 +264,7 @@ impl TrackerClient {
         }
     }
 
+    /// Dropping an expired offer closes its peer connection.
     fn gc_offers(g: &mut Inner) {
         let now = Instant::now();
         g.outbound
@@ -237,11 +272,19 @@ impl TrackerClient {
     }
 
     async fn run(self: Arc<Self>) {
+        let mut failures = 0u32;
         loop {
             if self.inner.lock().closed {
                 break;
             }
-            if let Err(e) = self.do_websocket().await {
+            let started = Instant::now();
+            let result = self.do_websocket().await;
+            failures = if started.elapsed() >= STABLE_CONNECTION {
+                1
+            } else {
+                failures.saturating_add(1)
+            };
+            if let Err(e) = result {
                 tracing::debug!(error = %e, "websocket ended");
                 let (cb, url, ih) = {
                     let g = self.inner.lock();
@@ -262,7 +305,10 @@ impl TrackerClient {
             if self.inner.lock().closed {
                 break;
             }
-            tokio::time::sleep(RECONNECT_DELAY).await;
+            tokio::select! {
+                _ = tokio::time::sleep(reconnect_delay(failures)) => {}
+                _ = self.reconnect.notified() => failures = 0,
+            }
         }
     }
 
@@ -465,9 +511,12 @@ impl TrackerClient {
                     self.inner.lock().stats.converted_inbound_conns += 1;
                     let peer_id_remote = resp.peer_id.clone();
                     tokio::spawn(async move {
-                        // Keep transport alive until channel opens.
-                        let _transport = transport;
-                        if let Ok(stream) = stream_rx.await {
+                        // Keep transport alive until channel opens; a remote
+                        // that never does must not hold it forever.
+                        if let Ok(Ok(mut stream)) =
+                            tokio::time::timeout(OFFER_TTL, stream_rx).await
+                        {
+                            stream.hold(transport);
                             let peer_bytes = peer_id_remote
                                 .as_deref()
                                 .and_then(|s| json_string_to_bytes(s).ok())
@@ -539,4 +588,15 @@ async fn connect_ws_with_dialer(
     client_async_tls_with_config(request, tcp, None, Some(connector))
         .await
         .map_err(|e| WebTorrentError::Ws(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_delay_grows_to_five_minutes() {
+        let secs: Vec<u64> = (1..=7).map(|n| reconnect_delay(n).as_secs()).collect();
+        assert_eq!(secs, [5, 10, 30, 60, 300, 300, 300]);
+    }
 }

@@ -72,7 +72,7 @@ impl SeedingManager {
 
 /// Lifetime totals include the previous engine session's persisted account.
 pub fn seed_totals(rec: &crate::server::TorrentRecord) -> SeedAccount {
-    let stats = rec.torrent.stats().conn_stats;
+    let stats = rec.current_stats().conn_stats;
     SeedAccount {
         uploaded: rec.seed_base.uploaded + stats.bytes_written_data,
         downloaded: rec.seed_base.downloaded + stats.bytes_read_data,
@@ -104,7 +104,11 @@ impl crate::server::EngineServer {
             && size > 0
             && selected.iter().all(|f| f.bytes_completed() >= f.length());
         if !complete {
-            rec.torrent.allow_data_upload();
+            // The tick's wake also gets idle peers asked again; a seek must not
+            // wake every peer just because this gate is already open.
+            if tick || rec.torrent.inner.data_upload_disallowed.load(Ordering::Relaxed) {
+                rec.torrent.allow_data_upload();
+            }
         } else {
             let account = seed_totals(rec);
             let ratio = account.uploaded as f64 / size.max(account.downloaded).max(1) as f64;
@@ -124,7 +128,8 @@ impl crate::server::EngineServer {
                 if tick {
                     rec.seed_base.seconds += 1;
                 }
-            } else {
+            } else if !rec.torrent.inner.data_upload_disallowed.load(Ordering::Relaxed) {
+                // This runs every second, and closing the gate wakes every peer.
                 rec.torrent.disallow_data_upload();
             }
         }

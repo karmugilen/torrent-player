@@ -13,6 +13,7 @@ use wt_types::{PieceIndex, PiecePriority, PieceStorage};
 
 use super::smartban::{BannableAddr, SmartBanCache};
 use super::verify::{hash_piece_sync, ExpectedHash};
+use crate::torrent::PlayRange;
 use crate::CancelToken;
 
 /// Default `ClientConfig::piece_hashers_per_torrent` (Go default 2).
@@ -65,6 +66,21 @@ pub enum HashQueueError {
 
 struct HeapEntry {
     job: HashJob,
+    /// Tie-break within a priority: the played file first, then nearest its
+    /// playhead. All equal when nothing is played.
+    rank: PlayRank,
+}
+
+type PlayRank = (bool, (u32, bool));
+
+fn play_rank(play: Option<PlayRange>, piece: PieceIndex) -> PlayRank {
+    play.map_or_else(Default::default, |p| (!p.contains(piece), p.distance(piece)))
+}
+
+#[derive(Default)]
+struct Queue {
+    heap: BinaryHeap<HeapEntry>,
+    play: Option<PlayRange>,
 }
 
 impl PartialEq for HeapEntry {
@@ -82,8 +98,13 @@ impl PartialOrd for HeapEntry {
 
 impl Ord for HeapEntry {
     fn cmp(&self, other: &Self) -> CmpOrdering {
-        // BinaryHeap is max-heap: higher priority first, then lower index, then lower seq.
+        // BinaryHeap is max-heap: higher priority first, then lower play rank,
+        // then lower index, then lower seq.
         match self.job.priority.cmp(&other.job.priority) {
+            CmpOrdering::Equal => {}
+            o => return o,
+        }
+        match other.rank.cmp(&self.rank) {
             CmpOrdering::Equal => {}
             o => return o,
         }
@@ -96,7 +117,7 @@ impl Ord for HeapEntry {
 }
 
 struct Shared {
-    queue: Mutex<BinaryHeap<HeapEntry>>,
+    queue: Mutex<Queue>,
     cv: Condvar,
     shut_down: AtomicBool,
     cancel: Mutex<CancelToken>,
@@ -116,7 +137,7 @@ impl PieceHasherPool {
     pub fn new(workers: usize, result_tx: Sender<HashResult>) -> Self {
         let workers = workers.max(1);
         let shared = Arc::new(Shared {
-            queue: Mutex::new(BinaryHeap::new()),
+            queue: Mutex::new(Queue::default()),
             cv: Condvar::new(),
             shut_down: AtomicBool::new(false),
             cancel: Mutex::new(CancelToken::default()),
@@ -150,7 +171,7 @@ impl PieceHasherPool {
 
     pub fn set_cancel_token(&self, token: CancelToken) {
         *self.shared.cancel.lock() = token;
-        self.shared.cv.notify_all();
+        self.wake();
     }
 
     pub fn cancel_token(&self) -> CancelToken {
@@ -159,7 +180,24 @@ impl PieceHasherPool {
 
     /// Wake idle workers (call after `CancelToken::cancel()` so queued jobs drain).
     pub fn wake(&self) {
+        // Idle workers wait without a timeout. Passing through the lock means
+        // none is between its last check and its wait, where it would miss this.
+        drop(self.shared.queue.lock());
         self.shared.cv.notify_all();
+    }
+
+    /// What is being played; reorders jobs already queued.
+    pub(crate) fn set_play_range(&self, play: Option<PlayRange>) {
+        let mut q = self.shared.queue.lock();
+        if q.play == play {
+            return;
+        }
+        q.play = play;
+        let mut entries = std::mem::take(&mut q.heap).into_vec();
+        for entry in &mut entries {
+            entry.rank = play_rank(play, entry.job.piece_index);
+        }
+        q.heap = entries.into();
     }
 
     pub fn queue(&self, job: HashJob) -> Result<(), HashQueueError> {
@@ -171,7 +209,8 @@ impl PieceHasherPool {
         }
         {
             let mut q = self.shared.queue.lock();
-            q.push(HeapEntry { job });
+            let rank = play_rank(q.play, job.piece_index);
+            q.heap.push(HeapEntry { job, rank });
             self.shared.queued.fetch_add(1, Ordering::SeqCst);
         }
         self.shared.cv.notify_one();
@@ -182,7 +221,7 @@ impl PieceHasherPool {
 
     pub fn shutdown(&self) {
         self.shared.shut_down.store(true, Ordering::SeqCst);
-        self.shared.cv.notify_all();
+        self.wake();
     }
 }
 
@@ -197,14 +236,30 @@ impl Drop for PieceHasherPool {
     }
 }
 
-/// Queueing a job and shutting down both notify; this is only a safety net. A
-/// short wait here woke every worker of every torrent all day with no work.
-const IDLE_WAIT: Duration = Duration::from_secs(5);
-const MAX_RETAINED_HASH_BUF: usize = 1024 * 1024;
+/// A worker idle this long gives back a buffer over [`IDLE_HASH_BUF`]. That is
+/// its only timed wait: every event it waits for notifies, and a repeating
+/// timeout woke every worker of every torrent all day with no work.
+const SHRINK_AFTER: Duration = Duration::from_secs(20);
+const IDLE_HASH_BUF: usize = 1024 * 1024;
+/// Kept between pieces while busy, so a 2-16 MiB piece does not cost a fresh
+/// allocation, page by page, every time.
+const MAX_RETAINED_HASH_BUF: usize = 16 * 1024 * 1024;
+
+fn wait_for_work(
+    shared: &Shared,
+    q: &mut parking_lot::MutexGuard<'_, Queue>,
+    buf: &mut Vec<u8>,
+    shrink_after: Duration,
+) {
+    if buf.capacity() <= IDLE_HASH_BUF {
+        shared.cv.wait(q);
+    } else if shared.cv.wait_for(q, shrink_after).timed_out() {
+        *buf = Vec::new();
+    }
+}
 
 fn worker_loop(shared: Arc<Shared>) {
-    // Reusable buffer — no per-piece allocation churn.
-    let mut buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+    let mut buf: Vec<u8> = Vec::new();
     loop {
         let job = {
             let mut q = shared.queue.lock();
@@ -214,18 +269,18 @@ fn worker_loop(shared: Arc<Shared>) {
                 }
                 if shared.cancel.lock().is_cancelled() {
                     // Drain queue as cancelled.
-                    while let Some(entry) = q.pop() {
+                    while let Some(entry) = q.heap.pop() {
                         shared.queued.fetch_sub(1, Ordering::SeqCst);
                         emit_cancelled(&shared, entry.job);
                     }
-                    let _ = shared.cv.wait_for(&mut q, IDLE_WAIT);
+                    wait_for_work(&shared, &mut q, &mut buf, SHRINK_AFTER);
                     continue;
                 }
-                if let Some(entry) = q.pop() {
+                if let Some(entry) = q.heap.pop() {
                     shared.queued.fetch_sub(1, Ordering::SeqCst);
                     break entry.job;
                 }
-                let _ = shared.cv.wait_for(&mut q, IDLE_WAIT);
+                wait_for_work(&shared, &mut q, &mut buf, SHRINK_AFTER);
             }
         };
 
@@ -238,7 +293,7 @@ fn worker_loop(shared: Arc<Shared>) {
         let result = run_job(&shared, &job, &mut buf);
         shared.active.fetch_sub(1, Ordering::SeqCst);
         if buf.capacity() > MAX_RETAINED_HASH_BUF {
-            buf = Vec::with_capacity(256 * 1024);
+            buf = Vec::new();
         }
         if let Some(tx) = shared.result_tx.lock().as_ref() {
             let _ = tx.send(result);
@@ -423,5 +478,58 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, HashQueueError::Cancelled));
         pool.shutdown();
+    }
+
+    #[test]
+    fn equal_priority_hashes_the_played_file_nearest_the_playhead_first() {
+        let (s, h) = piece_storage(0, b"x");
+        let entry = |piece_index, priority, play| HeapEntry {
+            job: HashJob {
+                piece_index,
+                priority,
+                storage: s.clone(),
+                expected: ExpectedHash::V1(h),
+                piece_length: 1,
+                data_length: 1,
+                v1_zero_pad: 0,
+                smartban: None,
+                seq: 0,
+            },
+            rank: play_rank(play, piece_index),
+        };
+        let order = |play| {
+            let mut heap: BinaryHeap<HeapEntry> = [2, 10, 14, 16, 25]
+                .map(|i| entry(i, PiecePriority::Now, play))
+                .into_iter()
+                .chain([entry(15, PiecePriority::High, play)])
+                .collect();
+            std::iter::from_fn(move || heap.pop().map(|e| e.job.piece_index)).collect::<Vec<_>>()
+        };
+        assert_eq!(order(None), [2, 10, 14, 16, 25, 15]);
+        assert_eq!(order(Some(PlayRange { begin: 10, end: 20, focus: 15 })), [16, 14, 10, 25, 2, 15]);
+    }
+
+    #[test]
+    fn idle_worker_gives_back_only_a_large_buffer() {
+        let (pool, _rx) = PieceHasherPool::with_workers(1);
+        let shared = Arc::clone(&pool.shared);
+        let soon = Duration::from_millis(10);
+        let mut large = Vec::with_capacity(2 * IDLE_HASH_BUF);
+        wait_for_work(&shared, &mut shared.queue.lock(), &mut large, soon);
+        assert_eq!(large.capacity(), 0);
+
+        // A small one is kept, and the wait has no timeout.
+        let waiter = std::thread::spawn(move || {
+            let mut small = Vec::with_capacity(1024);
+            wait_for_work(&shared, &mut shared.queue.lock(), &mut small, soon);
+            small.capacity()
+        });
+        std::thread::sleep(20 * soon);
+        assert!(!waiter.is_finished());
+        while !waiter.is_finished() {
+            pool.wake();
+            std::thread::sleep(soon);
+        }
+        assert_eq!(waiter.join().unwrap(), 1024);
     }
 }

@@ -80,7 +80,8 @@ pub struct PlaybackTorrentSnapshot {
 
 /// Implemented by `EngineServer`. Isolates playback from server locks.
 pub trait PlaybackHost: Send + Sync {
-    fn torrent_for_playback(&self, id: &str) -> Option<PlaybackTorrentSnapshot>;
+    /// `verified` is worked out for `file_index` only; it walks the file's pieces.
+    fn torrent_for_playback(&self, id: &str, file_index: usize) -> Option<PlaybackTorrentSnapshot>;
     fn is_shutting_down(&self) -> bool;
     fn payload_allowed(&self) -> bool;
     fn playback_allowed(&self, _id: &str, _file_index: usize) -> bool {
@@ -119,6 +120,8 @@ pub trait PlaybackHost: Send + Sync {
     fn end_playback_read(&self, _id: &str) {}
     /// Go `maybeStartNextPreloadLocked`: playback reached the warm-up point.
     fn playback_near_end(&self, _id: &str, _file_index: usize) {}
+    /// Playback moved back from the end while the next episode was warming up.
+    fn playback_left_end(&self, _id: &str) {}
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -223,6 +226,10 @@ const BEHIND_SECONDS: f64 = 20.0;
 /// Bytes after a seek that stand for "playing again": about what a player
 /// needs to reach a picture, unlike the first byte.
 const SEEK_SPRINT_BYTES: usize = 2 << 20;
+/// An active reader this quiet can lose its place to an older one that reads on.
+const ACTIVE_QUIET: Duration = Duration::from_secs(5);
+/// Background fetches stand aside this long after a seek.
+const SEEK_QUIET: Duration = Duration::from_secs(2);
 /// Keyframe pieces fetched at a time, so priorities can follow the plan's order.
 const KEYFRAME_BATCH: usize = 32;
 
@@ -246,6 +253,13 @@ struct CoordinatorInner {
     burst_buffers: HashMap<usize, bool>,
     /// file_index → active session id
     active: HashMap<usize, u64>,
+    /// file_index → when its active session last read.
+    active_seen: HashMap<usize, Instant>,
+    /// session id → file_index
+    files: HashMap<u64, usize>,
+    /// The next episode's warm-up is running.
+    preload_active: bool,
+    last_seek: Option<Instant>,
     playing: Option<u64>,
     resume_positions: HashMap<usize, i64>,
     resume_generation: u64,
@@ -276,6 +290,10 @@ impl PlaybackPriorityCoordinator {
                 adaptive_buffers: HashMap::new(),
                 burst_buffers: HashMap::new(),
                 active: HashMap::new(),
+                active_seen: HashMap::new(),
+                files: HashMap::new(),
+                preload_active: false,
+                last_seek: None,
                 playing: None,
                 resume_positions: HashMap::new(),
                 resume_generation: 0,
@@ -345,13 +363,33 @@ impl PlaybackPriorityCoordinator {
         Self::apply_locked(&mut inner);
     }
 
-    pub fn set_thumb_demand(&self, demand: HashMap<u32, PiecePriority>) {
+    /// Returns whether the demand changed.
+    pub fn set_thumb_demand(&self, demand: HashMap<u32, PiecePriority>) -> bool {
         let mut inner = self.inner.lock();
         if inner.thumb_demand == demand {
-            return;
+            return false;
         }
         inner.thumb_demand = demand;
         Self::apply_locked(&mut inner);
+        true
+    }
+
+    pub fn set_preload_active(&self, active: bool) {
+        self.inner.lock().preload_active = active;
+    }
+
+    /// Clears the flag; true once per started warm-up.
+    fn take_preload_active(&self) -> bool {
+        std::mem::take(&mut self.inner.lock().preload_active)
+    }
+
+    fn note_seek(&self) {
+        self.inner.lock().last_seek = Some(Instant::now());
+    }
+
+    /// A seek began moments ago: background work leaves the peers to it.
+    pub fn is_seeking(&self) -> bool {
+        self.inner.lock().last_seek.is_some_and(|at| at.elapsed() < SEEK_QUIET)
     }
 
     pub fn set_preview_demand(&self, demand: HashMap<u32, PiecePriority>) {
@@ -393,11 +431,34 @@ impl PlaybackPriorityCoordinator {
         Some(inner.effective.clone())
     }
 
+    /// Forget `plan` (still unread) once no session holds it: only this map
+    /// and the index thread do. Returns whether the thread should stop.
+    fn drop_unused_seek_plan(&self, file_index: usize, plan: &SeekPieces) -> bool {
+        // Sessions clone the plan under this lock, so the count cannot rise here.
+        let mut g = self.inner.lock();
+        if Arc::strong_count(plan) > 2 {
+            return false;
+        }
+        if g.seek_pieces.get(&file_index).is_some_and(|p| Arc::ptr_eq(p, plan)) {
+            g.seek_pieces.remove(&file_index);
+        }
+        true
+    }
+
+    fn forget_seek_plan(&self, file_index: usize, plan: &SeekPieces) {
+        let mut g = self.inner.lock();
+        if g.seek_pieces.get(&file_index).is_some_and(|p| Arc::ptr_eq(p, plan)) {
+            g.seek_pieces.remove(&file_index);
+        }
+    }
+
     pub fn take_active(&self, session_id: u64, file_index: usize) -> (Vec<u64>, bool) {
         let mut g = self.inner.lock();
         if g.closed {
             return (Vec::new(), false);
         }
+        g.files.insert(session_id, file_index);
+        g.active_seen.insert(file_index, Instant::now());
         if g.active.get(&file_index) == Some(&session_id) {
             return (Vec::new(), false);
         }
@@ -409,6 +470,16 @@ impl PlaybackPriorityCoordinator {
             .filter(|id| *id != session_id)
             .collect();
         (others, true)
+    }
+
+    /// Whether a read takes over the file. A superseded reader that only runs
+    /// on from where it was (an old HTTP response still draining after a seek)
+    /// does not, unless the active reader has gone quiet.
+    fn read_claims(&self, session_id: u64, file_index: usize, jumped: bool) -> bool {
+        jumped
+            || self.may_fetch(session_id, file_index)
+            || self.inner.lock().active_seen.get(&file_index)
+                .is_none_or(|at| at.elapsed() >= ACTIVE_QUIET)
     }
 
     pub fn may_fetch(&self, session_id: u64, file_index: usize) -> bool {
@@ -435,6 +506,7 @@ impl PlaybackPriorityCoordinator {
         let mut g = self.inner.lock();
         g.owners.remove(&session_id);
         g.windows.remove(&session_id);
+        g.files.remove(&session_id);
         g.active.retain(|_, id| *id != session_id);
         if g.playing == Some(session_id) {
             g.playing = None;
@@ -468,17 +540,37 @@ impl PlaybackPriorityCoordinator {
                 }
             }
         };
-        for d in g.owners.values() {
-            raise(&mut next, d);
+        // A newer reader of the same file took over (a seek opens one before
+        // the old one closes): the old demand stays, so its bytes are not
+        // evicted under it, but it neither outranks nor caps the new one.
+        let superseded = |id: &u64| {
+            g.files.get(id).and_then(|file| g.active.get(file)).is_some_and(|active| active != id)
+        };
+        let mut competing = 0;
+        for (id, d) in &g.owners {
+            if superseded(id) {
+                for (&piece, &p) in d {
+                    let e = next.entry(piece).or_insert(PiecePriority::None);
+                    *e = (*e).max(p.min(PiecePriority::High));
+                }
+            } else {
+                competing += 1;
+                raise(&mut next, d);
+            }
         }
         raise(&mut next, &g.hints);
         raise(&mut next, &g.focus);
         raise(&mut next, &g.resume_demand);
         raise(&mut next, &g.preview_demand);
-        raise(&mut next, &g.thumb_demand);
+        // The planner may have asked at Now just before playback began.
+        for (&piece, &p) in &g.thumb_demand {
+            let p = if g.owners.is_empty() { p } else { p.min(PiecePriority::High) };
+            let e = next.entry(piece).or_insert(PiecePriority::None);
+            *e = (*e).max(p);
+        }
 
         // Cap priorities when multiple readers compete (Go applyLocked).
-        let multi = g.owners.len() > 1;
+        let multi = competing > 1;
         let preview_first = !g.preview_demand.is_empty() && !g.owners.is_empty();
         for p in next.values_mut() {
             if multi && *p > PiecePriority::High {
@@ -633,7 +725,7 @@ impl PlaybackReader {
             if sess.cursor != offset {
                 sess.focus_pending = true;
             }
-            sess.update_window(offset);
+            sess.position_for_read(offset);
             *self.published_window.lock() = Some(sess.window);
             let result = sess.read(&mut buf[..want], offset, partial);
             *self.published_window.lock() = Some(sess.window);
@@ -676,7 +768,8 @@ impl PlaybackReader {
         if self.is_closed() { return; }
         if let Some(mut guard) = self.session.try_lock() {
             if let Some(session) = guard.as_mut() {
-                session.update_window(session.last_offset);
+                // A refresh is not a read: it must not take over from a newer reader.
+                session.update_window_as(session.last_offset, false);
                 *self.published_window.lock() = Some(session.window);
             }
         }
@@ -688,7 +781,7 @@ impl PlaybackReader {
             session
                 .coordinator
                 .set_play_boost(session.file_index, boost);
-            session.update_window(session.last_offset);
+            session.update_window_as(session.last_offset, false);
             *self.published_window.lock() = Some(session.window);
         }
     }
@@ -865,7 +958,7 @@ impl PlaybackSession {
             return Err(io::Error::other("torrent is closing"));
         }
         let snap = host
-            .torrent_for_playback(id)
+            .torrent_for_playback(id, file_index)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "torrent not found"))?;
         if !snap.configured {
             return Err(io::Error::other("file is not configured for playback"));
@@ -1009,6 +1102,7 @@ impl PlaybackSession {
             sess.seek_started = Some(now);
             sess.scrubbing = true;
             sess.last_scrub = Some(now);
+            sess.coordinator.note_seek();
         }
         sess.update_window(resume_offset);
         Ok(sess)
@@ -1150,12 +1244,12 @@ impl PlaybackSession {
         if self.cursor != offset {
             self.focus_pending = true;
         }
-        self.update_window(offset);
+        self.position_for_read(offset);
         let focused = self.focus_pending;
         let mut n = 0;
         while n < want {
             if n > 0 && self.direct_play {
-                self.update_window(offset + n as i64);
+                self.update_window_as(offset + n as i64, false);
             }
             let got = self.backend.read_at(&mut buf[n..want], offset + n as i64)?;
             if got == 0 {
@@ -1191,9 +1285,9 @@ impl PlaybackSession {
             // Go finishFocusLocked: a seek's first bytes re-centre the window
             // on the read position with steady urgency. Sequential reads
             // advance it with the bytes delivered.
-            self.update_window(if focused { offset } else { self.cursor.saturating_sub(1) });
+            self.update_window_as(if focused { offset } else { self.cursor.saturating_sub(1) }, false);
         }
-        if !self.open_phase {
+        if !self.open_phase && self.coordinator.may_fetch(self.session_id, self.file_index) {
             self.coordinator.set_playing(self.session_id);
             let head = if self.boost { self.startup_head_bytes } else { VIDEO_STARTUP_HEAD_BYTES };
             let tail = if self.boost { self.startup_tail_bytes } else { VIDEO_STARTUP_TAIL_BYTES };
@@ -1216,7 +1310,20 @@ impl PlaybackSession {
         }
     }
 
-    pub fn update_window(&mut self, mut offset: i64) {
+    /// Position the window for a read at `offset`, taking over from any other
+    /// reader of the file.
+    pub fn update_window(&mut self, offset: i64) {
+        self.update_window_as(offset, true);
+    }
+
+    fn position_for_read(&mut self, offset: i64) {
+        let claim = self.coordinator.read_claims(self.session_id, self.file_index, self.cursor != offset);
+        self.update_window_as(offset, claim);
+    }
+
+    /// Without `claim`, a reader that a newer one superseded keeps its
+    /// (demoted) demand but never moves the request focus.
+    fn update_window_as(&mut self, mut offset: i64, claim: bool) {
         if self.length <= 0 || self.piece_length <= 0 {
             return;
         }
@@ -1268,7 +1375,6 @@ impl PlaybackSession {
             }
         }
 
-        let was_positioned = self.have_offset;
         if self.have_offset {
             let delta = offset - self.last_offset;
             // A read that starts on a keyframe, not where the last one ended,
@@ -1282,6 +1388,7 @@ impl PlaybackSession {
                 self.seek_started = Some(now);
                 self.scrubbing = true;
                 self.last_scrub = Some(now);
+                self.coordinator.note_seek();
                 refocus = true;
             } else if self.scrubbing {
                 self.last_scrub = Some(now);
@@ -1300,19 +1407,18 @@ impl PlaybackSession {
             }
         }
 
-        let (_others, became) = self
-            .coordinator
-            .take_active(self.session_id, self.file_index);
-        let _ = (was_positioned, became);
-
-        if !self.coordinator.may_fetch(self.session_id, self.file_index) {
-            // Parked: clear our demand.
-            let demand = self.coordinator.remove(self.session_id);
+        // Taking over changes which demand is capped, so it must be published.
+        let took_over = claim && self.coordinator.take_active(self.session_id, self.file_index).1;
+        let active = self.coordinator.may_fetch(self.session_id, self.file_index);
+        // Back from the end (also in a new reader): stop warming the next episode.
+        if active && !self.open_phase
+            && (offset as f64) < self.length as f64 * wt_policy::NEXT_PRELOAD_AT
+            && self.coordinator.take_preload_active()
+        {
+            self.preload_asked = false;
             if let Some(host) = &self.host {
-                host.set_request_focus(&self.torrent_id, self.torrent_offset + offset);
-                host.apply_piece_priorities(&self.torrent_id, &demand);
+                host.playback_left_end(&self.torrent_id);
             }
-            return;
         }
 
         let bytes_per_sec = self.seek_pieces.as_ref().and_then(|p| p.get()).and_then(|plan| plan.bytes_per_sec);
@@ -1437,6 +1543,25 @@ impl PlaybackSession {
             head_boost: self.head_boost_active && self.open_phase,
             tail_boost: self.tail_boost_active && self.open_phase,
         };
+        self.backend.set_readahead(reader_ra);
+        // Serve blocks as they arrive, headers included: a player may need a
+        // few KiB of a 16 MiB piece. The reader ends the stream if a piece it
+        // served fails its hash (CoreReaderBackend), and the player reopens.
+        self.backend.set_responsive(true);
+        // update_window runs several times per read. Republishing an unchanged
+        // window takes the piece table's write lock for nothing; the periodic
+        // refresh heals priorities that other paths changed.
+        let unchanged = !refocus
+            && !took_over
+            && self.last_applied.is_some_and(|(w, count, at)| {
+                w == window && count == keyframes.len() && at.elapsed() < Duration::from_secs(1)
+            });
+        if unchanged {
+            if let Some(host) = self.host.as_ref().filter(|_| active) {
+                host.set_request_focus(&self.torrent_id, self.torrent_offset + offset);
+            }
+            return;
+        }
         let mut demand = HashMap::new();
         raise_span(&mut demand, urgent, PiecePriority::Next);
         raise_span(&mut demand, readahead, PiecePriority::Next);
@@ -1458,11 +1583,6 @@ impl PlaybackSession {
         if window.tail_boost {
             raise_span(&mut demand, self.tail_span, PiecePriority::Now);
         }
-        self.backend.set_readahead(reader_ra);
-        // Serve blocks as they arrive, headers included: a player may need a
-        // few KiB of a 16 MiB piece. The reader ends the stream if a piece it
-        // served fails its hash (CoreReaderBackend), and the player reopens.
-        self.backend.set_responsive(true);
         if let Some(host) = &self.host {
             let entering: Vec<u32> = demand
                 .keys()
@@ -1476,14 +1596,7 @@ impl PlaybackSession {
             host.refresh_playback_completion(&self.torrent_id, &entering);
         }
         self.window = window;
-        // update_window runs several times per read. Republishing an unchanged
-        // window takes the piece table's write lock for nothing; the periodic
-        // refresh heals priorities that other paths changed.
-        let unchanged = !refocus
-            && self.last_applied.is_some_and(|(w, count, at)| {
-                w == window && count == keyframes.len() && at.elapsed() < Duration::from_secs(1)
-            });
-        if !unchanged {
+        {
             let mut pending = 0;
             for &piece in keyframes {
                 if !self.host.as_ref().is_some_and(|h| h.piece_complete(&self.torrent_id, piece)) {
@@ -1510,7 +1623,7 @@ impl PlaybackSession {
                 host.apply_piece_priorities(&self.torrent_id, &effective);
             }
         }
-        if let Some(host) = &self.host {
+        if let Some(host) = self.host.as_ref().filter(|_| active) {
             // Focus after priorities, so a woken peer never refills from the
             // old window just before it is cancelled.
             host.set_request_focus(&self.torrent_id, self.torrent_offset + offset);
@@ -1551,12 +1664,17 @@ impl PlaybackSession {
         let (piece_length, begin, end) = (self.piece_length, self.begin_piece, self.end_piece);
         // Direct Play keeps pieces in RAM only: a quarter of it for keyframes.
         let max_bytes = ram_budget.map_or(SEEK_FETCH_DISK_BYTES, |budget| budget / 4);
-        let _ = std::thread::Builder::new().name("wt-seek-index".into()).spawn(move || {
-            let read = |abs: i64, len: i64| host.read_verified(&id, file_start + abs, len);
+        let host = Arc::downgrade(&host);
+        let coordinator = self.coordinator.clone();
+        let file_index = self.file_index;
+        let thread_pieces = pieces.clone();
+        let spawned = std::thread::Builder::new().name("wt-seek-index".into()).spawn(move || {
+            let pieces = thread_pieces;
             for _ in 0..SEEK_INDEX_ATTEMPTS {
-                if host.is_shutting_down() {
-                    return;
-                }
+                let Some(host) = host.upgrade().filter(|h| !h.is_shutting_down()) else {
+                    break;
+                };
+                let read = |abs: i64, len: i64| host.read_verified(&id, file_start + abs, len);
                 if let Some(index) = crate::seek_index::video_index(&read, length) {
                     let mut offsets = index.offsets;
                     offsets.sort_unstable();
@@ -1569,9 +1687,20 @@ impl PlaybackSession {
                     });
                     return;
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                drop(host);
+                for _ in 0..4 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if coordinator.drop_unused_seek_plan(file_index, &pieces) {
+                        return;
+                    }
+                }
             }
+            // Never found: leave no empty plan behind, so reopening tries again.
+            coordinator.forget_seek_plan(file_index, &pieces);
         });
+        if spawned.is_err() {
+            self.coordinator.forget_seek_plan(self.file_index, &pieces);
+        }
     }
 
     pub fn close(&mut self) {
@@ -1722,6 +1851,38 @@ mod tests {
         let _ = coord.update(1, d1, w);
         let eff = coord.update(2, d2, w);
         assert_eq!(eff.get(&1), Some(&PiecePriority::High));
+    }
+
+    #[test]
+    fn a_seek_reader_supersedes_the_old_one_without_being_capped() {
+        let coord = PlaybackPriorityCoordinator::new();
+        let w = PlaybackWindow::default();
+        coord.take_active(1, 0);
+        coord.update(1, HashMap::from([(1, PiecePriority::Now)]), w);
+        coord.take_active(2, 0);
+        let eff = coord.update(2, HashMap::from([(9, PiecePriority::Now)]), w);
+        assert_eq!(eff.get(&9), Some(&PiecePriority::Now), "the new reader keeps Now");
+        assert_eq!(eff.get(&1), Some(&PiecePriority::High), "the old one is demoted, not evictable");
+        // A reader of another file really competes.
+        coord.take_active(3, 1);
+        let eff = coord.update(3, HashMap::from([(20, PiecePriority::Now)]), w);
+        assert_eq!(eff.get(&9), Some(&PiecePriority::High));
+        coord.remove(3);
+        // The newer reader closes: the older one is in charge again.
+        let eff = coord.remove(2);
+        assert_eq!(eff.get(&1), Some(&PiecePriority::Now));
+    }
+
+    #[test]
+    fn unread_seek_plan_is_forgotten_when_no_session_holds_it() {
+        let coord = PlaybackPriorityCoordinator::new();
+        let plan = SeekPieces::default();
+        coord.inner.lock().seek_pieces.insert(0, plan.clone());
+        let session = plan.clone();
+        assert!(!coord.drop_unused_seek_plan(0, &plan));
+        drop(session);
+        assert!(coord.drop_unused_seek_plan(0, &plan));
+        assert!(coord.inner.lock().seek_pieces.is_empty(), "reopening retries");
     }
 
     #[test]

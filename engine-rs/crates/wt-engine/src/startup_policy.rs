@@ -71,6 +71,11 @@ impl EngineServer {
             direct_play: rec.direct_play,
             file_only: rec.file_only,
             focused_file: rec.focused_file,
+            playing_files: self.playback_readers.lock().values()
+                .filter(|r| r.id == rec.id && !r.is_closed())
+                .map(|r| r.file_index)
+                .chain(rec.hint_file)
+                .collect(),
             selected: rec.selected.iter().copied().collect(),
             piece_length: rec.piece_length,
             ghost_pro: self.ghost_pro_mode.load(Ordering::SeqCst),
@@ -129,13 +134,46 @@ impl EngineServer {
         }
     }
 
-    /// Go `setNextPreloadLocked`: replace the warm-up plan for a new /play.
-    pub(crate) fn set_next_preload(&self, rec: &mut TorrentRecord, current: usize, next: Option<usize>) {
+    /// Stop warming the next episode and unpin its pieces. The plan stays.
+    fn deactivate_preload(&self, rec: &mut TorrentRecord) {
+        rec.playback_coordinator.set_preload_active(false);
         if rec.preload_plan.is_active() {
             if let Some(st) = self.direct_stream_storage(rec) {
                 st.set_preload_file(usize::MAX);
             }
+            rec.preload_plan.deactivate();
         }
+    }
+
+    /// Playback moved back from the end: the current episode gets it all.
+    pub(crate) fn stop_next_preload(&self, id: &str) {
+        let Some(rec_arc) = self.record_by_id(id) else { return; };
+        let mut rec = rec_arc.write();
+        self.deactivate_preload(&mut rec);
+        self.refresh_startup_hints(&mut rec);
+        drop(rec);
+        self.notify_change();
+    }
+
+    /// Another file is focused: what was fetched ahead for the old one is stale.
+    pub(crate) fn switch_focus(&self, rec: &mut TorrentRecord, file: Option<usize>) {
+        if rec.focused_file == file {
+            return;
+        }
+        rec.focused_file = file;
+        if file.is_none() {
+            return;
+        }
+        rec.playback_coordinator.hold_resume(HashMap::new());
+        if rec.preload_plan.current() != file {
+            self.deactivate_preload(rec);
+            rec.preload_plan.clear();
+        }
+    }
+
+    /// Go `setNextPreloadLocked`: replace the warm-up plan for a new /play.
+    pub(crate) fn set_next_preload(&self, rec: &mut TorrentRecord, current: usize, next: Option<usize>) {
+        self.deactivate_preload(rec);
         let files: Vec<PreloadFile> = Self::file_layouts(rec)
             .into_iter()
             .map(|(index, display_path, layout)| PreloadFile {
@@ -176,6 +214,7 @@ impl EngineServer {
         });
         let (piece_length, direct) = (rec.piece_length, rec.direct_play);
         rec.preload_plan.activate(&file, piece_length, direct, overrides);
+        rec.playback_coordinator.set_preload_active(true);
         self.refresh_startup_hints(&mut rec);
         drop(rec);
         self.notify_change();
@@ -231,6 +270,12 @@ impl EngineServer {
             return;
         }
         let mut peers = peers;
+        if rec.paused {
+            // Resuming reconnects them; a paused torrent stays quiet.
+            rec.keep_reconnect_peers(peers);
+            rec.resting = false;
+            return;
+        }
         peers.extend(rec.reconnect_peers.iter().cloned());
         rec.torrent.add_peers(peers);
         rec.torrent.set_max_established_conns(self.max_peers.load(Ordering::SeqCst).max(1));
@@ -241,8 +286,21 @@ impl EngineServer {
 
     /// Go `restDirectPlay`: close peer connections, keeping dial addresses.
     fn rest_direct_play(&self, rec: &mut TorrentRecord, state: &Mutex<IdleRecord>) {
-        let listen_ports = rec.torrent.inner.peer_listen_ports.read().clone();
-        let known: Vec<wt_core::PeerInfo> = rec.torrent.peer_conns().into_iter()
+        let known = Self::dialable_peers(&rec.torrent);
+        let mut st = state.lock();
+        // A read woke the session after the tick chose to rest.
+        if !st.policy.resting() {
+            return;
+        }
+        st.rest_peers = known;
+        rec.torrent.set_max_established_conns(0);
+        rec.resting = true;
+    }
+
+    /// Addresses the connected peers can be dialled at again.
+    pub(crate) fn dialable_peers(torrent: &wt_core::Torrent) -> Vec<wt_core::PeerInfo> {
+        let listen_ports = torrent.inner.peer_listen_ports.read().clone();
+        torrent.peer_conns().into_iter()
             .filter_map(|pc| {
                 let addr = if pc.outgoing {
                     pc.remote_addr
@@ -260,15 +318,7 @@ impl EngineServer {
                 })
             })
             .take(REST_PEER_LIMIT)
-            .collect();
-        let mut st = state.lock();
-        // A read woke the session after the tick chose to rest.
-        if !st.policy.resting() {
-            return;
-        }
-        st.rest_peers = known;
-        rec.torrent.set_max_established_conns(0);
-        rec.resting = true;
+            .collect()
     }
 
     /// Go `playbackBufferFilling`: an open reader's urgent or readahead window
@@ -312,7 +362,9 @@ impl EngineServer {
                 IdleAction::Wake => {
                     // The policy already cleared resting; restore peers here.
                     let peers = std::mem::take(&mut state.lock().rest_peers);
-                    if !rec.torrent.closed() {
+                    if rec.paused {
+                        rec.keep_reconnect_peers(peers);
+                    } else if !rec.torrent.closed() {
                         rec.torrent.add_peers(peers);
                         rec.torrent.set_max_established_conns(self.max_peers.load(Ordering::SeqCst).max(1));
                     }
@@ -326,7 +378,8 @@ impl EngineServer {
                 changed = true;
             }
             // Go refreshes hints as the startup cache saves pieces.
-            if rec.direct_play {
+            let stopped = input.open_readers == 0 && rec.hint_file.take().is_some();
+            if rec.direct_play || stopped {
                 self.refresh_startup_hints(&mut rec);
             }
         }

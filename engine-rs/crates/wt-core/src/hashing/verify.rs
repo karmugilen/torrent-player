@@ -1,4 +1,4 @@
-//! Sync piece hashing: v1 SHA-1 and v2 merkle (via `wt_meta::merkle`).
+//! Sync piece hashing: v1 SHA-1 and v2 merkle, both hardware accelerated.
 
 use wt_types::{PieceStorage, StorageError};
 
@@ -135,14 +135,8 @@ pub fn hash_piece_sync(
         (hash_v1_default(data, pad) == *exp, (want + pad) as u64)
     };
     let v2_ok = |exp: &[u8; 32], file_root: bool| {
-        let mut h = wt_meta::merkle::Hash::new();
-        h.write(data);
-        let sum = if file_root {
-            h.sum()
-        } else {
-            h.sum_min_length(piece_length.max(0) as usize)
-        };
-        sum == *exp
+        let min_length = if file_root { 0 } else { piece_length.max(0) as usize };
+        super::sha256::piece_root(data, min_length) == *exp
     };
     let (correct, bytes_hashed) = match expected {
         ExpectedHash::V1(exp) => v1_ok(exp),

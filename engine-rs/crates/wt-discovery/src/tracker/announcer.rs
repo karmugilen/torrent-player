@@ -5,7 +5,7 @@
 //! max 2 concurrent announces per tracker URL, interval backoff after
 //! success, and [`TrackerStatusEvent`] emissions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,9 @@ pub const DEFAULT_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// Soonest a want_peers nudge (or a want_peers success) schedules the next
 /// announce, and the middle step of [`announce_error_backoff`].
 pub const ANNOUNCE_ERROR_BACKOFF: Duration = Duration::from_secs(15);
+/// The same floor while the torrent has healthy connected peers: more
+/// addresses are welcome, but not worth waking the radio four times a minute.
+pub const HEALTHY_ANNOUNCE_FLOOR: Duration = Duration::from_secs(5 * 60);
 /// Waits after 1, 2, 3, 4 and 5+ consecutive failures. A DNS or UDP hiccup at
 /// startup or after a network switch retries in 3s; a dead tracker settles at
 /// one try a minute.
@@ -121,6 +124,8 @@ struct Inner {
     url_inflight: HashMap<String, usize>,
     clients: HashMap<String, Arc<Client>>,
     snapshots: HashMap<InfoHash, TorrentAnnounceSnapshot>,
+    /// Torrents with enough connected peers; see [`HEALTHY_ANNOUNCE_FLOOR`].
+    healthy: HashSet<InfoHash>,
     next_epoch: u64,
     closed: bool,
 }
@@ -141,6 +146,7 @@ impl AnnounceDispatcher {
                 url_inflight: HashMap::new(),
                 clients: HashMap::new(),
                 snapshots: HashMap::new(),
+                healthy: HashSet::new(),
                 next_epoch: 0,
                 closed: false,
             })),
@@ -153,18 +159,33 @@ impl AnnounceDispatcher {
         me
     }
 
+    /// Say whether a torrent has enough connected peers to wait for the
+    /// tracker's own interval. Unset means it is starting or starved. Takes
+    /// effect with the next [`Self::update_torrent`] or finished announce.
+    pub fn set_swarm_healthy(&self, info_hash: InfoHash, healthy: bool) {
+        let mut g = self.inner.lock();
+        if healthy {
+            g.healthy.insert(info_hash);
+        } else {
+            g.healthy.remove(&info_hash);
+        }
+    }
+
     /// Register / refresh torrent stats used to build announce requests.
     pub fn update_torrent(&self, snap: TorrentAnnounceSnapshot) {
         let mut g = self.inner.lock();
         let ih = snap.info_hash;
         let newly = snap.newly_completed;
         let want_peers = snap.want_peers;
-        g.snapshots.insert(ih, snap);
+        // A slot added before its first snapshot could not be sent until now.
+        let mut wake = g.snapshots.insert(ih, snap).is_none();
+        let healthy = g.healthy.contains(&ih);
         if newly {
             for (key, slot) in g.slots.iter_mut() {
                 if key.info_hash == ih && !slot.sent_completed {
                     slot.event = AnnounceEvent::Completed;
                     slot.next_at = Instant::now();
+                    wake = true;
                 }
             }
         }
@@ -180,14 +201,18 @@ impl AnnounceDispatcher {
                 if key.info_hash != ih || slot.active {
                     continue;
                 }
-                let floor = now + nudge_floor(slot.consecutive_failures);
+                let floor = now + nudge_floor(slot.consecutive_failures, healthy);
                 if slot.next_at > floor {
                     slot.next_at = floor;
+                    wake = true;
                 }
             }
         }
         drop(g);
-        self.wake.notify_one();
+        // Stats refresh every few seconds; only a changed schedule matters.
+        if wake {
+            self.wake.notify_one();
+        }
     }
 
     /// Add tracker URLs (flat; tiers are ordered by the caller if needed).
@@ -239,6 +264,7 @@ impl AnnounceDispatcher {
     pub fn remove_torrent(&self, info_hash: InfoHash) {
         let mut g = self.inner.lock();
         let snap = g.snapshots.remove(&info_hash);
+        g.healthy.remove(&info_hash);
         let keys: Vec<_> = g.slots.keys().filter(|k| k.info_hash == info_hash).cloned().collect();
         let opt = g.cfg.announce_opt.clone();
         let mut stops = Vec::new();
@@ -428,6 +454,7 @@ impl AnnounceDispatcher {
                     .get(&key.info_hash)
                     .map(|s| s.want_peers)
                     .unwrap_or(false);
+                let healthy = g.healthy.contains(&key.info_hash);
                 if let Some(slot) = g.slots.get_mut(key) {
                     slot.active = false;
                     slot.last_failed = false;
@@ -443,9 +470,9 @@ impl AnnounceDispatcher {
                     slot.next_at = now + slot.interval;
                     // While under peer low-water, do not arm a multi-minute wait:
                     // PopMax drains the dial pool faster than typical tracker
-                    // intervals. Floor matches ANNOUNCE_ERROR_BACKOFF / nudge.
+                    // intervals. Same floor as a nudge.
                     if want_peers_now {
-                        let floor = now + ANNOUNCE_ERROR_BACKOFF;
+                        let floor = now + nudge_floor(0, healthy);
                         if slot.next_at > floor {
                             slot.next_at = floor;
                         }
@@ -516,13 +543,15 @@ impl AnnounceDispatcher {
     }
 }
 
-/// Soonest a want_peers nudge may move a slot: [`ANNOUNCE_ERROR_BACKOFF`],
-/// or the slot's own error backoff if it is failing and that is longer.
-fn nudge_floor(consecutive_failures: u32) -> Duration {
+/// Soonest a want_peers nudge may move a slot: [`ANNOUNCE_ERROR_BACKOFF`]
+/// ([`HEALTHY_ANNOUNCE_FLOOR`] with healthy peers), or the slot's own error
+/// backoff if it is failing and that is longer.
+fn nudge_floor(consecutive_failures: u32, healthy: bool) -> Duration {
+    let floor = if healthy { HEALTHY_ANNOUNCE_FLOOR } else { ANNOUNCE_ERROR_BACKOFF };
     if consecutive_failures == 0 {
-        ANNOUNCE_ERROR_BACKOFF
+        floor
     } else {
-        announce_error_backoff(consecutive_failures).max(ANNOUNCE_ERROR_BACKOFF)
+        announce_error_backoff(consecutive_failures).max(floor)
     }
 }
 
@@ -665,6 +694,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn healthy_swarm_waits_and_a_starved_one_is_pulled_in() {
+        let dispatcher = AnnounceDispatcher::new(AnnounceDispatcherConfig::default());
+        let ih = InfoHash([0x44; 20]);
+        let key = TorrentAnnounceKey { url: "http://127.0.0.1:9/announce".into(), info_hash: ih };
+        dispatcher.inner.lock().slots.insert(key.clone(), SlotState {
+            event: AnnounceEvent::None,
+            next_at: Instant::now() + Duration::from_secs(1800),
+            ..SlotState::default()
+        });
+        let wait = || {
+            dispatcher.inner.lock().slots[&key].next_at.saturating_duration_since(Instant::now())
+        };
+        let near = |got: Duration, want: Duration| got <= want && got + Duration::from_secs(2) > want;
+
+        dispatcher.set_swarm_healthy(ih, true);
+        dispatcher.update_torrent(snap(ih, true));
+        assert!(near(wait(), HEALTHY_ANNOUNCE_FLOOR), "{:?}", wait());
+        dispatcher.set_swarm_healthy(ih, false);
+        dispatcher.update_torrent(snap(ih, true));
+        assert!(near(wait(), ANNOUNCE_ERROR_BACKOFF), "{:?}", wait());
+
+        // A shorter tracker interval is never stretched.
+        dispatcher.set_swarm_healthy(ih, true);
+        dispatcher.update_torrent(snap(ih, true));
+        assert!(near(wait(), ANNOUNCE_ERROR_BACKOFF), "{:?}", wait());
+        dispatcher.close();
+    }
+
+    #[tokio::test]
     async fn removed_torrent_leaves_nothing_due_and_can_be_added_again() {
         let announces = Arc::new(AtomicUsize::new(0));
         let addr = spawn_counting_http_tracker(Arc::clone(&announces)).await;
@@ -702,9 +760,9 @@ mod tests {
         assert_eq!(announce_error_backoff(0), Duration::from_secs(3));
         assert_eq!(announce_error_backoff(u32::MAX), Duration::from_secs(60));
         // Nudges keep the 15s floor, but never pull a dead tracker below its backoff.
-        assert_eq!(nudge_floor(0), ANNOUNCE_ERROR_BACKOFF);
-        assert_eq!(nudge_floor(1), ANNOUNCE_ERROR_BACKOFF);
-        assert_eq!(nudge_floor(5), Duration::from_secs(60));
+        assert_eq!(nudge_floor(0, false), ANNOUNCE_ERROR_BACKOFF);
+        assert_eq!(nudge_floor(1, false), ANNOUNCE_ERROR_BACKOFF);
+        assert_eq!(nudge_floor(5, false), Duration::from_secs(60));
     }
 
     /// HTTP tracker that refuses (500) the first `fail_first` announces.

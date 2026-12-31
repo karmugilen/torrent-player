@@ -48,6 +48,10 @@ struct FakeTorrent {
     info_hash: [u8; 20],
     focused: AtomicBool,
     urgent: AtomicBool,
+    paused: AtomicBool,
+    warm: AtomicBool,
+    /// First piece of the played file; earlier ones are outside it.
+    play_from: AtomicU32,
     seeding: AtomicBool,
     holepunch: AtomicBool,
     hp_support: Mutex<Vec<(SocketAddr, Option<u8>)>>,
@@ -77,6 +81,9 @@ impl FakeTorrent {
             info_hash: [7u8; 20],
             focused: AtomicBool::new(true),
             urgent: AtomicBool::new(true),
+            paused: AtomicBool::new(false),
+            warm: AtomicBool::new(false),
+            play_from: AtomicU32::new(0),
             seeding: AtomicBool::new(false),
             holepunch: AtomicBool::new(false),
             hp_support: Mutex::new(Vec::new()),
@@ -113,7 +120,13 @@ impl PeerTorrent for FakeTorrent {
         self.info_hash
     }
     fn data_download_disallowed(&self) -> bool {
-        false
+        self.paused.load(Ordering::Relaxed)
+    }
+    fn may_warm(&self) -> bool {
+        self.warm.load(Ordering::Relaxed)
+    }
+    fn outside_playback(&self, piece: u32) -> bool {
+        piece < self.play_from.load(Ordering::Relaxed)
     }
     fn data_upload_disallowed(&self) -> bool {
         false
@@ -869,6 +882,46 @@ fn refocus_reaches_the_live_handler_and_cancels_old_nonurgent_requests() {
     peer.on_wake(&handle);
     assert!(!drain(&mut rx).iter().any(|m| matches!(m, Message::Cancel { .. })),
         "a consumed refocus must not cancel the replacement queue again");
+}
+
+#[test]
+fn refocus_drops_urgent_requests_of_another_episode() {
+    let tor = FakeTorrent::new();
+    let (handle, mut rx) = make_handle("127.0.0.1:4981".parse().unwrap());
+    let mut peer = PeerConnHandler::new(tor.clone(), &handle);
+    peer.on_message(&handle, Message::HaveAll).unwrap();
+    peer.on_message(&handle, Message::Unchoke).unwrap();
+    let asked = drain(&mut rx).into_iter().find_map(|m| match m {
+        Message::Request { index, begin, .. } => Some((index, begin)), _ => None,
+    }).unwrap();
+    let cancelled = |rx: &mut _| drain(rx).iter().any(|m| matches!(m,
+        Message::Cancel { index, begin, .. } if (*index, *begin) == asked));
+    handle.request_refocus();
+    peer.on_wake(&handle);
+    assert!(!cancelled(&mut rx), "urgent blocks of the played file stay");
+    // The next episode opens; this block is still marked Now.
+    tor.play_from.store(asked.0 + 1, Ordering::Relaxed);
+    handle.request_refocus();
+    peer.on_wake(&handle);
+    assert!(cancelled(&mut rx));
+}
+
+#[test]
+fn peers_sleep_long_while_nothing_is_wanted() {
+    let tor = FakeTorrent::new();
+    let (handle, _rx) = make_handle("127.0.0.1:4980".parse().unwrap());
+    let mut peer = PeerConnHandler::new(tor.clone(), &handle);
+    tor.meta_done.store(true, Ordering::Relaxed);
+    peer.on_message(&handle, Message::HaveAll).unwrap();
+    peer.on_wake(&handle);
+    assert_eq!(peer.wake_interval(), Some(Duration::from_secs(1)), "choked, but data is wanted");
+    for p in 0..NUM_PIECES { tor.complete.lock().insert(p); }
+    tor.wanted.store(false, Ordering::Relaxed);
+    assert_eq!(peer.wake_interval(), Some(Duration::from_secs(30)));
+    tor.complete.lock().clear();
+    tor.wanted.store(true, Ordering::Relaxed);
+    tor.paused.store(true, Ordering::Relaxed);
+    assert_eq!(peer.wake_interval(), Some(Duration::from_secs(30)), "paused");
 }
 
 #[test]

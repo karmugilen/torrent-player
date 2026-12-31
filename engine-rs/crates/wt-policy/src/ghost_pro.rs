@@ -41,6 +41,30 @@ pub struct GhostProSwarm {
 }
 
 impl GhostProSwarm {
+    /// Whether [`Self::choose_victim`] would take a sample at `now`.
+    pub fn sample_due(&self, now: Instant) -> bool {
+        self.next_sample.is_none_or(|t| now >= t)
+    }
+
+    /// Whether a sample at `now` could release a peer at all.
+    pub fn may_release(&self, now: Instant, peers: usize, capacity: usize, pending: usize) -> bool {
+        capacity >= 2
+            && peers >= 2
+            && peers >= capacity
+            && pending > 0
+            && self.next_rotation.is_none_or(|t| now >= t)
+    }
+
+    /// Whether `peer` has been idle long enough to be a victim. Only these
+    /// peers' overlap counts matter, and counting them is the costly part.
+    pub fn idle_candidate(&self, peer: PeerKey, useful: i64, uploaded: i64, now: Instant) -> bool {
+        self.previous.get(&peer).is_some_and(|prev| {
+            prev.useful == useful
+                && prev.uploaded == uploaded
+                && now.duration_since(prev.idle_since) >= Duration::from_secs(15)
+        })
+    }
+
     /// Prefer zero contiguous-path overlap after 15s idle, then zero selection
     /// overlap, then lowest-overlap peer idle ≥ 60s. Seeders are protected.
     pub fn choose_victim(
@@ -51,7 +75,7 @@ impl GhostProSwarm {
         pending: usize,
         playback_active: bool,
     ) -> Option<PeerKey> {
-        if self.next_sample.map(|t| now < t).unwrap_or(false) {
+        if !self.sample_due(now) {
             return None;
         }
         self.next_sample = Some(now + Duration::from_secs(10));
@@ -121,12 +145,7 @@ impl GhostProSwarm {
         }
         self.previous = next;
 
-        if capacity < 2
-            || peers.len() < 2
-            || peers.len() < capacity
-            || pending == 0
-            || self.next_rotation.map(|t| now < t).unwrap_or(false)
-        {
+        if !self.may_release(now, peers.len(), capacity, pending) {
             return None;
         }
 

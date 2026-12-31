@@ -140,6 +140,7 @@ impl DhtNode {
     /// Create a DHT node on its own UDP socket (via `mainline`). Returns at
     /// once; the node becomes usable when its background start finishes.
     pub async fn new(cfg: DhtConfig) -> Result<Self> {
+        #[cfg(not(target_os = "android"))]
         if cfg.read_only {
             tracing::warn!(
                 "read_only requested but mainline wrapper runs with server_mode for announce_peer"
@@ -195,7 +196,10 @@ impl DhtNode {
             // `Dht::new` waits for its actor thread; keep it off the runtime.
             let built = tokio::task::spawn_blocking(move || {
                 let mut builder = mainline::Dht::builder();
-                // server_mode enables storing peers / answering get_peers (needed for announce).
+                // server_mode stores peers and answers strangers' queries. On a
+                // phone that keeps the radio awake around the clock; a client
+                // node still looks up and announces peers.
+                #[cfg(not(target_os = "android"))]
                 builder.server_mode();
                 if cfg.port != 0 {
                     builder.port(cfg.port);

@@ -91,6 +91,14 @@ pub struct TorrentRecord {
     pub next_preload: Option<NextPreloadView>,
     pub playback_readers: usize,
     pub resting: bool,
+    /// Pausing closed the peers and set the connection limit to 0.
+    pub(crate) paused_quiet: bool,
+    /// File last opened by a player: startup hints treat it as playing until
+    /// the policy tick finds no reader, so the gap between the two readers of
+    /// a seek does not make every other episode urgent.
+    pub(crate) hint_file: Option<usize>,
+    /// Counters read once per policy tick, shared by its steps.
+    pub(crate) tick_stats: Option<wt_core::stats::TorrentStats>,
     pub idle_drop_ready: bool,
     /// Go `nextEpisodePreload`; `next_preload` is its status view.
     pub(crate) preload_plan: wt_policy::NextPreload,
@@ -115,7 +123,41 @@ impl TorrentRecord {
     pub(crate) fn refresh(&mut self) {
         self.refresh_status();
     }
+
+    /// This tick's counters while the policy sampler runs, else live ones.
+    pub(crate) fn current_stats(&self) -> wt_core::stats::TorrentStats {
+        self.tick_stats.clone().unwrap_or_else(|| self.torrent.stats())
+    }
+
+    /// Remember dialable addresses for the next reconnect, newest first.
+    pub(crate) fn keep_reconnect_peers(&mut self, peers: Vec<wt_core::PeerInfo>) {
+        let mut seen = HashSet::new();
+        let previous = std::mem::take(&mut self.reconnect_peers);
+        self.reconnect_peers = peers.into_iter().chain(previous)
+            .filter(|peer| peer.addr.port() != 0 && seen.insert(peer.addr))
+            .take(80)
+            .collect();
+    }
 }
+
+/// Hashing on every core heats a phone up; two keep ahead of its network.
+fn piece_hashers() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        2
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        wt_storage::background_workers()
+    }
+}
+
+/// An unchanged routing table is saved again this often, so its contacts'
+/// 24 h expiry never runs out while the engine is up.
+const DHT_RESAVE: Duration = Duration::from_secs(6 * 3600);
+
+/// Pieces this big are prefetched two at a time in Direct Play.
+const PREFETCH_LARGE_PIECE: i64 = 4 << 20;
 
 pub struct EngineServer {
     pub(crate) self_ref: OnceLock<Weak<EngineServer>>,
@@ -171,6 +213,8 @@ pub struct EngineServer {
     pub(crate) idle_states: crate::startup_policy::IdleStates,
     /// Go `peerHints`: peers that completed a handshake, per torrent.
     pub(crate) peer_hints: Arc<Mutex<wt_storage::PeerHintStore>>,
+    /// DHT contacts last written (sorted), and when.
+    dht_saved: Mutex<Option<(Vec<std::net::SocketAddr>, Instant)>>,
 }
 
 impl EngineServer {
@@ -209,7 +253,6 @@ impl EngineServer {
         let status_target = tracker_status.clone();
         let client_ref: Arc<OnceLock<Weak<wt_core::ClientInner>>> = Arc::new(OnceLock::new());
         let callback_client = client_ref.clone();
-        let hint_dir = dir.clone();
         let hint_store = Arc::new(Mutex::new(wt_storage::PeerHintStore::new()));
         hint_store.lock().load(&dir);
         let callback_hints = hint_store.clone();
@@ -254,21 +297,8 @@ impl EngineServer {
                     pex: Default::default(),
                     trusted: false,
                 };
-                let hints = callback_hints.clone();
-                let dir = hint_dir.clone();
-                let save = move || {
-                    hints
-                        .lock()
-                        .remember_peer_hint(&dir, &hash.to_hex(), &peer, false)
-                };
-                match tokio::runtime::Handle::try_current() {
-                    Ok(runtime) => {
-                        runtime.spawn_blocking(save);
-                    }
-                    Err(_) => {
-                        std::thread::spawn(save);
-                    }
-                }
+                // Saved in batches by the policy sampler, not per handshake.
+                callback_hints.lock().remember_peer_hint_deferred(&hash.to_hex(), &peer, false);
             })],
         };
         let dialer = network.dialer();
@@ -337,7 +367,7 @@ impl EngineServer {
             seed: true,
             always_want_conns: true,
             periodically_announce_torrents_to_dht: true,
-            piece_hashers_per_torrent: wt_storage::background_workers(),
+            piece_hashers_per_torrent: piece_hashers(),
             dial_rate: 30.0,
             nominal_dial_timeout: Duration::from_secs(8),
             min_dial_timeout: Duration::from_secs(2),
@@ -431,6 +461,7 @@ impl EngineServer {
             bypass_enabled: AtomicBool::new(false),
             idle_states: Default::default(),
             peer_hints: hint_store,
+            dht_saved: Mutex::new(None),
         });
         let _ = server.self_ref.set(Arc::downgrade(&server));
         let weak = Arc::downgrade(&server);
@@ -571,23 +602,31 @@ impl EngineServer {
         }
     }
 
-    /// Save the live DHT routing table in one write. Blocking.
+    /// Save the live DHT routing table in one write, if it changed. Blocking.
+    /// Returns how many contacts are saved.
     pub(crate) fn snapshot_dht_contacts(&self) -> usize {
-        let nodes = self.client.dht_contacts();
+        let mut nodes = self.client.dht_contacts();
         if nodes.is_empty() {
             return 0;
         }
+        nodes.sort_unstable();
+        let mut last = self.dht_saved.lock();
+        if last.as_ref().is_some_and(|(saved, at)| *saved == nodes && at.elapsed() < DHT_RESAVE) {
+            return nodes.len();
+        }
         let mut contacts = wt_storage::DhtContactStore::new();
         contacts.load(&self.download_dir);
-        contacts.remember_dht_contacts_batch(
+        let saved = contacts.remember_dht_contacts_batch(
             &self.download_dir,
             nodes.iter().map(|addr| addr.to_string()),
-        )
+        );
+        *last = Some((nodes, Instant::now()));
+        saved
     }
 
     /// Warm DHT contacts must survive Android killing the process, which
     /// skips close(): save them 30 s after start (once the table has nodes),
-    /// then every 5 minutes.
+    /// then every 5 minutes. Without nodes (offline, DHT blocked) it backs off.
     fn start_dht_snapshots(server: &Arc<Self>) {
         let weak = Arc::downgrade(server);
         let handle = server.client.inner.tokio_handle.clone();
@@ -606,7 +645,7 @@ impl EngineServer {
                 delay = if saved > 0 {
                     Duration::from_secs(5 * 60)
                 } else {
-                    Duration::from_secs(30)
+                    (delay * 2).min(Duration::from_secs(10 * 60))
                 };
             }
         });
@@ -670,6 +709,23 @@ impl EngineServer {
         self.apply_seeding_policy(rec, false);
     }
 
+    /// A paused torrent keeps no connections: each one costs radio wakeups for
+    /// keep-alives and haves. Their addresses are kept and redialled on resume.
+    /// A magnet still waiting for its metadata keeps its peers until it has it.
+    fn apply_paused_peers(&self, rec: &mut TorrentRecord) {
+        if rec.paused {
+            if !rec.paused_quiet && rec.torrent.info().is_some() {
+                let live = Self::dialable_peers(&rec.torrent);
+                rec.keep_reconnect_peers(live);
+                rec.torrent.set_max_established_conns(0);
+                rec.paused_quiet = true;
+            }
+        } else if std::mem::take(&mut rec.paused_quiet) && !rec.resting && !rec.torrent.closed() {
+            rec.torrent.set_max_established_conns(self.max_peers.load(Ordering::SeqCst).max(1));
+            rec.torrent.add_peers(rec.reconnect_peers.clone());
+        }
+    }
+
     fn apply_transfer_state(&self, rec: &mut TorrentRecord) {
         rec.torrent.inner.saved_mode.store(!rec.direct_play, Ordering::Relaxed);
         if let Some(progress) = &rec.verification {
@@ -691,38 +747,78 @@ impl EngineServer {
                 reader.cancel_pending_read();
             }
         }
-        if let Some(info) = rec.torrent.info() {
-            let only = rec.file_only && rec.focused_file.is_some() && !rec.direct_play;
+        self.apply_paused_peers(rec);
+        if rec.torrent.info().is_some() {
+            // Soft head/tail hints on top of the base Normal priority; gated
+            // off (cleared) while inactive.
+            self.apply_video_startup_hints(rec);
+            self.apply_background_focus(rec);
+            // One pass with the final priorities: clearing them first would
+            // drop every request the playhead waits for, on each seek.
             let mut priorities = vec![wt_core::PiecePriority::None; rec.torrent.num_pieces() as usize];
-            if active && !rec.direct_play && info.piece_length > 0 {
-                for file in rec.torrent.files().iter().filter(|file|
-                    rec.selected.contains(&file.index()) && (!only || Some(file.index()) == rec.focused_file)) {
-                    let begin = (file.offset() / info.piece_length) as usize;
-                    let end = ((file.offset() + file.length() + info.piece_length - 1) / info.piece_length) as usize;
-                    // File boundaries can share a piece. An unselected neighbor
-                    // must never overwrite a selected file's boundary demand.
-                    for priority in priorities.iter_mut().take(end).skip(begin) {
+            rec.playback_demand.clear();
+            if active {
+                for (begin, end) in Self::wanted_piece_ranges(rec) {
+                    let end = (end as usize).min(priorities.len());
+                    for priority in priorities.iter_mut().take(end).skip(begin as usize) {
                         *priority = wt_core::PiecePriority::Normal;
                     }
                 }
+                let demand = rec.playback_coordinator.effective();
+                for (&piece, &priority) in &demand {
+                    if let Some(slot) = priorities.get_mut(piece as usize) {
+                        *slot = priority;
+                    }
+                }
+                rec.playback_demand.extend(demand.into_keys());
             }
             rec.torrent.set_piece_priorities(priorities.into_iter().enumerate()
                 .map(|(piece, priority)| (piece as u32, priority)));
-            // Soft head/tail Now hints on top of the base Normal priority;
-            // gated off (cleared) while inactive.
-            self.apply_video_startup_hints(rec);
-            self.apply_background_focus(rec);
             if active {
-                let demand = rec.playback_coordinator.effective();
-                Self::apply_record_piece_priorities(rec, &demand);
-                rec.torrent.allow_data_download();
-                rec.torrent.allow_data_upload();
+                // Opening a gate wakes every connection: only when it is shut
+                // (or the first download has yet to start its peer burst).
+                let inner = &rec.torrent.inner;
+                if inner.data_download_disallowed.load(Ordering::Relaxed)
+                    || inner.peer_burst_armed.load(Ordering::Relaxed)
+                {
+                    rec.torrent.allow_data_download();
+                }
+                if inner.data_upload_disallowed.load(Ordering::Relaxed) {
+                    rec.torrent.allow_data_upload();
+                }
             }
         }
         // Direct Play gives back: upload to every interested peer, not only
         // to peers that are sending us pieces, and without the 100 KiB cap.
-        rec.torrent.set_give_back(active && rec.direct_play);
+        // Not when seeding is off or barred on this network or battery: then
+        // peers get the ordinary tit-for-tat upload only.
+        rec.torrent.set_give_back(active && rec.direct_play
+            && self.seeding_enabled.load(Ordering::SeqCst)
+            && self.seeding_allowed.load(Ordering::SeqCst));
         self.apply_seed_policy(rec);
+    }
+
+    /// Pieces of the files being downloaded, as sorted `[begin, end)` ranges.
+    /// Neighbouring files can share a piece. Direct Play has none: it fetches
+    /// only what playback asks for.
+    fn wanted_piece_ranges(rec: &TorrentRecord) -> Vec<(u32, u32)> {
+        let Some(info) = rec.torrent.info().filter(|info| info.piece_length > 0) else {
+            return Vec::new();
+        };
+        if rec.direct_play {
+            return Vec::new();
+        }
+        let only = rec.focused_file.filter(|_| rec.file_only);
+        let selected: HashSet<usize> = rec.selected.iter().copied().collect();
+        let mut ranges: Vec<_> = rec.torrent.files().iter()
+            .filter(|f| f.length() > 0 && selected.contains(&f.index()) && only.is_none_or(|i| i == f.index()))
+            .map(|f| (
+                (f.offset() / info.piece_length) as u32,
+                ((f.offset() + f.length() + info.piece_length - 1) / info.piece_length) as u32,
+            ))
+            .collect();
+        ranges.sort_unstable();
+        ranges
     }
 
     pub(crate) fn apply_record_piece_priorities(
@@ -730,22 +826,17 @@ impl EngineServer {
         demand: &HashMap<u32, wt_core::PiecePriority>,
     ) {
         let previous = std::mem::take(&mut rec.playback_demand);
-        let info = rec.torrent.info();
-        let files = rec.torrent.files();
-        let mut priorities = Vec::with_capacity(previous.len() + demand.len());
-        for piece in previous {
-            if demand.contains_key(&piece) { continue; }
-            let wanted = !rec.direct_play && info.as_ref().is_some_and(|info| {
-                let p = info.piece(piece);
-                files.iter().any(|f| rec.selected.contains(&f.index())
-                    && (!rec.file_only || rec.focused_file.is_none() || rec.focused_file == Some(f.index()))
-                    && f.offset() < p.offset + p.length
-                    && f.offset() + f.length() > p.offset)
-            });
-            priorities.push((piece, if wanted {
-                wt_core::PiecePriority::Normal
-            } else { wt_core::PiecePriority::None }));
-        }
+        let mut dropped = previous.into_iter().filter(|piece| !demand.contains_key(piece)).peekable();
+        let ranges = if dropped.peek().is_some() { Self::wanted_piece_ranges(rec) } else { Vec::new() };
+        let mut priorities: Vec<_> = dropped
+            .map(|piece| {
+                // Files do not overlap, so the last range starting at or
+                // before the piece also reaches furthest.
+                let after = ranges.partition_point(|&(begin, _)| begin <= piece);
+                let wanted = after > 0 && piece < ranges[after - 1].1;
+                (piece, if wanted { wt_core::PiecePriority::Normal } else { wt_core::PiecePriority::None })
+            })
+            .collect();
         priorities.extend(demand.iter().map(|(&piece, &priority)| (piece, priority)));
         rec.torrent.set_piece_priorities(priorities);
         rec.playback_demand.extend(demand.keys().copied());
@@ -767,6 +858,13 @@ impl EngineServer {
                 Ok(_) => {
                     if let Some(server) = server.upgrade() {
                         server.supplement_trackers(&rec);
+                        {
+                            // Paused while waiting: it kept its peers for this.
+                            let mut rec = rec.write();
+                            if rec.paused {
+                                server.apply_transfer_state(&mut rec);
+                            }
+                        }
                         server.notify_change();
                     }
                     return;
@@ -849,6 +947,7 @@ impl EngineServer {
         }
         self.flush_resume_saves();
         self.client.close();
+        self.peer_hints.lock().flush_if_dirty(&self.download_dir);
         let preview = self.preview_active.lock().take();
         if let Some(p) = preview {
             p.close();
@@ -1291,6 +1390,9 @@ impl EngineServer {
             next_preload: None,
             playback_readers: 0,
             resting: false,
+            paused_quiet: false,
+            hint_file: None,
+            tick_stats: None,
             idle_drop_ready: false,
             preload_plan: Default::default(),
             reconnect_peers: Vec::new(),
@@ -1496,6 +1598,10 @@ impl EngineServer {
                 return (409, serde_json::to_vec(&json!({"error": "payload transfers are paused or saved data is being checked"})).unwrap());
             }
         }
+        if rec.focused_file != Some(file_index) {
+            // What was fetched ahead for the previous episode is stale.
+            rec.playback_coordinator.hold_resume(HashMap::new());
+        }
         rec.focused_file = Some(file_index);
         rec.file_only = req.file_only && !rec.direct_play;
         // A new play needs the length again (a RAM cache may have dropped the index).
@@ -1576,7 +1682,8 @@ impl EngineServer {
     }
 
     /// Built-in player seek preview: while the user drags to a new spot, fetch the
-    /// bytes around it at High so the seek lands on data that is already arriving.
+    /// bytes around it at Next, ahead of ordinary readahead, so the seek lands on data
+    /// that is already arriving.
     /// Uses the resume-demand slot; it expires after 20 s or with the next prefetch.
     fn handle_prefetch(&self, body: &str) -> (u16, Vec<u8>) {
         let bad = || (400, serde_json::to_vec(&json!({"error": "invalid json"})).unwrap());
@@ -1606,15 +1713,27 @@ impl EngineServer {
         let start = offset.clamp(0, file_length - 1);
         let stop = (start + length).min(file_length);
         let begin = (file_offset + start) / piece_length;
-        let end = (file_offset + stop + piece_length - 1) / piece_length;
+        let mut end = (file_offset + stop + piece_length - 1) / piece_length;
+        // Demanded pieces are pinned in Direct Play's RAM: a few huge ones
+        // would push out what is playing.
+        if rec.direct_play && piece_length >= PREFETCH_LARGE_PIECE {
+            end = end.min(begin + 2);
+        }
+        let direct_play = rec.direct_play;
+        let torrent = rec.torrent.clone();
         drop(files);
         let coordinator = rec.playback_coordinator.clone();
         let rec_id = rec.id.clone();
         drop(rec);
+        if direct_play {
+            // Dragging while the player is paused: a resting session has no peers.
+            self.touch_direct_play(&rec_id);
+        }
         let generation = coordinator.hold_resume(
-            (begin..end).map(|piece| (piece as u32, wt_types::PiecePriority::High)).collect(),
+            (begin..end).map(|piece| (piece as u32, wt_types::PiecePriority::Next)).collect(),
         );
         crate::playback::PlaybackHost::publish_demand(self, &rec_id, &coordinator.effective());
+        torrent.nudge_urgent_requests();
         let weak = self.self_ref.get().cloned().unwrap_or_default();
         let expire_id = rec_id.clone();
         self.client.inner.tokio_handle.spawn(async move {
@@ -1678,7 +1797,7 @@ impl EngineServer {
         let found = self.records.read().get(&req.id).cloned();
         if let Some(r) = found {
             let mut rec = r.write();
-            rec.focused_file = req.file_index;
+            self.switch_focus(&mut rec, req.file_index);
             self.apply_transfer_state(&mut rec);
             drop(rec);
             self.notify_change();
@@ -2287,7 +2406,7 @@ impl EngineServer {
             let records: Vec<_> = self.records.read().values().cloned().collect();
             for record in records {
                 let rec = record.read();
-                if !rec.resting {
+                if !rec.resting && !rec.paused_quiet {
                     rec.torrent.set_max_established_conns(peers);
                 }
             }
@@ -2628,6 +2747,7 @@ impl EngineServer {
         // Direct Play write glitch — re-apply transfer gates so peers resume.
         {
             let mut rec = rec_arc.write();
+            rec.hint_file = Some(index);
             self.apply_transfer_state(&mut rec);
         }
         let coordinator = rec_arc.read().playback_coordinator.clone();
@@ -2641,7 +2761,21 @@ impl EngineServer {
             .and_then(Weak::upgrade)
             .ok_or_else(|| std::io::Error::other("engine closed"))?;
         let handle = self.next_reader_id.fetch_add(1, Ordering::SeqCst);
-        let (_, reader) = PlaybackReader::open_for_host(host, coordinator, id, index, start, handle)?;
+        // The reader's own window replaces what a drag or the last close asked
+        // for; left there, it would hold RAM and peers until it expired. The
+        // open publishes both changes together.
+        let held = coordinator.has_resume_demand();
+        coordinator.hold_resume(HashMap::new());
+        let opened = PlaybackReader::open_for_host(host, coordinator.clone(), id, index, start, handle);
+        let reader = match opened {
+            Ok((_, reader)) => reader,
+            Err(error) => {
+                if held {
+                    crate::playback::PlaybackHost::publish_demand(self, id, &coordinator.effective());
+                }
+                return Err(error);
+            }
+        };
         let mut readers = self.playback_readers.lock();
         readers.retain(|_, reader| !reader.is_closed());
         readers.insert(handle, reader.clone());
@@ -2679,8 +2813,14 @@ impl crate::playback::PlaybackHost for EngineServer {
         let id = id.to_string();
         std::thread::spawn(move || server.start_next_preload(&id, file_index));
     }
+    fn playback_left_end(&self, id: &str) {
+        // Own thread for the same reason.
+        let Some(server) = self.self_ref.get().and_then(|w| w.upgrade()) else { return; };
+        let id = id.to_string();
+        std::thread::spawn(move || server.stop_next_preload(&id));
+    }
 
-    fn torrent_for_playback(&self, id: &str) -> Option<crate::playback::PlaybackTorrentSnapshot> {
+    fn torrent_for_playback(&self, id: &str, file_index: usize) -> Option<crate::playback::PlaybackTorrentSnapshot> {
         let records = self.records.read();
         let rec = records.get(id)?.read();
         let info = rec.torrent.info()?;
@@ -2699,7 +2839,7 @@ impl crate::playback::PlaybackHost for EngineServer {
                 torrent_offset: f.offset(),
                 begin_piece: (f.offset() / len) as u32,
                 end_piece: ((f.offset() + f.length() + len - 1) / len) as u32,
-                verified: f.bytes_completed() == f.length(),
+                verified: f.index() == file_index && f.bytes_completed() == f.length(),
             })
             .collect();
         Some(crate::playback::PlaybackTorrentSnapshot {
@@ -2835,8 +2975,8 @@ impl crate::playback::PlaybackHost for EngineServer {
             .map_or(0, |r| r.read().torrent.nudge_urgent_requests())
     }
     fn on_focus_changed(&self, id: &str, index: usize) {
-        if let Some(r) = self.records.read().get(id) {
-            r.write().focused_file = Some(index);
+        if let Some(r) = self.record_by_id(id) {
+            self.switch_focus(&mut r.write(), Some(index));
         }
     }
     fn piece_complete(&self, id: &str, piece: u32) -> bool {

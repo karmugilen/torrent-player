@@ -296,6 +296,11 @@ impl PeerLive {
         }
     }
 
+    /// The peer is choking us, as last published.
+    pub(crate) fn is_choking(&self) -> bool {
+        self.choking.load(Ordering::Relaxed)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn publish(&self, rate: f64, rtt: Duration, queued: usize, nominal: usize, choking: bool,
         have_all: bool, last_useful: Option<Instant>) {
@@ -715,13 +720,32 @@ impl TorrentInner {
         }
     }
 
+    /// Requestable pieces from the playhead on, then those of the played file
+    /// before it. Empty when nothing is played.
+    fn playhead_pieces(&self, wanted: &crate::torrent::WantedPieces) -> Vec<PieceIndex> {
+        let (begin, focus, end) = match (self.play_range(), self.focus_piece()) {
+            (Some(play), _) => (play.begin, play.focus, play.end),
+            (None, Some(focus)) => (focus, focus, wanted.num_pieces),
+            (None, None) => return Vec::new(),
+        };
+        (focus..end)
+            .chain(begin..focus)
+            .filter(|&i| wanted.requestable.get(i as usize).copied().unwrap_or(false))
+            .take(STALLED_SCAN_PIECES)
+            .collect()
+    }
+
     /// This peer has nothing to do while slower peers sit on blocks.
     fn pick_stalled(&self, peer: &PickPeer<'_>, want: usize, wanted: &crate::torrent::WantedPieces,
         plen: i64, total: &crate::picker::Geometry, pick: &mut Pick) {
         let now = Instant::now();
         let peers = self.live_peers.read();
-        for &(index, ..) in wanted.candidates.iter().take(STALLED_SCAN_PIECES) {
-            if !peer.has(index) {
+        // From the playhead on first: with a whole season wanted, its pieces
+        // can sit far behind the first ones in the queue.
+        let mut seen = HashSet::new();
+        let queue = wanted.candidates.iter().take(STALLED_SCAN_PIECES).map(|c| c.0);
+        for index in self.playhead_pieces(wanted).into_iter().chain(queue) {
+            if !seen.insert(index) || !peer.has(index) {
                 continue;
             }
             let (begin, end) = piece_req_index_range(index, plen, total);

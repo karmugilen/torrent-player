@@ -160,6 +160,10 @@ pub trait PeerTorrent: Send + Sync + 'static {
             self.mark_chunk_dirty(req);
         }
     }
+    /// Something is being played and `piece` is not part of it.
+    fn outside_playback(&self, _piece: PieceIndex) -> bool {
+        false
+    }
     /// Go `peerHasWantedPieces` torrent half: any incomplete piece is wanted.
     fn any_wanted_incomplete(&self) -> bool {
         (0..self.num_pieces()).any(|i| {
@@ -583,6 +587,9 @@ const WARM_PEER_IDLE: Duration = Duration::from_secs(30);
 pub(crate) const WARM_TORRENT_GAP_MS: u64 = 2_000;
 /// Wake interval of a choked peer we have nothing queued with.
 const IDLE_CHOKED_WAKE: Duration = Duration::from_secs(1);
+/// The same when we want nothing from anyone: paused, or the window is full.
+/// Resuming, a new window and every peer message wake the handler themselves.
+const PARKED_WAKE: Duration = Duration::from_secs(30);
 
 impl<T: PeerTorrent> PeerConnHandler<T> {
     pub fn new(torrent: Arc<T>, handle: &ConnHandle) -> Self {
@@ -1149,8 +1156,11 @@ impl<T: PeerTorrent> PeerConnHandler<T> {
             let geom = self.torrent.geometry();
             let (plen, total) = (self.torrent.piece_length(), &geom);
             displaced.extend(self.state.outstanding_requests.iter().copied().filter(|&req| {
-                self.torrent.piece_priority(block_coord_from_req_index(req, plen, total).piece)
-                    < PiecePriority::Now
+                let piece = block_coord_from_req_index(req, plen, total).piece;
+                // The last episode's playhead blocks may still be Now: they
+                // must not hold up the one that was just opened.
+                self.torrent.piece_priority(piece) < PiecePriority::Now
+                    || self.torrent.outside_playback(piece)
             }));
         }
         for req in displaced { self.cancel_outstanding(handle, req); }
@@ -1406,6 +1416,11 @@ impl<T: PeerTorrent> PeerConnHandler<T> {
             || self.last_warm.elapsed() < WARM_PEER_IDLE
             || self.state.last_useful_chunk_received.is_none_or(|at| at.elapsed() < WARM_PEER_IDLE)
         {
+            return;
+        }
+        // Paused, or the playback window is full: the block would be thrown
+        // away, and the radio woken for it, for as long as that lasts.
+        if self.torrent.data_download_disallowed() || !self.torrent.any_wanted_incomplete() {
             return;
         }
         let Some(focus) = self.torrent.request_focus_index() else { return };
@@ -2011,6 +2026,22 @@ impl<T: PeerTorrent + 'static> ConnHandler for PeerConnHandler<T> {
         let should_choke = !upload_allowed(&input, &cfg, self.peer_has_wanted_pieces());
         if self.state.am_choking != should_choke {
             return Some(Duration::from_millis(50));
+        }
+        // Nothing on its way and nothing to ask for. Paused comes first: then
+        // `update_requests` does nothing, so its flag stays set.
+        let paused = self.torrent.data_download_disallowed();
+        if self.state.outstanding_requests.is_empty()
+            && input.upload_rate <= 0.0
+            && (paused
+                || (self.state.cancelled_requests.is_empty()
+                    && !self.state.need_request_update
+                    && self.state.peer_choking
+                    && !self.torrent.any_wanted_incomplete()))
+        {
+            let pex_soon = self.state.peer_ext_ut_pex.is_some()
+                && !self.torrent.pex_disabled()
+                && self.pex_cursor.is_none();
+            return Some(if pex_soon { PEX_RETRY_DELAY } else { PARKED_WAKE });
         }
         // Nothing to expire or refill until the peer unchokes, and that message
         // refills at once. Selection changes wake us. Polling these at 100 ms

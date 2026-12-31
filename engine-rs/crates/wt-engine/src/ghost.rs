@@ -14,6 +14,9 @@ use wt_policy::piece_span::FileLayout;
 use crate::peer_exploration::{eligible, live_peers, peer_identity, release_unchanged};
 use crate::server::EngineServer;
 
+/// Handshakes save their peers together, at most this long after the first.
+const PEER_HINT_FLUSH: Duration = Duration::from_secs(4);
+
 #[derive(Default)]
 pub struct GhostState {
     pub(crate) inner: Mutex<GhostInner>,
@@ -101,7 +104,7 @@ impl EngineServer {
                 }
                 continue;
             }
-            let stats = rec.torrent.stats();
+            let stats = rec.current_stats();
             if stats.pieces_complete < rec.torrent.num_pieces() as usize {
                 cohort.push(format!("{}:{:?}", rec.id, rec.selected));
                 observation.useful_bytes += stats.conn_stats.bytes_read_useful_data;
@@ -110,6 +113,26 @@ impl EngineServer {
             if !pro {
                 continue;
             }
+            // Overlap with the wanted pieces only decides which long-idle peer
+            // to release, so it is counted for those peers, when one may go.
+            let peers = live_peers(&rec.torrent);
+            let identities: Vec<u64> = peers.iter()
+                .map(|peer| peer_identity(&rec.torrent, peer.remote_addr)).collect();
+            let candidates: Vec<bool> = {
+                let mut state = self.ghost_state.inner.lock();
+                if generation != state.generation || !enabled() {
+                    return;
+                }
+                let swarm = state.swarms.entry(rec.id.clone()).or_default();
+                if !swarm.sample_due(now) {
+                    continue;
+                }
+                let releasing = swarm.may_release(now, peers.len(), capacity, stats.pending_peers);
+                peers.iter().zip(&identities).map(|(peer, &id)| {
+                    releasing && peer.peer_completion < 1.0 && swarm.idle_candidate(
+                        id, peer.conn_stats.bytes_read_useful_data, peer.conn_stats.bytes_written_data, now)
+                }).collect()
+            };
             let files = rec
                 .torrent
                 .files()
@@ -120,7 +143,8 @@ impl EngineServer {
                     layout: FileLayout::for_file(f.offset(), f.length(), rec.piece_length),
                 })
                 .collect::<Vec<_>>();
-            let wanted = compute_wanted_pieces(
+            let releasing = candidates.contains(&true);
+            let wanted = if releasing { compute_wanted_pieces(
                 &files,
                 &WantedContext {
                     direct_play: rec.direct_play,
@@ -130,27 +154,26 @@ impl EngineServer {
                     num_pieces: rec.torrent.num_pieces(),
                 },
                 |p| rec.torrent.piece_complete(p),
-            );
-            if wanted.is_empty() {
+            ) } else { Default::default() };
+            if releasing && wanted.is_empty() {
                 continue;
             }
             let windows = self.playback_windows(&rec.id);
             let contiguous = contiguous_wanted_pieces(&windows, &wanted);
-            let peers = live_peers(&rec.torrent);
             let observations = peers
                 .iter()
-                .map(|peer| {
+                .zip(identities.iter().zip(&candidates))
+                .map(|(peer, (&identity, &candidate))| {
                     let key = wt_core::torrent_impls::peer_key_from_addr(peer.remote_addr);
-                    let has = |p| {
-                        peer.peer_completion >= 1.0
-                            || rec.torrent.inner.peer_has_piece(key, p)
-                    };
+                    let candidate = candidate && rec.torrent.inner.peer_piece_count(key) > 0;
+                    let has = |p| rec.torrent.inner.peer_has_piece(key, p);
+                    let overlap = |pieces| if candidate { peer_overlap(pieces, has) } else { 0 };
                     GhostProPeerObservation {
-                        peer: peer_identity(&rec.torrent, peer.remote_addr),
+                        peer: identity,
                         useful: peer.conn_stats.bytes_read_useful_data,
                         uploaded: peer.conn_stats.bytes_written_data,
-                        overlap_pieces: peer_overlap(&wanted, has),
-                        contiguous_overlap: peer_overlap(&contiguous, has),
+                        overlap_pieces: overlap(&wanted),
+                        contiguous_overlap: overlap(&contiguous),
                         is_seeder: peer.peer_completion >= 1.0,
                     }
                 })
@@ -219,6 +242,13 @@ impl EngineServer {
                 };
                 if server.shutting_down.load(Ordering::SeqCst) {
                     break;
+                }
+                if server.peer_hints.lock().is_dirty() {
+                    let saver = server.clone();
+                    server.client.inner.tokio_handle.spawn_blocking(move || {
+                        saver.peer_hints.lock()
+                            .flush_due(&saver.download_dir, Instant::now(), PEER_HINT_FLUSH);
+                    });
                 }
                 let (empty, all_paused, all_inactive) = {
                     let records = server.records.read();
@@ -298,6 +328,7 @@ impl EngineServer {
                     server.notify_change();
                 }
                 previous = Some(fingerprint);
+                server.end_stats_tick();
                 next_sleep = if all_inactive && !has_readers {
                     Duration::from_secs(5)
                 } else {

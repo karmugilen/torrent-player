@@ -3,10 +3,10 @@
 //! Parity with Go `peerconn.go` `requestMissingHashes` / `onReadHashes` /
 //! `onHashRequest` / `getHashes`.
 
-use sha2::{Digest, Sha256};
-use wt_meta::merkle::{log2_rounding_up, round_up_to_power_of_two, root_with_pad_hash, BLOCK_SIZE};
+use wt_meta::merkle::{log2_rounding_up, round_up_to_power_of_two, BLOCK_SIZE};
 use wt_types::{FileInfo, Info, PieceIndex};
 
+use super::sha256::{hash_pair, root_with_pad, sha256};
 use super::ExpectedHash;
 
 /// BEP 52 max hashes in one request (Go rejects `Length > 8192`).
@@ -56,15 +56,12 @@ pub fn base_layer_for_piece_length(piece_length: i64) -> u32 {
 pub fn piece_pad_hash(piece_length: i64) -> [u8; 32] {
     let blocks = (piece_length / BLOCK_SIZE as i64).max(0) as u64;
     match blocks {
-        0 => Sha256::digest([]).into(),
+        0 => sha256(&[]),
         n if !n.is_power_of_two() => [0u8; 32], // wt-meta: root() errs → zeros
         n => {
             let mut h = [0u8; 32];
             for _ in 0..n.trailing_zeros() {
-                let mut buf = [0u8; 64];
-                buf[..32].copy_from_slice(&h);
-                buf[32..].copy_from_slice(&h);
-                h = Sha256::digest(buf).into();
+                h = hash_pair(&h, &h);
             }
             h
         }
@@ -157,10 +154,7 @@ pub fn hashes_match_pieces_root(
     pieces_root: [u8; 32],
     piece_length: i64,
 ) -> bool {
-    match root_with_pad_hash(file_hashes, piece_pad_hash(piece_length)) {
-        Ok(root) => root == pieces_root,
-        Err(_) => false,
-    }
+    root_with_pad(file_hashes.to_vec(), piece_pad_hash(piece_length)) == pieces_root
 }
 
 /// Merge inbound `Hashes` into a pending per-file buffer, then validate.
@@ -237,14 +231,6 @@ pub fn apply_inbound_hashes(
         }
     }
     Ok(true)
-}
-
-/// SHA-256 of a left/right pair (one Merkle parent).
-fn hash_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
-    let mut buf = [0u8; 64];
-    buf[..32].copy_from_slice(left);
-    buf[32..].copy_from_slice(right);
-    Sha256::digest(buf).into()
 }
 
 /// Uncle hashes for a base-layer span, lowest layer first (BEP 52).

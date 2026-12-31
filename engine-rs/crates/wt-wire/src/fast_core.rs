@@ -1,6 +1,8 @@
-//! Keep the uTP receive thread on the phone's fast cores during playback.
+//! Keep the uTP receive thread on the fast cores during playback (desktop Linux).
 //!
-//! Only while a stream is open: otherwise Android's own placement saves battery.
+//! Not on Android: holding the thread on the prime core for a whole film heats
+//! the phone and drains it, and Android's own scheduler already moves a busy
+//! thread to a faster core.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static PLAYBACK_STREAMS: AtomicUsize = AtomicUsize::new(0);
@@ -27,10 +29,10 @@ impl Drop for PlaybackHold {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::CorePin;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 mod linux {
     use super::{Ordering, PLAYBACK_STREAMS};
     use nix::sched::{sched_getaffinity, sched_setaffinity, CpuSet};
@@ -49,8 +51,8 @@ mod linux {
             Self { cores: cores(), pinned: false }
         }
 
-        /// Follow playback. A refused change (Android limits background apps
-        /// to some cores) leaves things as they are, and is not retried.
+        /// Follow playback. A refused change leaves things as they are, and is
+        /// not retried.
         pub(crate) fn follow_playback(&mut self) {
             let playing = PLAYBACK_STREAMS.load(Ordering::Relaxed) > 0;
             if playing == self.pinned {
@@ -91,10 +93,10 @@ mod linux {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(target_os = "linux"))]
 pub(crate) struct CorePin;
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(target_os = "linux"))]
 impl CorePin {
     pub(crate) fn new() -> Self {
         Self

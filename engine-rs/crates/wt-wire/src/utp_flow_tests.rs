@@ -173,3 +173,98 @@ async fn receive_window_updates_are_coalesced_after_small_reads() {
         "small reads must not each create an ACK packet"
     );
 }
+
+/// A raw peer connected to a [`UtpSocket`], to see the ACKs it really sends.
+struct RawPeer {
+    udp: UdpSocket,
+    to: SocketAddr,
+    _socket: UtpSocket,
+    _stream: UtpStream,
+}
+
+impl RawPeer {
+    async fn connect() -> Self {
+        let socket = UtpSocket::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let to = socket.local_addr().unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        udp.send_to(&raw_packet(ST_SYN, 100, 1, b""), to).await.unwrap();
+        let stream = socket.accept().await.unwrap();
+        let peer = Self { udp, to, _socket: socket, _stream: stream };
+        assert_eq!(peer.next_ack().await.unwrap().ack_nr, 1, "SYN-ACK");
+        peer
+    }
+
+    async fn next_ack(&self) -> Option<PacketHeader> {
+        let mut buf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_millis(500), self.udp.recv_from(&mut buf))
+            .await
+            .ok()?
+            .unwrap();
+        let header = PacketHeader::decode(&mut Bytes::copy_from_slice(&buf[..n])).unwrap();
+        assert_eq!(header.get_type(), ST_STATE);
+        Some(header)
+    }
+
+    async fn send(&self, seqs: impl Iterator<Item = u16>) {
+        let batch: Vec<_> = seqs.map(|s| (raw_packet(ST_DATA, 101, s, b"data"), self.to)).collect();
+        crate::udp_batch::send_datagrams(&self.udp, &batch).await;
+    }
+}
+
+fn raw_packet(kind: u8, connection_id: u16, seq_nr: u16, payload: &[u8]) -> Bytes {
+    let mut out = BytesMut::new();
+    PacketHeader {
+        type_ver: (kind << 4) | UTP_VERSION,
+        extension: EXT_NONE,
+        connection_id,
+        timestamp_micros: 0,
+        timestamp_diff_micros: 0,
+        wnd_size: 1 << 20,
+        seq_nr,
+        ack_nr: 0,
+    }
+    .encode(&mut out);
+    out.extend_from_slice(payload);
+    out.freeze()
+}
+
+#[tokio::test]
+async fn a_lone_packet_is_acked_without_waiting_for_a_second() {
+    let peer = RawPeer::connect().await;
+    for seq in 2..7u16 {
+        peer.send(std::iter::once(seq)).await;
+        assert_eq!(peer.next_ack().await.expect("ACK for a lone packet").ack_nr, seq);
+    }
+}
+
+#[tokio::test]
+async fn a_burst_gets_fewer_acks_than_packets_and_is_fully_acked() {
+    let peer = RawPeer::connect().await;
+    const PACKETS: u16 = 200;
+    peer.send(2..2 + PACKETS).await;
+    let mut acks = 0;
+    loop {
+        let ack = peer.next_ack().await.expect("the whole burst is ACKed");
+        acks += 1;
+        if ack.ack_nr == 1 + PACKETS {
+            break;
+        }
+    }
+    assert!(acks < PACKETS, "{acks} ACKs for {PACKETS} packets");
+}
+
+#[tokio::test]
+async fn gaps_and_duplicates_are_reported_at_once() {
+    let peer = RawPeer::connect().await;
+    // 2 is missing: each later packet reports the gap for fast retransmit.
+    peer.send([3u16, 4, 5].into_iter()).await;
+    for _ in 0..3 {
+        let ack = peer.next_ack().await.expect("ACK for a packet after a gap");
+        assert_eq!((ack.ack_nr, ack.extension), (1, EXT_SELECTIVE_ACK));
+    }
+    peer.send(std::iter::once(2)).await;
+    let ack = peer.next_ack().await.unwrap();
+    assert_eq!((ack.ack_nr, ack.extension), (5, EXT_NONE));
+    peer.send(std::iter::once(3)).await;
+    assert_eq!(peer.next_ack().await.expect("ACK for a duplicate").ack_nr, 5);
+}

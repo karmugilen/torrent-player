@@ -30,6 +30,8 @@ pub mod torrent;
 pub mod torrent_impls;
 pub mod tuning;
 mod webseed_download;
+#[cfg(test)]
+mod quiet_and_play_order_tests;
 pub mod wire;
 
 pub use client::ClientInner;
@@ -434,24 +436,27 @@ impl Torrent {
     ) {
         let ranges: Vec<_> = self.inner.reader_ranges.read().values().copied().collect();
         let (now, readahead) = crate::reader::reader_piece_priorities(&ranges);
-        let mut pieces = self.inner.pieces_mut();
-        let mut changed = false;
-        for (piece, p) in priorities {
-            if let Some(pe) = pieces.get_mut(piece as usize) {
-                let reader = if now.contains(&piece) {
-                    PiecePriority::Now
-                } else if readahead.contains(&piece) {
-                    PiecePriority::High
-                } else {
-                    PiecePriority::None
-                };
-                let effective = p.max(reader);
-                changed |= pe.priority != effective || pe.base_priority != p;
-                pe.priority = effective;
-                pe.base_priority = p;
+        // Playback republishes the same window all the time; that must not
+        // throw away the scan every peer shares.
+        let changed = self.inner.update_pieces(|pieces| {
+            let mut changed = false;
+            for (piece, p) in priorities {
+                if let Some(pe) = pieces.get_mut(piece as usize) {
+                    let reader = if now.contains(&piece) {
+                        PiecePriority::Now
+                    } else if readahead.contains(&piece) {
+                        PiecePriority::High
+                    } else {
+                        PiecePriority::None
+                    };
+                    let effective = p.max(reader);
+                    changed |= pe.priority != effective || pe.base_priority != p;
+                    pe.priority = effective;
+                    pe.base_priority = p;
+                }
             }
-        }
-        drop(pieces);
+            changed
+        });
         if changed {
             self.inner.bump_change();
         }
@@ -678,15 +683,16 @@ impl Torrent {
     }
 
     pub fn allow_data_download(&self) {
-        self.inner
-            .data_download_disallowed
-            .store(false, Ordering::Relaxed);
+        let changed = self.inner.data_download_disallowed.swap(false, Ordering::Relaxed);
         // Download (re)started: find good peers quickly. Armed on creation
         // too, because a new torrent starts allowed and never transitions.
-        if self.inner.peer_burst_armed.swap(false, Ordering::Relaxed) {
+        let burst = self.inner.peer_burst_armed.swap(false, Ordering::Relaxed);
+        if burst {
             self.inner.start_peer_burst();
         }
-        self.inner.wake_all_connections();
+        if changed || burst {
+            self.inner.wake_all_connections();
+        }
     }
 
     /// Network recovery etc.: connect widely again, then trim.
@@ -695,26 +701,27 @@ impl Torrent {
     }
 
     pub fn disallow_data_download(&self) {
-        self.inner
-            .data_download_disallowed
-            .store(true, Ordering::Relaxed);
+        if self.inner.data_download_disallowed.swap(true, Ordering::Relaxed) {
+            return;
+        }
         self.inner.peer_burst_armed.store(true, Ordering::Relaxed);
         self.inner.wake_all_connections();
     }
 
     pub fn allow_data_upload(&self) {
-        self.inner
-            .data_upload_disallowed
-            .store(false, Ordering::Relaxed);
+        // The seed policy repeats this twice a second.
+        if !self.inner.data_upload_disallowed.swap(false, Ordering::Relaxed) {
+            return;
+        }
         self.inner.bump_change();
         // Wake peer handlers so on_wake can send Unchoke promptly.
         self.inner.wake_all_connections();
     }
 
     pub fn disallow_data_upload(&self) {
-        self.inner
-            .data_upload_disallowed
-            .store(true, Ordering::Relaxed);
+        if self.inner.data_upload_disallowed.swap(true, Ordering::Relaxed) {
+            return;
+        }
         self.inner.bump_change();
         // Wake peer handlers so on_wake can send Choke promptly.
         self.inner.wake_all_connections();
@@ -759,6 +766,7 @@ impl Torrent {
 
     pub fn add_web_seeds(&self, urls: Vec<String>) {
         self.inner.web_seeds.write().extend(urls);
+        self.inner.bump_change();
     }
 
     /// Go `AnnounceToDht`; here also re-announces to trackers (see [`Self::rediscover`]).
@@ -986,6 +994,10 @@ impl Torrent {
             self.inner
                 .interest_end
                 .store(end as i64 + 1, Ordering::Relaxed);
+        }
+        let play = self.inner.play_range();
+        if let Some(pool) = self.inner.hasher.lock().as_ref() {
+            pool.set_play_range(play);
         }
         self.inner.bump_change();
     }

@@ -338,18 +338,18 @@ fn stbl_keyframes(stbl: &[u8]) -> Option<Vec<(i64, u64)>> {
     let stss = mp4_child(stbl, b"stss")?;
     let stsc = mp4_child(stbl, b"stsc")?;
     let stsz = mp4_child(stbl, b"stsz")?;
+    let (offsets, wide) = match mp4_child(stbl, b"stco") {
+        Some(stco) => (stco, false),
+        None => (mp4_child(stbl, b"co64")?, true),
+    };
     let chunk_offset = |i: usize| -> Option<i64> {
-        if let Some(stco) = mp4_child(stbl, b"stco") {
-            Some(i64::from(be32(stco, 8 + i * 4)?))
+        if wide {
+            i64::try_from(be64(offsets, 8 + i * 8)?).ok()
         } else {
-            i64::try_from(be64(mp4_child(stbl, b"co64")?, 8 + i * 8)?).ok()
+            Some(i64::from(be32(offsets, 8 + i * 4)?))
         }
     };
-    let chunks = if let Some(stco) = mp4_child(stbl, b"stco") {
-        be32(stco, 4)? as usize
-    } else {
-        be32(mp4_child(stbl, b"co64")?, 4)? as usize
-    };
+    let chunks = be32(offsets, 4)? as usize;
     let sync_count = be32(stss, 4)? as usize;
     let fixed_size = be32(stsz, 4)?;
     let run_count = be32(stsc, 4)? as usize;
