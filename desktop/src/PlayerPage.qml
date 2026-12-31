@@ -44,12 +44,33 @@ Page {
     // The times sit beside the seek bar until there is room for them next to the buttons.
     readonly property bool roomy: width >= 820 && !tiny
     readonly property bool menuOpen: panel.open || playerMenu.visible
-    // Series with more than one episode: right-edge hover peeks the list; E pins it open.
+    // Series with more than one episode. Two ways to see the list:
+    //  - peek: rest the pointer on the right edge (between the bars) → a floating card
+    //    over the video that slides away shortly after the pointer leaves;
+    //  - pinned (E, the Episodes button or the card's pin) → a docked panel that pushes
+    //    the controls aside and stays until Esc / E / close.
     readonly property bool canShowEpisodes: playlist.length > 1 && !win.inPip
-    property bool episodesPeek: false   // mouse on the right edge / rail (no click)
-    readonly property bool episodesOpen: canShowEpisodes && (stats.episodesShown || episodesPeek)
-    readonly property int episodeRailWidth: episodesOpen ? Math.min(300, Math.max(220, Math.round(width * 0.28))) : 0
-    readonly property int episodeEdgeWidth: 28
+    readonly property bool episodesPinned: canShowEpisodes && stats.episodesShown
+    // No hover peek in tiny windows (the card would cover the picture) or while another
+    // control owns the pointer: a menu, the side panel, a seek-bar drag.
+    readonly property bool canPeekEpisodes: canShowEpisodes && !tiny && !menuOpen && !seekBar.dragging
+    property bool episodesPeek: false   // pointer rested on the right edge / is on the card
+    readonly property bool episodesOpen: episodesPinned || (canPeekEpisodes && episodesPeek)
+    readonly property int episodeRailWidth: Math.min(340, Math.max(240, Math.round(width * 0.28)))
+    readonly property int episodeEdgeWidth: 24
+    // 0 → 1 as the list slides in; and as it docks (pinned). Animated, so nothing jumps.
+    property real episodeReveal: episodesOpen ? 1 : 0
+    Behavior on episodeReveal {
+        enabled: !settings.reducedEffects
+        NumberAnimation { duration: page.episodesOpen ? 200 : 160; easing.type: page.episodesOpen ? Easing.OutCubic : Easing.InCubic }
+    }
+    property real episodeDocked: episodesPinned ? 1 : 0
+    Behavior on episodeDocked {
+        enabled: !settings.reducedEffects
+        NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+    }
+    // Width the bars, panel and Up next card give up to a pinned list.
+    readonly property real episodeDock: episodeRailWidth * episodeDocked
     readonly property bool subtitleFetching: pendingSubtitle.running
     // Waiting for data, for the file to open, or for a seek (including pending outside-buffer seeks).
     readonly property bool waiting: player.errorString === "" && (player.buffering || seekSpinning)
@@ -117,31 +138,43 @@ Page {
     }
     function toggleEpisodes() {
         if (!canShowEpisodes) return
+        const wasOpen = episodesOpen
         stats.episodesShown = !stats.episodesShown
+        // Unpinning while the pointer is on the card keeps it as a peek (it then slides
+        // away on leave); otherwise it closes.
+        episodesPeek = !stats.episodesShown && episodeHover.hovered
+        episodePeekDelay.stop()
+        episodeHideTimer.stop()
         if (stats.episodesShown) {
-            episodesPeek = false
             showControls()
-        } else {
-            episodesPeek = false
-            episodeHideTimer.stop()
+            if (!wasOpen) Qt.callLater(episodeList.revealCurrent)
         }
     }
-    function peekEpisodes() {
-        if (!canShowEpisodes) return
+    function closeEpisodes() {
+        stats.episodesShown = false
+        episodesPeek = false
+        episodePeekDelay.stop()
         episodeHideTimer.stop()
+    }
+    function peekEpisodes() {
+        if (!canPeekEpisodes) return
+        episodeHideTimer.stop()
+        if (episodesOpen) return
         episodesPeek = true
         showControls()
-        Qt.callLater(() => { if (episodesOpen) episodeList.revealCurrent() })
+        Qt.callLater(episodeList.revealCurrent)
     }
     function scheduleHideEpisodesPeek() {
-        if (stats.episodesShown) return   // E / button pinned it
+        episodePeekDelay.stop()
+        if (episodesPinned || !episodesPeek) return
         episodeHideTimer.restart()
     }
     function hideEpisodesPeek() {
-        if (stats.episodesShown) return
+        if (episodesPinned) return
         if (episodeEdgeHover.hovered || episodeHover.hovered) return
         episodesPeek = false
     }
+    onCanPeekEpisodesChanged: if (!canPeekEpisodes) { episodePeekDelay.stop(); episodesPeek = false }
     function clampMs(ms) { return Math.max(0, player.duration > 0 ? Math.min(player.duration, ms) : ms) }
     function clearPendingSeek() { pendingSeekMs = -1; pendingSeekClear.stop() }
     function maybeClearPendingSeek() {
@@ -478,7 +511,14 @@ Page {
     }
     Timer { id: waitingDelay; interval: 350; onTriggered: page.showWaiting = page.waiting }
     Component.onCompleted: if (waiting) waitingDelay.restart()
-    // Leave the right edge / episode rail → list slides away (unless pinned with E).
+    // Hover intent: the pointer has to rest on the edge a moment, so passing by on the
+    // way to another window, a screen edge or a scroll bar opens nothing.
+    Timer {
+        id: episodePeekDelay
+        interval: 180
+        onTriggered: if (episodeEdgeHover.hovered) page.peekEpisodes()
+    }
+    // Grace after leaving the edge / card: a slip off the card does not snap it shut.
     Timer {
         id: episodeHideTimer
         interval: 450
@@ -595,9 +635,7 @@ Page {
             }
             if (event.key === Qt.Key_Escape && page.episodesOpen) {
                 event.accepted = true
-                stats.episodesShown = false
-                page.episodesPeek = false
-                episodeHideTimer.stop()
+                page.closeEpisodes()
                 return
             }
             if (event.key === Qt.Key_Backspace && event.modifiers === Qt.NoModifier) {
@@ -941,7 +979,7 @@ Page {
         id: upNextCard
         anchors {
             right: parent.right; bottom: parent.bottom
-            rightMargin: page.tiny ? 8 : 16
+            rightMargin: (page.tiny ? 8 : 16) + page.episodeDock
             bottomMargin: page.controlsVisible ? bottomBar.height + 8 : page.tiny ? 8 : 16
         }
         visible: page.upNext >= 0 && !win.inPip
@@ -1061,7 +1099,7 @@ Page {
 
     Fade {
         id: topBar
-        anchors { left: parent.left; right: episodeRail.visible ? episodeRail.left : parent.right; top: parent.top }
+        anchors { left: parent.left; right: parent.right; top: parent.top; rightMargin: page.episodeDock }
         z: 2
         height: page.tiny ? 44 : 60
         color: "transparent"
@@ -1094,43 +1132,67 @@ Page {
             PlayerButton {
                 visible: page.canShowEpisodes
                 iconName: "playlist"
-                tip: page.episodesOpen ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
+                tip: page.episodesPinned ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
                 active: page.episodesOpen
                 onClicked: page.toggleEpisodes()
             }
         }
     }
 
-    // Invisible right-edge hit zone: move here (no click) → episode list; leave → auto-hide.
-    // No arrow or strip while hidden — only the hover area.
+    // Right-edge hit zone for the peek: invisible, and only between the bars, so the
+    // corners stay free for Back / Episodes above and full screen / volume below.
     Item {
         id: episodeEdge
-        anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
-        width: page.canShowEpisodes && !page.episodesOpen ? page.episodeEdgeWidth : 0
+        anchors {
+            top: parent.top; bottom: parent.bottom; right: parent.right
+            topMargin: topBar.height; bottomMargin: bottomBar.height
+        }
+        width: page.canPeekEpisodes && !page.episodesOpen ? page.episodeEdgeWidth : 0
         visible: width > 0
         z: 3
         HoverHandler {
             id: episodeEdgeHover
             onHoveredChanged: {
-                if (hovered) page.peekEpisodes()
+                if (hovered) episodePeekDelay.restart()
                 else page.scheduleHideEpisodesPeek()
             }
         }
     }
 
-    // Episodes on the right while playing: tap one to switch without leaving the player.
+    // Episodes while playing: pick one to switch in place (Main.adoptMedia).
+    // Peek: a card floating between the bars. Pinned: docked full height, controls pushed aside.
     Rectangle {
         id: episodeRail
-        anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+        readonly property real inset: (1 - page.episodeDocked) * 10
+        anchors {
+            top: parent.top; bottom: parent.bottom; right: parent.right
+            topMargin: (1 - page.episodeDocked) * (topBar.height + 4)
+            bottomMargin: (1 - page.episodeDocked) * (bottomBar.height + 4)
+            rightMargin: inset
+        }
         width: page.episodeRailWidth
-        visible: page.episodesOpen
+        visible: page.episodeReveal > 0
+        enabled: page.episodesOpen
+        opacity: Math.min(1, page.episodeReveal * 1.4)
+        transform: Translate { x: (1 - page.episodeReveal) * (episodeRail.width + episodeRail.inset) }
         z: 3
-        color: Qt.rgba(0, 0, 0, 0.82)
+        radius: (1 - page.episodeDocked) * 12
+        color: Qt.rgba(0.06, 0.06, 0.07, 0.92)
+        border.width: page.episodesPinned ? 0 : 1
+        border.color: Qt.rgba(1, 1, 1, 0.08)
+        clip: true
+        // Pinned: a hairline where the panel meets the picture.
+        Rectangle {
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+            width: 1
+            visible: page.episodesPinned
+            color: Qt.rgba(1, 1, 1, 0.08)
+        }
         HoverHandler {
             id: episodeHover
             onHoveredChanged: {
                 if (hovered) {
-                    page.peekEpisodes()
+                    episodeHideTimer.stop()
                     page.showControls()
                 } else {
                     hideTimer.restart()
@@ -1138,49 +1200,61 @@ Page {
                 }
             }
         }
+        // Clicks and the wheel on the card stay on the card (no pause, no volume change).
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onWheel: (wheel) => wheel.accepted = true
+        }
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 0
             spacing: 0
 
-            // YouTube / Stremio drawer header: title, position in the run, close.
+            // Header: what this is, where we are in the run, pin / close.
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: page.tiny ? 44 : 56
-                Layout.leftMargin: 14
-                Layout.rightMargin: 6
+                Layout.preferredHeight: 56
+                Layout.leftMargin: 16
+                Layout.rightMargin: 8
+                spacing: 4
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 2
+                    spacing: 1
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Episodes")
                         color: "white"
-                        font.pixelSize: 14
+                        font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("%1 of %2").arg(Math.max(1, page.playlistPos + 1)).arg(page.playlist.length)
+                        text: page.playlistPos >= 0
+                              ? qsTr("Playing %1 of %2").arg(page.playlistPos + 1).arg(page.playlist.length)
+                              : qsTr("%n episodes", "", page.playlist.length)
                         color: Qt.rgba(1, 1, 1, 0.55)
-                        font.pixelSize: 11
+                        font.pixelSize: 12
                         font.features: { "tnum": 1 }
                     }
+                }
+                PlayerButton {
+                    visible: !page.episodesPinned
+                    iconName: "pin"
+                    tip: qsTr("Keep open (E)")
+                    implicitHeight: 36
+                    iconSize: 18
+                    onClicked: page.toggleEpisodes()
                 }
                 PlayerButton {
                     iconName: "close"
                     tip: qsTr("Hide episodes (Esc)")
                     implicitHeight: 36
                     iconSize: 20
-                    onClicked: {
-                        stats.episodesShown = false
-                        page.episodesPeek = false
-                        episodeHideTimer.stop()
-                    }
+                    onClicked: page.closeEpisodes()
                 }
             }
-            Rectangle { Layout.fillWidth: true; height: 1; color: Qt.rgba(1, 1, 1, 0.08) }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Qt.rgba(1, 1, 1, 0.08) }
 
             ListView {
                 id: episodeList
@@ -1189,72 +1263,149 @@ Page {
                 clip: true
                 model: page.playlist
                 currentIndex: page.playlistPos
+                topMargin: 6
+                bottomMargin: 6
                 spacing: 2
+                boundsBehavior: Flickable.StopAtBounds
+                highlightFollowsCurrentItem: false
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                // Keep the playing episode in view when the list opens or the episode changes.
+                // The library's saved place for each file of this torrent, by file index.
+                readonly property var files: {
+                    const byIndex = {}
+                    for (const f of (page.torrent.files || [])) byIndex[f.index] = f
+                    return byIndex
+                }
+                // Keep the playing episode in view (centred) when the list opens or the episode changes.
                 function revealCurrent() {
-                    if (page.playlistPos >= 0)
-                        positionViewAtIndex(page.playlistPos, ListView.Contain)
+                    if (page.playlistPos >= 0 && count > 0)
+                        positionViewAtIndex(page.playlistPos, ListView.Center)
                 }
                 Component.onCompleted: Qt.callLater(revealCurrent)
-                onCurrentIndexChanged: Qt.callLater(revealCurrent)
                 Connections {
                     target: page
                     function onPlaylistPosChanged() { Qt.callLater(episodeList.revealCurrent) }
                 }
 
-                delegate: Item {
+                delegate: ItemDelegate {
                     id: epRow
                     required property var modelData
                     required property int index
                     readonly property bool playing: index === page.playlistPos
+                    readonly property var file: episodeList.files[modelData.index] || ({})
+                    readonly property real durationMs: file.durationMs || 0
+                    readonly property real positionMs: file.positionMs || 0
+                    // As the torrent page: a saved length with place 0 (finished) or near the end.
+                    readonly property bool watched: !playing && durationMs > 0
+                                                    && (positionMs === 0 || positionMs >= durationMs * 0.95)
+                    readonly property real watchedPart: !playing && !watched && durationMs > 0 && positionMs > 0
+                                                        ? Math.min(1, positionMs / durationMs) : 0
+                    readonly property real downloaded: file.progress === undefined ? 1 : file.progress
                     width: episodeList.width
-                    height: 48
+                    height: 60
+                    padding: 0
+                    leftPadding: 20
+                    rightPadding: 18
+                    focusPolicy: Qt.NoFocus
+                    hoverEnabled: true
+                    Accessible.name: titleLabel.text + (playing ? ", " + qsTr("Playing") : watched ? ", " + qsTr("Watched") : "")
+                    ToolTip.text: titleLabel.text
+                    ToolTip.visible: hovered && titleLabel.truncated
+                    ToolTip.delay: 700
+                    onClicked: if (!playing) page.switchEpisode(index)
 
-                    Rectangle {
-                        anchors.fill: parent
-                        anchors.leftMargin: 6
-                        anchors.rightMargin: 6
-                        radius: win.radius
-                        color: epRow.playing ? Qt.rgba(1, 1, 1, 0.14)
-                             : epHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
-                    }
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 14
-                        anchors.rightMargin: 12
-                        spacing: 10
-                        Label {
-                            text: String(epRow.index + 1).padStart(2, " ")
-                            color: epRow.playing ? theme.accent : Qt.rgba(1, 1, 1, 0.45)
-                            font.pixelSize: 12
-                            font.features: { "tnum": 1 }
-                            Layout.preferredWidth: 24
+                    background: Item {
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            radius: win.radius
+                            color: epRow.playing ? Qt.rgba(1, 1, 1, 0.12)
+                                 : epRow.down ? Qt.rgba(1, 1, 1, 0.14)
+                                 : epRow.hovered ? Qt.rgba(1, 1, 1, 0.07) : "transparent"
+                            Behavior on color { enabled: !settings.reducedEffects; ColorAnimation { duration: 110 } }
+                            // Playing: an accent bar on the leading edge.
+                            Rectangle {
+                                visible: epRow.playing
+                                anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                                width: 3
+                                height: parent.height - 20
+                                radius: 1.5
+                                color: theme.accent
+                            }
+                            // Partly watched: how far, along the bottom.
+                            Rectangle {
+                                visible: epRow.watchedPart > 0
+                                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 12; rightMargin: 12; bottomMargin: 6 }
+                                height: 2
+                                radius: 1
+                                color: Qt.rgba(1, 1, 1, 0.15)
+                                Rectangle {
+                                    width: parent.width * epRow.watchedPart
+                                    height: parent.height
+                                    radius: 1
+                                    color: theme.accent
+                                }
+                            }
                         }
-                        Label {
+                    }
+
+                    contentItem: RowLayout {
+                        spacing: 12
+                        // Number, or a tick once watched, or the play mark while playing.
+                        Item {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            Label {
+                                anchors.centerIn: parent
+                                visible: !epRow.playing && !epRow.watched
+                                text: String(epRow.index + 1)
+                                color: Qt.rgba(1, 1, 1, 0.5)
+                                font.pixelSize: 13
+                                font.features: { "tnum": 1 }
+                            }
+                            AppIcon {
+                                anchors.centerIn: parent
+                                visible: epRow.playing || epRow.watched
+                                name: epRow.playing ? "play" : "ready"
+                                size: epRow.playing ? 18 : 16
+                                width: size
+                                height: size
+                                color: epRow.playing ? theme.accent : Qt.rgba(1, 1, 1, 0.4)
+                            }
+                        }
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: modelData.title || modelData.name || qsTr("Episode %1").arg(epRow.index + 1)
-                            color: epRow.playing ? "white" : Qt.rgba(1, 1, 1, 0.85)
-                            elide: Text.ElideRight
-                            font.pixelSize: 13
-                            font.weight: epRow.playing ? Font.DemiBold : Font.Normal
-                        }
-                        AppIcon {
-                            visible: epRow.playing
-                            name: "play"
-                            size: 14
-                            width: 14
-                            height: 14
-                            color: theme.accent
-                        }
-                    }
-                    HoverHandler { id: epHover }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (epRow.playing) return
-                            page.switchEpisode(epRow.index)
+                            spacing: 2
+                            Label {
+                                id: titleLabel
+                                Layout.fillWidth: true
+                                text: epRow.modelData.title || epRow.modelData.name || qsTr("Episode %1").arg(epRow.index + 1)
+                                color: epRow.playing ? "white" : epRow.watched ? Qt.rgba(1, 1, 1, 0.6) : Qt.rgba(1, 1, 1, 0.9)
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                                font.pixelSize: 13
+                                font.weight: epRow.playing ? Font.DemiBold : Font.Normal
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                readonly property string detail: {
+                                    const parts = []
+                                    if (epRow.playing) parts.push(qsTr("Playing"))
+                                    else if (epRow.watched) parts.push(qsTr("Watched"))
+                                    else if (epRow.watchedPart > 0)
+                                        parts.push(qsTr("%1 left").arg(fmt.clock(epRow.durationMs - epRow.positionMs)))
+                                    else if (epRow.durationMs > 0) parts.push(fmt.clock(epRow.durationMs))
+                                    if (epRow.downloaded < 1 && !epRow.watched)
+                                        parts.push(qsTr("%1 downloaded").arg(fmt.percent(epRow.downloaded)))
+                                    return parts.join(" · ")
+                                }
+                                visible: detail !== ""
+                                text: detail
+                                color: epRow.playing ? theme.accent : Qt.rgba(1, 1, 1, 0.5)
+                                elide: Text.ElideRight
+                                font.pixelSize: 11
+                                font.features: { "tnum": 1 }
+                            }
                         }
                     }
                 }
@@ -1272,7 +1423,7 @@ Page {
 
     Fade {
         id: bottomBar
-        anchors { left: parent.left; right: episodeRail.visible ? episodeRail.left : parent.right; bottom: parent.bottom }
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; rightMargin: page.episodeDock }
         z: 2
         height: barColumn.implicitHeight + (page.tiny ? 4 : 12)
         color: "transparent"
@@ -1493,7 +1644,7 @@ Page {
                     visible: page.canShowEpisodes && !page.tiny
                     iconName: "playlist"
                     label: page.roomy ? qsTr("Episodes") : ""
-                    tip: page.episodesOpen ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
+                    tip: page.episodesPinned ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
                     active: page.episodesOpen
                     onClicked: page.toggleEpisodes()
                 }
@@ -1545,9 +1696,9 @@ Page {
     PlayerPanel {
         id: panel
         anchors {
-            right: episodeRail.visible ? episodeRail.left : parent.right
+            right: parent.right
             bottom: parent.bottom
-            rightMargin: page.tiny ? 8 : 16
+            rightMargin: (page.tiny ? 8 : 16) + page.episodeDock
             bottomMargin: bottomBar.height + 4
         }
         z: 4
