@@ -113,6 +113,10 @@ fn socket_addr(address: &nix::sys::socket::SockaddrStorage) -> Option<SocketAddr
 }
 
 pub(crate) async fn send_datagrams(socket: &UdpSocket, packets: &[(Bytes, SocketAddr)]) {
+    if let [(data, target)] = packets {
+        let _ = socket.send_to(data, target).await;
+        return;
+    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::io::ErrorKind;
@@ -120,6 +124,11 @@ pub(crate) async fn send_datagrams(socket: &UdpSocket, packets: &[(Bytes, Socket
         use tokio::io::Interest;
         let mut sent = 0;
         while sent < packets.len() {
+            if packets.len() - sent == 1 {
+                let (data, target) = &packets[sent];
+                let _ = socket.send_to(data, target).await;
+                break;
+            }
             let result = socket
                 .async_io(Interest::WRITABLE, || {
                     send_many(socket.as_raw_fd(), &packets[sent..])

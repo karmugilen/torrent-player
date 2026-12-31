@@ -2,6 +2,32 @@
 
 use super::*;
 
+fn dispatch_stream_callback(job: impl FnOnce() + Send + 'static) {
+    static WORKER: std::sync::OnceLock<
+        Option<parking_lot::Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>>,
+    > = std::sync::OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::Builder::new()
+            .name("wt-stream-cb".into())
+            .spawn(move || {
+                while let Ok(task) = rx.recv() {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                }
+            })
+            .ok()
+            .map(|_| parking_lot::Mutex::new(tx))
+    });
+    if let Some(tx) = worker {
+        let send_res = tx.lock().send(Box::new(job));
+        if let Err(std::sync::mpsc::SendError(job)) = send_res {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        }
+    } else {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    }
+}
+
 pub struct DocumentPiece {
     pub storage: Arc<DocumentTorrentStorage>,
     pub piece: Piece,
@@ -293,7 +319,7 @@ impl DocumentPiece {
         let callback = inner.on_stream_evict.clone();
         drop(inner);
         if let Some(cb) = callback.filter(|_| !pending_refresh.is_empty()) {
-            std::thread::spawn(move || {
+            dispatch_stream_callback(move || {
                 for v in pending_refresh {
                     cb(v);
                 }
@@ -362,7 +388,7 @@ impl PieceStorage for DocumentPiece {
             let callback = inner.on_stream_evict.clone();
             drop(inner);
             if let Some(cb) = callback {
-                std::thread::spawn(move || cb(index));
+                dispatch_stream_callback(move || cb(index));
             }
             return Ok(());
         }

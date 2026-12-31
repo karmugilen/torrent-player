@@ -199,41 +199,110 @@ impl EngineServer {
     /// One weakly-owned task shares the existing one-second telemetry clock.
     pub(crate) fn start_policy_sampler(server: &Arc<Self>) {
         let weak = Arc::downgrade(server);
+        let wake = Arc::clone(&server.policy_wake);
         server.client.inner.tokio_handle.spawn(async move {
             let mut previous = None;
+            let mut next_sleep = Duration::from_secs(1);
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                if next_sleep > Duration::from_secs(1) {
+                    let notified = wake.notified();
+                    tokio::pin!(notified);
+                    tokio::select! {
+                        _ = tokio::time::sleep(next_sleep) => {}
+                        _ = &mut notified => {}
+                    }
+                } else {
+                    tokio::time::sleep(next_sleep).await;
+                }
                 let Some(server) = weak.upgrade() else {
                     break;
                 };
                 if server.shutting_down.load(Ordering::SeqCst) {
                     break;
                 }
+                let (empty, all_paused, all_inactive) = {
+                    let records = server.records.read();
+                    if records.is_empty() {
+                        (true, true, true)
+                    } else {
+                        let mut paused = true;
+                        let mut inactive = true;
+                        for r in records.values() {
+                            let rec = r.read();
+                            if !rec.paused {
+                                paused = false;
+                            }
+                            if !rec.paused && !rec.resting {
+                                inactive = false;
+                            }
+                        }
+                        (false, paused, inactive)
+                    }
+                };
+                let has_readers = !server.playback_readers.lock().is_empty();
+                let speeds_nonzero = server.download_speed.load(Ordering::Relaxed) != 0
+                    || server.upload_speed.load(Ordering::Relaxed) != 0;
+
+                if empty && !has_readers {
+                    if speeds_nonzero {
+                        server.download_speed.store(0, Ordering::SeqCst);
+                        server.upload_speed.store(0, Ordering::SeqCst);
+                    }
+                    let fingerprint = server.status_fingerprint();
+                    if previous.is_some_and(|last| last != fingerprint) {
+                        server.notify_change();
+                    }
+                    previous = Some(fingerprint);
+                    next_sleep = Duration::from_secs(30);
+                    continue;
+                }
+
+                if all_paused && !has_readers && !speeds_nonzero {
+                    let fingerprint = server.status_fingerprint();
+                    if previous.is_some_and(|last| last != fingerprint) {
+                        server.notify_change();
+                    }
+                    previous = Some(fingerprint);
+                    next_sleep = Duration::from_secs(10);
+                    continue;
+                }
+
                 let now = Instant::now();
                 server.sample_transfer_rates(now);
-                server.ghost_mode_tick(now);
-                server.ghost_pro_mode_tick(now);
-                server.peer_exploration_tick(now);
-                server.seed_tick();
+                if !all_inactive {
+                    server.ghost_mode_tick(now);
+                    server.ghost_pro_mode_tick(now);
+                    server.peer_exploration_tick(now);
+                    server.seed_tick();
+                }
                 server.direct_play_idle_tick(now);
-                server.park_idle_readers();
+                if has_readers {
+                    server.park_idle_readers();
+                }
                 // Go `dropChokersLoop`: free slots held by peers that keep us
                 // choked while we are interested.
-                if server.drop_chokers.load(Ordering::SeqCst) {
+                if !all_inactive && server.drop_chokers.load(Ordering::SeqCst) {
                     let after = wt_policy::choke_timeout();
                     for rec in server.records.read().values() {
                         let rec = rec.read();
-                        if !rec.resting {
+                        if !rec.resting && !rec.paused {
                             let _ = rec.torrent.drop_chokers(after);
                         }
                     }
                 }
-                server.refresh_torrent_trackers();
+                if !all_inactive {
+                    server.refresh_torrent_trackers();
+                }
                 let fingerprint = server.status_fingerprint();
                 if previous.is_some_and(|last| last != fingerprint) {
                     server.notify_change();
                 }
                 previous = Some(fingerprint);
+                next_sleep = if all_inactive && !has_readers {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::from_secs(1)
+                };
             }
         });
     }

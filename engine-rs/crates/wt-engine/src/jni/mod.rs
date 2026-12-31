@@ -128,6 +128,10 @@ fn new_java_bytes(env: &mut JNIEnv<'_>, data: &[u8]) -> jbyteArray {
 
 const MAX_READ_SIZE: jint = 1024 * 1024;
 
+thread_local! {
+    static JNI_READ_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// `Java_webtor_app_EngineHost_startEngine`
 #[no_mangle]
 pub extern "system" fn Java_webtor_app_EngineHost_startEngine(
@@ -247,17 +251,24 @@ pub extern "system" fn Java_webtor_app_EngineHost_readPlayback(
         let Some(engine) = current_engine() else {
             return -1;
         };
-        let mut buf = vec![0u8; size as usize];
-        let n = engine.read_playback(handle, offset, &mut buf);
-        if n > 0 {
-            // One buffer: reinterpret u8 → i8 for SetByteArrayRegion (same layout).
-            let signed =
-                unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), n as usize) };
-            if env.set_byte_array_region(&target, 0, signed).is_err() {
-                return -1;
+        let want = size as usize;
+        JNI_READ_BUF.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            if buf.len() < want {
+                buf.resize(want, 0);
             }
-        }
-        n
+            let n = engine.read_playback(handle, offset, &mut buf[..want]);
+            if n > 0 {
+                let count = (n as usize).min(want);
+                // One buffer: reinterpret u8 → i8 for SetByteArrayRegion (same layout).
+                let signed =
+                    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), count) };
+                if env.set_byte_array_region(&target, 0, signed).is_err() {
+                    return -1;
+                }
+            }
+            n
+        })
     }));
     match result {
         Ok(n) => n,
@@ -326,19 +337,26 @@ pub extern "system" fn Java_webtor_app_EngineHost_readPreview(
         let Some(engine) = current_engine() else {
             return -1;
         };
-        let mut buf = vec![0u8; size as usize];
-        let n = engine.read_preview(handle, offset, &mut buf);
-        if n < 0 {
-            return -1;
-        }
-        if n > 0 {
-            let signed =
-                unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), n as usize) };
-            if env.set_byte_array_region(&target, 0, signed).is_err() {
+        let want = size as usize;
+        JNI_READ_BUF.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            if buf.len() < want {
+                buf.resize(want, 0);
+            }
+            let n = engine.read_preview(handle, offset, &mut buf[..want]);
+            if n < 0 {
                 return -1;
             }
-        }
-        n
+            if n > 0 {
+                let count = (n as usize).min(want);
+                let signed =
+                    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<i8>(), count) };
+                if env.set_byte_array_region(&target, 0, signed).is_err() {
+                    return -1;
+                }
+            }
+            n
+        })
     }));
     match result {
         Ok(n) => n,

@@ -25,9 +25,9 @@ pub use holepunch::{
     HolepunchError, HolepunchMsg, HolepunchMsgType, EXTENSION_NAME_HOLEPUNCH,
 };
 pub use handshake::{
-    default_peer_extension_bytes, handshake, handshake_incoming, read_handshake, write_handshake,
-    HandshakeResult, PeerExtensionBits, EXTENSION_BIT_DHT, EXTENSION_BIT_FAST, EXTENSION_BIT_LTEP,
-    EXTENSION_BIT_V2_UPGRADE, HANDSHAKE_LEN, PROTOCOL_HEADER, PROTOCOL_STR,
+    default_peer_extension_bytes, encode_handshake, handshake, handshake_incoming, read_handshake,
+    write_handshake, HandshakeResult, PeerExtensionBits, EXTENSION_BIT_DHT, EXTENSION_BIT_FAST,
+    EXTENSION_BIT_LTEP, EXTENSION_BIT_V2_UPGRADE, HANDSHAKE_LEN, PROTOCOL_HEADER, PROTOCOL_STR,
 };
 pub use message::{
     marshal_bitfield, unmarshal_bitfield, validate_hash_request, Message, MessageType,

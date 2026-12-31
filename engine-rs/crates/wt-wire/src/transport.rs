@@ -32,6 +32,34 @@ pub async fn listen_utp(addr: SocketAddr) -> io::Result<UtpSocket> {
     UtpSocket::bind(addr).await
 }
 
+fn bind_v6_only_tcp(addr: SocketAddrV6) -> io::Result<TcpListener> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    sock.set_only_v6(true)?;
+    #[cfg(unix)]
+    let _ = sock.set_reuse_address(true);
+    sock.set_nonblocking(true)?;
+    sock.bind(&socket2::SockAddr::from(SocketAddr::V6(addr)))?;
+    sock.listen(1024)?;
+    let std_listener: std::net::TcpListener = sock.into();
+    TcpListener::from_std(std_listener)
+}
+
+fn bind_v6_only_udp(addr: SocketAddrV6) -> io::Result<std::net::UdpSocket> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    sock.set_only_v6(true)?;
+    sock.set_nonblocking(true)?;
+    sock.bind(&socket2::SockAddr::from(SocketAddr::V6(addr)))?;
+    Ok(sock.into())
+}
+
 /// Helper to bind TCP on both IPv4 and IPv6 (dual stack) for a given port.
 /// If port is 0, a free ephemeral port is selected and used for both where possible.
 pub async fn listen_dual_stack_tcp(port: u16) -> io::Result<Vec<TcpListener>> {
@@ -42,8 +70,8 @@ pub async fn listen_dual_stack_tcp(port: u16) -> io::Result<Vec<TcpListener>> {
     let bound_port = l_v4.local_addr()?.port();
     listeners.push(l_v4);
 
-    let v6_addr = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, bound_port, 0, 0));
-    if let Ok(l_v6) = TcpListener::bind(v6_addr).await {
+    let v6_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, bound_port, 0, 0);
+    if let Ok(l_v6) = bind_v6_only_tcp(v6_addr) {
         listeners.push(l_v6);
     }
 
@@ -59,9 +87,11 @@ pub async fn listen_dual_stack_utp(port: u16) -> io::Result<Vec<UtpSocket>> {
     let bound_port = s_v4.local_addr()?.port();
     sockets.push(s_v4);
 
-    let v6_addr = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, bound_port, 0, 0));
-    if let Ok(s_v6) = UtpSocket::bind(v6_addr).await {
-        sockets.push(s_v6);
+    let v6_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, bound_port, 0, 0);
+    if let Ok(std_v6) = bind_v6_only_udp(v6_addr) {
+        if let Ok(s_v6) = UtpSocket::from_std(std_v6).await {
+            sockets.push(s_v6);
+        }
     }
 
     Ok(sockets)

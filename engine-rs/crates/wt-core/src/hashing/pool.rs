@@ -200,6 +200,7 @@ impl Drop for PieceHasherPool {
 /// Queueing a job and shutting down both notify; this is only a safety net. A
 /// short wait here woke every worker of every torrent all day with no work.
 const IDLE_WAIT: Duration = Duration::from_secs(5);
+const MAX_RETAINED_HASH_BUF: usize = 1024 * 1024;
 
 fn worker_loop(shared: Arc<Shared>) {
     // Reusable buffer — no per-piece allocation churn.
@@ -236,6 +237,9 @@ fn worker_loop(shared: Arc<Shared>) {
         shared.active.fetch_add(1, Ordering::SeqCst);
         let result = run_job(&shared, &job, &mut buf);
         shared.active.fetch_sub(1, Ordering::SeqCst);
+        if buf.capacity() > MAX_RETAINED_HASH_BUF {
+            buf = Vec::with_capacity(256 * 1024);
+        }
         if let Some(tx) = shared.result_tx.lock().as_ref() {
             let _ = tx.send(result);
         }

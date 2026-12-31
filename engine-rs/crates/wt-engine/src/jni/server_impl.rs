@@ -21,7 +21,6 @@ use super::{log_error, log_info};
 /// Android/JNI host wrapping a single [`EngineServer`].
 pub struct AndroidEngineHost {
     server: Mutex<Option<Arc<EngineServer>>>,
-    runtime: Mutex<Option<tokio::runtime::Runtime>>,
     playback: Mutex<HashMap<i64, Arc<PlaybackReader>>>,
     preview: Mutex<HashMap<i64, Arc<PreviewReader>>>,
 }
@@ -30,7 +29,6 @@ impl AndroidEngineHost {
     pub fn new() -> Self {
         Self {
             server: Mutex::new(None),
-            runtime: Mutex::new(None),
             playback: Mutex::new(HashMap::new()),
             preview: Mutex::new(HashMap::new()),
         }
@@ -67,18 +65,6 @@ impl EngineHostApi for AndroidEngineHost {
             }
         };
 
-        let rt = match tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_name("wt-engine")
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(err) => {
-                log_error(&format!("Failed to create tokio runtime: {err}"));
-                return 1;
-            }
-        };
-
         let peers = if max_peers <= 0 {
             55
         } else {
@@ -94,7 +80,18 @@ impl EngineHostApi for AndroidEngineHost {
         };
 
         let streaming = server.clone();
-        if let Err(err) = rt.block_on(async move { streaming.start_streaming().await }) {
+        let handle = server.client.inner.tokio_handle.clone();
+        let start_res = if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| handle.block_on(async move { streaming.start_streaming().await }))
+                    .join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("start_streaming panicked")))
+            })
+        } else {
+            handle.block_on(async move { streaming.start_streaming().await })
+        };
+        if let Err(err) = start_res {
             server.close();
             log_error(&format!("Failed to start media server: {err}"));
             return 1;
@@ -103,7 +100,6 @@ impl EngineHostApi for AndroidEngineHost {
         let stream_port = server.stream_port.load(Ordering::SeqCst);
         server.notify_change();
         *lock = Some(server);
-        *self.runtime.lock() = Some(rt);
 
         log_info(&format!(
             "Engine ready: JNI control, streamPort={stream_port}"

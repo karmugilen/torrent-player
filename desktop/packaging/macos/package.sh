@@ -100,9 +100,15 @@ fi
 # into Frameworks and give each bundled dylib an @loader_path rpath so it resolves there.
 fix_rpath_deps() {
   local changed=1 f dep name src d
+  local files
   while [ "$changed" = 1 ]; do
     changed=0
-    for f in "$C"/Frameworks/*.dylib "$C/MacOS/torrentplayer"; do
+    files=()
+    while IFS= read -r f; do files+=("$f"); done < <(
+      find "$C/Frameworks" "$C/PlugIns" -type f -name '*.dylib' 2>/dev/null
+      printf '%s\n' "$C/MacOS/torrentplayer"
+    )
+    for f in "${files[@]}"; do
       [ -f "$f" ] || continue
       for dep in $(otool -L "$f" | tail -n +2 | awk '{print $1}' | grep '^@rpath/' | grep -v '\.framework/' || true); do
         name=${dep#@rpath/}
@@ -124,6 +130,7 @@ fix_rpath_deps() {
     done
   done
   for f in "$C"/Frameworks/*.dylib; do
+    [ -f "$f" ] || continue
     if ! otool -l "$f" | grep -A2 LC_RPATH | grep -q 'path @loader_path ('; then
       install_name_tool -add_rpath @loader_path "$f"
     fi

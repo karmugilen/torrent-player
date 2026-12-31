@@ -457,6 +457,7 @@ void PieceGrid::setFrozen(bool frozen) {
     m_frozen = frozen;
     emit frozenChanged();
     rebuildSummary(); // "Map paused." and the breathing; the tiles look the same
+    updatePolling();
 }
 
 void PieceGrid::setMemoryBuffer(bool on) {
@@ -505,12 +506,17 @@ QColor PieceGrid::tierColor(const QString &p) {
 void PieceGrid::setPieces(const QVariantMap &json) { apply(QJsonObject::fromVariantMap(json)); }
 
 void PieceGrid::updatePolling() {
-    const bool on = m_active && isVisible() && windowShowing() && m_engine && !m_id.isEmpty();
+    const bool canFetch = m_active && isVisible() && windowShowing() && m_engine && !m_id.isEmpty();
+    const bool on = canFetch && !m_frozen;
     if (on && !m_poll.isActive()) {
         m_poll.start();
         refresh(); // first map promptly, also when the window comes back from the tray
     } else if (!on) {
+        const bool wasPolling = m_poll.isActive();
         m_poll.stop();
+        // Still fetch once for a paused/complete torrent so the map populates (or shows the final state).
+        if (canFetch && m_frozen && (wasPolling || !hasMap()))
+            refresh();
     }
     updateAnimation();
 }

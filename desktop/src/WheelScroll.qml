@@ -18,11 +18,13 @@ WheelHandler {
     id: root
 
     required property Flickable flickable
+    readonly property bool isWayland: Qt.platform.pluginName.startsWith("wayland")
+    readonly property bool nativeTouchpad: Qt.platform.os === "osx" || Qt.platform.os === "windows"
     property real lineHeight: 40
     property real wheelStepPx: Math.max(lineHeight * Math.max(1, Qt.styleHints.wheelScrollLines), 120)
-    // Extra gain for touchpad. Wayland deltas are already scale-aware; 1.6 restores
-    // Chrome-like distance when Hyprland scroll_factor is low and events are notch-sized.
-    property real pixelScale: 1.6
+    // Extra gain for touchpad on Wayland only. macOS and Windows Precision Touchpads
+    // deliver native 1:1 pixel deltas and OS momentum, so scaling/integrating would double-scroll.
+    property real pixelScale: isWayland ? 1.6 : 1.0
     // px/s² friction while coasting / filling gaps (higher = shorter coast).
     property real friction: 5200
     property real minVelocity: 40
@@ -46,7 +48,7 @@ WheelHandler {
     property Timer tick: Timer {
         interval: 8
         repeat: true
-        running: root.padMode && (root.fingerDown || Math.abs(root.velY) > root.minVelocity)
+        running: !root.nativeTouchpad && root.padMode && (root.fingerDown || Math.abs(root.velY) > root.minVelocity)
         onTriggered: root.integrate()
     }
 
@@ -171,7 +173,7 @@ WheelHandler {
             // Wayland often sends ±120 notches for pads. /8 ≈ 15 px and looks
             // stepped on video; map notches to a Chrome-sized step instead.
             const steps = event.angleDelta.y / 120
-            if (Math.abs(Math.abs(steps) - Math.round(Math.abs(steps))) < 0.01 && Math.abs(event.angleDelta.y) >= 60)
+            if (isWayland && Math.abs(Math.abs(steps) - Math.round(Math.abs(steps))) < 0.01 && Math.abs(event.angleDelta.y) >= 60)
                 return -steps * Math.max(48, lineHeight) * pixelScale * invert
             // Fine-grained angle stream: /8 ≈ pixels.
             return -event.angleDelta.y / 8 * pixelScale * invert
@@ -202,6 +204,15 @@ WheelHandler {
             return
 
         if (isTouchpadEvent(event)) {
+            if (nativeTouchpad) {
+                stopMotion()
+                const dy = touchpadDeltaY(event)
+                if (dy !== 0)
+                    event.accepted = scrollBy(dy) === true
+                else
+                    event.accepted = true
+                return
+            }
             padMode = true
 
             if (event.phase === Qt.ScrollBegin) {

@@ -233,6 +233,11 @@ impl Client {
             .store(total.max(1), Ordering::Relaxed);
     }
 
+    /// Gate peer dialing and discovery on cellular/Wi-Fi-only policy.
+    pub fn set_payload_transfers_allowed(&self, allowed: bool) {
+        self.inner.set_payload_transfers_allowed(allowed);
+    }
+
     /// Returns the torrent and whether it was newly added.
     pub fn add_torrent_spec(&self, spec: TorrentSpec) -> Result<(Torrent, bool)> {
         let (inner, newly) = self.inner.add_torrent_spec(spec)?;
@@ -792,6 +797,9 @@ impl Torrent {
             };
             self.inner
                 .drop_conn_addr(victim, "max established conns reduced");
+        }
+        if n > old {
+            self.inner.peer_notify.notify_one();
         }
         old
     }

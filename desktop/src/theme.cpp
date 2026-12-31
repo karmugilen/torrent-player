@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -51,10 +52,21 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
             emit changed();
         }
     });
-    m_roundingPoll.setInterval(1000);
-    connect(&m_roundingPoll, &QTimer::timeout, this, &Theme::refreshRounding);
-    if (!m_hyprctl.isEmpty())
+    m_roundingPoll.setInterval(8000);
+    connect(&m_roundingPoll, &QTimer::timeout, this, [this] {
+        if (qGuiApp && qGuiApp->applicationState() != Qt::ApplicationActive)
+            return;
+        refreshRounding();
+    });
+    if (!m_hyprctl.isEmpty()) {
         m_roundingPoll.start();
+        if (qGuiApp) {
+            connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+                if (state == Qt::ApplicationActive)
+                    refreshRounding();
+            });
+        }
+    }
     reload();
 }
 

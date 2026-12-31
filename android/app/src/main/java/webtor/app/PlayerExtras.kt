@@ -20,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -112,9 +114,9 @@ private fun PanelTitle(icon: ImageVector, text: String) = Row(verticalAlignment 
 }
 
 @Composable
-private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) = FilterChip(
+private fun Choice(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) = FilterChip(
     selected = selected, onClick = onClick, label = { Text(label) },
-    modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
+    modifier = modifier.tvFocusRing(shape = RoundedCornerShape(8.dp)),
 )
 
 /** Speed and sleep timer in one panel; the full-screen buttons open just their own half. */
@@ -131,23 +133,47 @@ internal fun SpeedSleepPanel(
     onSleepAtEnd: () -> Unit,
     onDismiss: () -> Unit,
 ) = PlayerPanel(onDismiss) {
+    val tv = LocalIsTv.current
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(showSpeed, showSleep, tv) {
+        if (tv && (showSpeed || showSleep)) runCatching { firstFocus.requestFocus() }
+    }
     if (showSpeed) {
+        val focusSpeed = PLAYER_SPEEDS.firstOrNull { it == speed } ?: 1.0
         PanelTitle(Icons.Filled.Speed, stringResource(R.string.player_speed))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PLAYER_SPEEDS.forEach { x ->
-                Choice(if (x == 1.0) stringResource(R.string.player_speed_normal) else speedLabel(x), speed == x) { onSpeed(x); onDismiss() }
+                Choice(
+                    label = if (x == 1.0) stringResource(R.string.player_speed_normal) else speedLabel(x),
+                    selected = speed == x,
+                    modifier = if (x == focusSpeed) Modifier.focusRequester(firstFocus) else Modifier,
+                ) { onSpeed(x); onDismiss() }
             }
         }
     }
     if (showSpeed && showSleep) Spacer(Modifier.height(10.dp))
     if (showSleep) {
+        val focusSleep = !showSpeed
+        val sleepOffFocus = focusSleep && (sleep == null || (sleep is Sleep.At && sleep.minutes !in SLEEP_MINUTES))
         PanelTitle(Icons.Filled.Bedtime, stringResource(R.string.player_sleep))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice(stringResource(R.string.player_sleep_off), sleep == null) { onSleepMinutes(null); onDismiss() }
+            Choice(
+                label = stringResource(R.string.player_sleep_off),
+                selected = sleep == null,
+                modifier = if (sleepOffFocus) Modifier.focusRequester(firstFocus) else Modifier,
+            ) { onSleepMinutes(null); onDismiss() }
             SLEEP_MINUTES.forEach { m ->
-                Choice(stringResource(R.string.player_sleep_min, m), (sleep as? Sleep.At)?.minutes == m) { onSleepMinutes(m); onDismiss() }
+                Choice(
+                    label = stringResource(R.string.player_sleep_min, m),
+                    selected = (sleep as? Sleep.At)?.minutes == m,
+                    modifier = if (focusSleep && (sleep as? Sleep.At)?.minutes == m) Modifier.focusRequester(firstFocus) else Modifier,
+                ) { onSleepMinutes(m); onDismiss() }
             }
-            Choice(stringResource(R.string.player_sleep_end), sleep == Sleep.EndOfVideo) { onSleepAtEnd(); onDismiss() }
+            Choice(
+                label = stringResource(R.string.player_sleep_end),
+                selected = sleep == Sleep.EndOfVideo,
+                modifier = if (focusSleep && sleep == Sleep.EndOfVideo) Modifier.focusRequester(firstFocus) else Modifier,
+            ) { onSleepAtEnd(); onDismiss() }
         }
         sleepMinutesLeft?.let {
             Text(stringResource(R.string.player_sleep_left, it), style = MaterialTheme.typography.bodyMedium,
@@ -160,8 +186,12 @@ internal fun SpeedSleepPanel(
 @Composable
 internal fun SubtitleLookPanel(look: SubtitleLook, compact: Boolean, onLook: (SubtitleLook) -> Unit, onDismiss: () -> Unit) =
     PlayerPanel(onDismiss, dim = 0f, align = if (compact) Alignment.BottomCenter else Alignment.TopCenter) {
+        val tv = LocalIsTv.current
+        val firstFocus = remember { FocusRequester() }
+        LaunchedEffect(tv) { if (tv) runCatching { firstFocus.requestFocus() } }
         Stepper(stringResource(R.string.player_sub_size), "${look.size}%",
-            listOf("−" to { onLook(look.resized(-10)) }, "+" to { onLook(look.resized(10)) }))
+            listOf("−" to { onLook(look.resized(-10)) }, "+" to { onLook(look.resized(10)) }),
+            firstButtonFocus = firstFocus)
         Stepper(stringResource(R.string.player_sub_position), "${look.height}%",
             listOf("−" to { onLook(look.raised(-5)) }, "+" to { onLook(look.raised(5)) }))
         val seconds = "%+.1f s".format(look.delayMs / 1000.0).takeIf { look.delayMs != 0 } ?: "0 s"
@@ -182,19 +212,27 @@ internal fun SubtitleLookPanel(look: SubtitleLook, compact: Boolean, onLook: (Su
     }
 
 @Composable
-private fun Stepper(name: String, value: String, steps: List<Pair<String, () -> Unit>>) {
+private fun Stepper(
+    name: String,
+    value: String,
+    steps: List<Pair<String, () -> Unit>>,
+    firstButtonFocus: FocusRequester? = null,
+) {
     val less = stringResource(R.string.player_less, name)
     val more = stringResource(R.string.player_moreof, name)
     @Composable
-    fun Step(step: Pair<String, () -> Unit>, spoken: String) = FilledTonalButton(
+    fun Step(step: Pair<String, () -> Unit>, spoken: String, focus: FocusRequester? = null) = FilledTonalButton(
         onClick = step.second,
         contentPadding = PaddingValues(0.dp),
-        modifier = Modifier.size(48.dp).tvFocusRing(shape = RoundedCornerShape(24.dp)).semantics { contentDescription = spoken },
+        modifier = Modifier.size(48.dp)
+            .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
+            .tvFocusRing(shape = RoundedCornerShape(24.dp))
+            .semantics { contentDescription = spoken },
     ) { Text(step.first, style = MaterialTheme.typography.titleMedium) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
         val half = steps.size / 2
-        steps.take(half).forEach { Step(it, less) }
+        steps.take(half).forEachIndexed { idx, s -> Step(s, less, if (idx == 0) firstButtonFocus else null) }
         Text(value, Modifier.width(60.dp), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
         steps.drop(half).forEach { Step(it, more) }

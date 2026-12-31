@@ -40,6 +40,7 @@ public:
     ~Tray() override;
 
     bool available() const { return m_icon.isSystemTrayAvailable(); }
+    QSystemTrayIcon *trayIcon() { return &m_icon; }
     bool backgroundHintShown() const { return m_backgroundHintShown; }
     void setBackgroundHintShown(bool shown);
     void setWindow(QQuickWindow *window);

@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QPainterPath>
 #include <QQuickPaintedItem>
+#include <QTimer>
 #include <QVariantList>
 #include <QVector>
 
@@ -73,7 +74,13 @@ private:
         QVector<QPainterPath> outlines;
     };
 
-    void ensureGeometry();
+    struct SharedGeometry {
+        QVector<CountryShape> shapes;
+        bool loaded = false;
+        bool failed = false;
+    };
+
+    static const SharedGeometry &sharedGeometry();
     void rebuildSummary();
     QPointF project(double longitude, double latitude, const QSizeF &size) const;
     static QHash<QString, int> countsFrom(const QVariantList &countries);
@@ -83,9 +90,6 @@ private:
     QVariantList m_countries;
     QHash<QString, int> m_counts;
     QStringList m_activeCodes; // sorted; land cache key
-    QVector<CountryShape> m_shapes;
-    bool m_geometryLoaded = false;
-    bool m_geometryFailed = false;
     QColor m_accent{0xFF, 0xD6, 0x0A};
     QColor m_land{0x2A, 0x2A, 0x2F};
     QColor m_landActive{0xFF, 0xD6, 0x0A, 46};
@@ -95,6 +99,7 @@ private:
     QString m_summary;
     QImage m_landImage;
     QString m_landImageKey;
+    QTimer m_resizeTimer;
     // Test/diag: how many times the land layer was rasterized.
     int m_landRebuilds = 0;
 };

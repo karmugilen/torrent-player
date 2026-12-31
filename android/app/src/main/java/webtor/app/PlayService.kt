@@ -118,7 +118,11 @@ class PlayService : Service() {
                     .apply { setReferenceCounted(false); acquire() }
             }.getOrNull()
         }
-        if (multicastLock == null) {
+        // Only hold MulticastLock (LSD) during active downloads, not playback/streaming-only.
+        if (playbackOnly || streaming) {
+            multicastLock?.let { if (it.isHeld) it.release() }
+            multicastLock = null
+        } else if (multicastLock == null) {
             multicastLock = runCatching {
                 applicationContext.getSystemService(WifiManager::class.java)
                     .createMulticastLock("webtor:lsd")

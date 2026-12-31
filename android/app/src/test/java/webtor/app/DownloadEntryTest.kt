@@ -490,15 +490,16 @@ class DownloadEntryTest {
     }
 
     @Test
-    fun episodePreviewFollowsFocusedFileInsteadOfRepeatingFirstEpisode() {
+    fun episodePreviewUsesRequestedEpisodeInsteadOfRepeatingFirstEpisode() {
         val pack = entry(listOf(
             file(0, 100, 0.7, "Show.S01E01.mkv"),
             file(1, 100, 0.6, "Show.S01E02.mkv"),
         ), setOf(0, 1))
-        val first = firstPreviewVideo(pack.copy(focusedFile = 0))!!
-        val second = firstPreviewVideo(pack.copy(focusedFile = 1))!!
+        val first = previewVideo(pack, 0)!!
+        val second = previewVideo(pack, 1)!!
         assertEquals(0, first.index)
         assertEquals("Episode two must not reuse episode one's preview", 1, second.index)
+        assertEquals(0, firstPreviewVideo(pack.copy(focusedFile = 1))?.index)
         assertTrue(ThumbnailRepository.cacheKey(pack, first) != ThumbnailRepository.cacheKey(pack, second))
     }
 

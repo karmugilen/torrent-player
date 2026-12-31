@@ -197,6 +197,7 @@ static QVariant dbusProperty(const QString &service, const QString &path, const 
     QDBusInterface iface(service, path, "org.freedesktop.DBus.Properties", QDBusConnection::systemBus());
     if (!iface.isValid())
         return {};
+    iface.setTimeout(500);
     QDBusReply<QVariant> reply = iface.call("Get", interface, name);
     if (!reply.isValid())
         return {};

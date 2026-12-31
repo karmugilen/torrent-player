@@ -251,15 +251,15 @@ void Engine::restart() {
     start();
 }
 
-void Engine::get(const QString &path, Reply reply) {
-    request("GET", path, {}, std::move(reply));
+void Engine::get(const QString &path, Reply reply, int timeoutMs) {
+    request("GET", path, {}, std::move(reply), timeoutMs);
 }
 
-void Engine::post(const QString &path, const QJsonObject &body, Reply reply) {
-    request("POST", path, QJsonDocument(body).toJson(QJsonDocument::Compact), std::move(reply));
+void Engine::post(const QString &path, const QJsonObject &body, Reply reply, int timeoutMs) {
+    request("POST", path, QJsonDocument(body).toJson(QJsonDocument::Compact), std::move(reply), timeoutMs);
 }
 
-void Engine::request(const QByteArray &method, const QString &path, const QByteArray &body, Reply reply) {
+void Engine::request(const QByteArray &method, const QString &path, const QByteArray &body, Reply reply, int timeoutMs) {
     if (m_port <= 0) {
         if (reply)
             reply(QJsonObject{{"error", tr("The torrent engine is not running.")}}, 0);
@@ -269,8 +269,11 @@ void Engine::request(const QByteArray &method, const QString &path, const QByteA
     const int epoch = m_epoch;
     QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(m_port).arg(path)));
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    // A hung engine must not leave callers waiting forever.
-    request.setTransferTimeout(120000);
+    // Short timeout for routine GET polls; keep 120 s for /metadata/ and mutations.
+    const int effectiveTimeout = timeoutMs > 0
+        ? timeoutMs
+        : (method == "GET" && !path.startsWith(QLatin1String("/metadata/")) ? 10000 : 120000);
+    request.setTransferTimeout(effectiveTimeout);
     QNetworkReply *networkReply = m_network.sendCustomRequest(request, method, body);
     connect(networkReply, &QNetworkReply::finished, this, [this, networkReply, reply, epoch] {
         networkReply->deleteLater();

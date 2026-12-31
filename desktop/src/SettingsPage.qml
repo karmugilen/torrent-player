@@ -18,7 +18,12 @@ Page {
     readonly property double managedBytes: { diskTick; return library.managedBytes() }
     readonly property double freeBytes: { diskTick; return library.freeBytes() }
     readonly property double cacheBytes: { diskTick; return library.orphanCacheBytes() }
-    Timer { interval: 5000; repeat: true; running: page.visible; onTriggered: page.diskTick++ }
+    Timer {
+        interval: 5000
+        repeat: true
+        running: page.visible && page.Window.visibility !== Window.Hidden && page.Window.visibility !== Window.Minimized
+        onTriggered: page.diskTick++
+    }
     Connections {
         target: library
         function onSaveDirectoryChanged() { page.diskTick++ }

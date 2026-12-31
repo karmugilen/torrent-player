@@ -375,9 +375,13 @@ impl DhtNode {
 
         tokio::spawn(async move {
             let mut stream = dht.get_peers(id);
+            let mut cancelled = false;
             loop {
                 tokio::select! {
-                    _ = &mut cancel_rx => break,
+                    _ = &mut cancel_rx => {
+                        cancelled = true;
+                        break;
+                    }
                     next = futures::StreamExt::next(&mut stream) => {
                         match next {
                             Some(peers) => {
@@ -386,6 +390,7 @@ impl DhtNode {
                                     .map(SocketAddr::V4)
                                     .collect();
                                 if tx.send(PeersValues { peers: addrs, from: None }).await.is_err() {
+                                    cancelled = true;
                                     break;
                                 }
                             }
@@ -394,8 +399,18 @@ impl DhtNode {
                     }
                 }
             }
-            // After lookup, announce ourselves.
-            let _ = dht.announce_peer(id, announce_port).await;
+            // After lookup, announce ourselves unless cancelled.
+            if !cancelled
+                && matches!(
+                    cancel_rx.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                )
+            {
+                tokio::select! {
+                    _ = &mut cancel_rx => {}
+                    _ = dht.announce_peer(id, announce_port) => {}
+                }
+            }
         });
 
         Ok(AnnounceHandle {

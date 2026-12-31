@@ -34,6 +34,9 @@ pub const MAX_CWND: usize = 8 * 1024 * 1024; // 8 MiB for high loopback throughp
 pub const DEFAULT_RECV_WND: u32 = 8 * 1024 * 1024;
 pub const DUP_ACKS_BEFORE_RESEND: u16 = 3;
 const WINDOW_UPDATE_BYTES: u32 = 64 * 1024;
+const MAX_SACK_BYTES: usize = 32;
+const MAX_OOO_PACKETS: usize = 6144;
+const MAX_UTP_STREAMS: usize = 512;
 
 /// Skip linked uTP extension headers after the 20-byte packet header.
 /// `first_ext` is `PacketHeader.extension`. Returns remaining payload and
@@ -297,7 +300,7 @@ impl StreamState {
             return None;
         }
         let bits_needed = (max_offset - 1) as usize; // offset 2 => bit 0
-        let bytes_needed = bits_needed.div_ceil(32) * 4; // multiple of 4
+        let bytes_needed = (bits_needed.div_ceil(32) * 4).min(MAX_SACK_BYTES); // multiple of 4, <= 32
         let mut mask = vec![0u8; bytes_needed.max(4)];
         for &seq in self.out_of_order.keys() {
             let offset = seq.wrapping_sub(self.ack_nr);
@@ -310,6 +313,9 @@ impl StreamState {
             if byte < mask.len() {
                 mask[byte] |= 1 << bit_in_byte;
             }
+        }
+        if mask.iter().all(|&b| b == 0) {
+            return None;
         }
         Some(mask)
     }
@@ -471,8 +477,8 @@ impl AsyncRead for UtpStream {
 
         if !st.recv_buf.is_empty() {
             let to_read = std::cmp::min(buf.remaining(), st.recv_buf.len());
-            let slice = st.recv_buf.split_to(to_read);
-            buf.put_slice(&slice);
+            buf.put_slice(&st.recv_buf[..to_read]);
+            st.recv_buf.advance(to_read);
 
             // Receiving already ACKed these packets, but draining the buffer
             // must also advertise newly available space. Otherwise a sender
@@ -594,11 +600,14 @@ impl AsyncWrite for UtpStream {
             let delay = st.last_measured_delay;
             let ack = st.ack_nr;
             let target = st.remote_addr;
+            let rto = st.rto;
 
+            let mut timed_out = false;
             if let Some(front) = st.unacked.front_mut() {
-                if front.sent_at.elapsed() > Duration::from_millis(50) {
+                if front.sent_at.elapsed() > rto {
                     front.sent_at = Instant::now();
                     front.retransmitted = true;
+                    timed_out = true;
                     let hdr = PacketHeader {
                         type_ver: (ST_DATA << 4) | UTP_VERSION,
                         extension: EXT_NONE,
@@ -614,6 +623,9 @@ impl AsyncWrite for UtpStream {
                     pkt.extend_from_slice(&front.payload);
                     let _ = self.inner.socket_tx.send((pkt.freeze(), target));
                 }
+            }
+            if timed_out {
+                st.on_timeout();
             }
 
             st.write_waker = Some(cx.waker().clone());
@@ -686,6 +698,10 @@ pub struct UtpSocket {
 impl UtpSocket {
     pub async fn bind(addr: SocketAddr) -> io::Result<Self> {
         let std_sock = std::net::UdpSocket::bind(addr)?;
+        Self::from_std(std_sock).await
+    }
+
+    pub async fn from_std(std_sock: std::net::UdpSocket) -> io::Result<Self> {
         let sock2 = socket2::SockRef::from(&std_sock);
         let _ = sock2.set_recv_buffer_size(16 * 1024 * 1024);
         let _ = sock2.set_send_buffer_size(16 * 1024 * 1024);
@@ -837,6 +853,9 @@ impl UtpSocket {
                     // open a second stream over the first: answer it again.
                     if streams_in.lock().contains_key(&(peer, recv_id)) {
                         let _ = out_tx_in.send((syn_ack(hdr.seq_nr), peer));
+                        continue;
+                    }
+                    if streams_in.lock().len() >= MAX_UTP_STREAMS {
                         continue;
                     }
 
@@ -1083,7 +1102,11 @@ impl UtpSocket {
                                 w.wake();
                             }
                         } else if hdr.seq_nr.wrapping_sub(st.expected_seq_nr) as i16 > 0 {
-                            st.out_of_order.insert(hdr.seq_nr, payload);
+                            if st.out_of_order.len() < MAX_OOO_PACKETS
+                                || st.out_of_order.contains_key(&hdr.seq_nr)
+                            {
+                                st.out_of_order.insert(hdr.seq_nr, payload);
+                            }
                         }
 
                         st.ack_nr = st.expected_seq_nr.wrapping_sub(1);

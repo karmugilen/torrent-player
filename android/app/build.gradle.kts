@@ -53,7 +53,7 @@ val buildRustEngineEmulator by tasks.registering(Exec::class) {
 // Built-in player: mpv, FFmpeg (LGPL build) and their libraries, built from
 // source by android/mpv/build.sh (skips itself when already up to date).
 val playerLibs = listOf(
-    "libavcodec.so", "libavdevice.so", "libavfilter.so", "libavformat.so", "libavutil.so",
+    "libavcodec.so", "libavfilter.so", "libavformat.so", "libavutil.so",
     "libswresample.so", "libswscale.so", "libmpv.so", "libplayer.so", "libc++_shared.so",
 )
 val buildPlayerLibs by tasks.registering(Exec::class) {
@@ -186,6 +186,10 @@ android {
         }
     }
 
+    androidResources {
+        localeFilters += listOf("en", "pt-rBR")
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -288,6 +292,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

@@ -3,9 +3,13 @@
 #include "library.h"
 
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QWindow>
 #include <QtMath>
 
 #include <algorithm>
@@ -186,6 +190,8 @@ void Connections::setTorrentKey(const QString &key) {
     if (m_torrentKey == key)
         return;
     m_torrentKey = key;
+    ++m_requestGeneration;
+    m_inFlight = false;
     m_haveSnapshot = false;
     m_loading = !resolvedEngineId().isEmpty();
     m_unavailable = false;
@@ -206,6 +212,8 @@ void Connections::setEngineId(const QString &id) {
     if (m_engineId == id)
         return;
     m_engineId = id;
+    ++m_requestGeneration;
+    m_inFlight = false;
     m_haveSnapshot = false;
     m_loading = !resolvedEngineId().isEmpty();
     m_unavailable = false;
@@ -244,6 +252,8 @@ void Connections::setActive(bool active) {
     if (m_active && !resolvedEngineId().isEmpty())
         poll();
     if (!m_active) {
+        ++m_requestGeneration;
+        m_inFlight = false;
         m_haveSnapshot = false;
         m_loading = false;
         m_unavailable = false;
@@ -441,24 +451,85 @@ QHash<QString, QVariantMap> Connections::loadMapLabels(const QByteArray &json) {
     return labels;
 }
 
+void Connections::attachWindow() {
+    if (m_window)
+        return;
+    QWindow *found = nullptr;
+    for (QObject *p = parent(); p && !found; p = p->parent()) {
+        if (auto *item = qobject_cast<QQuickItem *>(p)) {
+            found = item->window();
+            if (!found && !m_itemWindowConn) {
+                m_itemWindowConn = connect(item, &QQuickItem::windowChanged, this, [this](QQuickWindow *) {
+                    attachWindow();
+                    updateTimer();
+                });
+            }
+            break;
+        }
+    }
+    if (!found && qGuiApp) {
+        for (QWindow *w : QGuiApplication::topLevelWindows()) {
+            if (qobject_cast<QQuickWindow *>(w)) {
+                found = w;
+                break;
+            }
+        }
+    }
+    if (found) {
+        m_window = found;
+        connect(found, &QWindow::visibleChanged, this, &Connections::updateTimer, Qt::UniqueConnection);
+        connect(found, &QWindow::visibilityChanged, this, &Connections::updateTimer, Qt::UniqueConnection);
+    }
+}
+
+bool Connections::windowVisible() const {
+    if (m_window)
+        return m_window->isVisible() && m_window->visibility() != QWindow::Hidden
+               && m_window->visibility() != QWindow::Minimized;
+    if (qGuiApp) {
+        bool hasQuickWindow = false;
+        for (const QWindow *w : QGuiApplication::topLevelWindows()) {
+            if (!qobject_cast<const QQuickWindow *>(w))
+                continue;
+            hasQuickWindow = true;
+            if (w->isVisible() && w->visibility() != QWindow::Hidden && w->visibility() != QWindow::Minimized)
+                return true;
+        }
+        if (hasQuickWindow)
+            return false;
+    }
+    return true;
+}
+
 void Connections::updateTimer() {
-    if (m_active && m_engine && !resolvedEngineId().isEmpty())
-        m_timer.start();
-    else
+    attachWindow();
+    const bool on = m_active && m_engine && !resolvedEngineId().isEmpty() && windowVisible();
+    if (on) {
+        if (!m_timer.isActive()) {
+            m_timer.start();
+            poll();
+        }
+    } else {
         m_timer.stop();
+    }
 }
 
 void Connections::poll() {
     const QString id = resolvedEngineId();
-    if (!m_engine || id.isEmpty() || !m_active)
+    if (!m_engine || id.isEmpty() || !m_active || !windowVisible() || m_inFlight)
         return;
     ensureLabels();
+    m_inFlight = true;
     const int generation = ++m_requestGeneration;
     const QString path = QStringLiteral("/connections/%1").arg(id);
-    m_engine->get(path, [this, generation](const QJsonObject &body, int status) {
-        if (generation != m_requestGeneration || !m_active)
+    QPointer<Connections> self(this);
+    m_engine->get(path, [self, generation](const QJsonObject &body, int status) {
+        if (!self || generation != self->m_requestGeneration)
             return;
-        applySnapshot(body, status);
+        self->m_inFlight = false;
+        if (!self->m_active)
+            return;
+        self->applySnapshot(body, status);
     });
 }
 
@@ -496,8 +567,11 @@ void Connections::applySnapshot(const QJsonObject &body, int status) {
 void Connections::ensureLabels() {
     if (!m_labels.isEmpty())
         return;
-    QFile file(QStringLiteral(":/world-map.json"));
-    if (!file.open(QIODevice::ReadOnly))
-        return;
-    m_labels = loadMapLabels(file.readAll());
+    static const QHash<QString, QVariantMap> cached = [] {
+        QFile file(QStringLiteral(":/world-map.json"));
+        if (!file.open(QIODevice::ReadOnly))
+            return QHash<QString, QVariantMap>{};
+        return loadMapLabels(file.readAll());
+    }();
+    m_labels = cached;
 }

@@ -33,7 +33,7 @@ use tokio::sync::mpsc;
 use wt_policy::is_video_file_name;
 
 /// Default readahead used when opening a stream (Go playback constants).
-pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+pub const STREAM_CHUNK_BYTES: usize = 256 * 1024;
 
 /// Seekable byte source for one file open.
 pub trait StreamReader: Send + Sync {
@@ -99,6 +99,7 @@ pub async fn start_stream_server(
                 res = listener.accept() => {
                     match res {
                         Ok((stream, _)) => {
+                            let _ = stream.set_nodelay(true);
                             let io = TokioIo::new(stream);
                             let source = source.clone();
                             tokio::spawn(async move {

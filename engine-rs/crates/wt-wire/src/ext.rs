@@ -94,16 +94,20 @@ impl MetadataMsg {
             }
         };
 
-        let piece = dict
+        let piece_raw = dict
             .get(b"piece".as_slice())
             .and_then(|v| v.as_int())
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing piece"))?
-            as u32;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing piece"))?;
+        let piece = u32::try_from(piece_raw)
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid piece index"))?;
 
-        let total_size = dict
-            .get(b"total_size".as_slice())
-            .and_then(|v| v.as_int())
-            .map(|n| n as u32);
+        let total_size = match dict.get(b"total_size".as_slice()).and_then(|v| v.as_int()) {
+            Some(n) => Some(
+                u32::try_from(n)
+                    .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid total_size"))?,
+            ),
+            None => None,
+        };
 
         let data = if msg_type == MetadataMsgType::Data && payload.len() > prefix_len {
             Some(payload.slice(prefix_len..))
@@ -203,8 +207,11 @@ impl ExtendedHandshake {
 
         if let Some(m_val) = dict.get(b"m".as_slice()).and_then(|v| v.as_dict()) {
             for (k, v) in m_val {
-                if let (Ok(name), Some(id)) = (std::str::from_utf8(k), v.as_int()) {
-                    handshake.m.insert(name.to_string(), id as u8);
+                if let (Ok(name), Some(id)) = (
+                    std::str::from_utf8(k),
+                    v.as_int().and_then(|n| u8::try_from(n).ok()),
+                ) {
+                    handshake.m.insert(name.to_string(), id);
                 }
             }
         }
@@ -213,8 +220,12 @@ impl ExtendedHandshake {
             handshake.v = std::str::from_utf8(v_bytes).ok().map(|s| s.to_string());
         }
 
-        if let Some(p) = dict.get(b"p".as_slice()).and_then(|v| v.as_int()) {
-            handshake.p = Some(p as u16);
+        if let Some(p) = dict
+            .get(b"p".as_slice())
+            .and_then(|v| v.as_int())
+            .and_then(|n| u16::try_from(n).ok())
+        {
+            handshake.p = Some(p);
         }
 
         if let Some(yourip_bytes) = dict.get(b"yourip".as_slice()).and_then(|v| v.as_bytes()) {

@@ -26,6 +26,8 @@ fun rememberVideoPreviews(entry: DownloadEntry, fileIndex: Int? = null): List<Bi
                 val current = latest
                 val next = repository.previews(current, video.index)
                 if (next.isNotEmpty()) frames = next else if (frames == null) frames = emptyList()
+                if (next.size >= 3) break
+                if (current.directPlay && current.paused) break
                 if ((!current.directPlay && previewVideo(current, video.index)?.isVerifiedComplete == true) ||
                     current.engineId == null) break
                 // Paused fetches nothing new, but the engine may still be reading

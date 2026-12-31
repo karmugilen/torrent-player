@@ -10,6 +10,7 @@ import java.security.SecureRandom
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 /** The video being cast: its size, and its bytes from any point. */
 interface CastSource {
@@ -30,6 +31,7 @@ class CastServer(
     private val path = "/" + ByteArray(16).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) } +
         "/video" + extension.filter { it.isLetterOrDigit() }.take(5).let { if (it.isEmpty()) "" else ".$it" }
     private val open = Collections.synchronizedSet(HashSet<Closeable>())
+    private val activeSockets = ArrayDeque<Socket>()
     private val threads = Executors.newCachedThreadPool { r -> Thread(r, "cast").apply { isDaemon = true } }
     private val slots = Semaphore(MAX_CONNECTIONS)
     val link = "http://${local.hostAddress}:${listener.localPort}$path"
@@ -39,10 +41,26 @@ class CastServer(
     private fun accept() {
         while (!listener.isClosed) {
             val socket = runCatching { listener.accept() }.getOrNull() ?: continue
-            if (socket.inetAddress != tv || !slots.tryAcquire()) { runCatching { socket.close() }; continue }
+            if (socket.inetAddress != tv) { runCatching { socket.close() }; continue }
+            var acquired = runCatching { slots.tryAcquire(200, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!acquired) {
+                val oldest = synchronized(activeSockets) { activeSockets.removeFirstOrNull() }
+                if (oldest != null) {
+                    open -= oldest
+                    runCatching { oldest.close() }
+                }
+                acquired = runCatching { slots.tryAcquire(250, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            }
+            if (!acquired) { runCatching { socket.close() }; continue }
+            synchronized(activeSockets) { activeSockets.addLast(socket) }
             open += socket
             runCatching { threads.execute { try { serve(socket) } finally { slots.release() } } }
-                .onFailure { slots.release(); socket.close() }
+                .onFailure {
+                    synchronized(activeSockets) { activeSockets.remove(socket) }
+                    open -= socket
+                    slots.release()
+                    runCatching { socket.close() }
+                }
         }
     }
 
@@ -89,6 +107,7 @@ class CastServer(
             // The TV hung up (it does on every seek), or the cast ended.
         } finally {
             body?.let { open -= it; runCatching { it.close() } }
+            synchronized(activeSockets) { activeSockets.remove(socket) }
             open -= socket
             runCatching { socket.close() }
         }
@@ -96,6 +115,7 @@ class CastServer(
 
     override fun close() {
         runCatching { listener.close() }
+        synchronized(activeSockets) { activeSockets.clear() }
         synchronized(open) { open.toList() }.forEach { runCatching { it.close() } }
         threads.shutdownNow()
     }

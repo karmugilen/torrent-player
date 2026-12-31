@@ -56,6 +56,7 @@ class PlaybackProvider : ContentProvider() {
                 return descriptor
             }
             val id = entry.engineId ?: throw FileNotFoundException("Resume the download before playing")
+            EngineHost.ensureLibraryLoaded()
             val handle = app.engine.openPlayback(id, file.index)
             if (handle == 0L) throw FileNotFoundException("Cannot open torrent stream")
             val lease = app.playbackLeases.acquire(entry.key)
@@ -121,6 +122,7 @@ class PlaybackProvider : ContentProvider() {
                     ?: throw FileNotFoundException("Downloaded file is unavailable")
             }
             val id = entry.engineId ?: throw FileNotFoundException("Resume the download before playing")
+            EngineHost.ensureLibraryLoaded()
             val handle = app.engine.openPlayback(id, file.index)
             if (handle == 0L) throw FileNotFoundException("Cannot open torrent stream")
             val lease = app.playbackLeases.acquire(entry.key)

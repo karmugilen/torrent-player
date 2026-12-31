@@ -43,12 +43,12 @@ Page {
         ? win.inlineMedia.fileIndex : -1
 
     // The list header makes the player, so the page reaches it through this.
-    property var smallPlayer: null
+    property MpvPlayer smallPlayer: null
     // Keeps the place of the video playing in the picture, as the full player does; returns it in ms.
     function saveInline() {
         const media = win.inlineMedia
         if (playingFile < 0) return 0
-        const opened = smallPlayer !== null && smallPlayer.loaded && smallPlayer.duration > 0
+        const opened = !!smallPlayer && smallPlayer.loaded && smallPlayer.duration > 0
         const at = opened ? smallPlayer.position : (media.startMs || 0)
         const ended = opened && (smallPlayer.eof || at > smallPlayer.duration * 0.95)
         library.savePosition(torrentKey, media.fileIndex, ended ? smallPlayer.duration : at, opened ? smallPlayer.duration : -1)
@@ -334,26 +334,36 @@ Page {
                                 font.weight: Font.Bold
                                 color: win.line
                             }
-                            PlayerStats { id: inlineStats }
-                            MpvPlayer {
-                                id: inlinePlayer
-                                Component.onCompleted: page.smallPlayer = inlinePlayer
+                            Loader {
+                                id: inlineLoader
                                 anchors.fill: parent
-                                visible: poster.inlinePlaying
-                                // Bind source only while this page owns the inline session.
-                                startMs: poster.inlinePlaying ? (win.inlineMedia.startMs || 0) : 0
-                                source: poster.inlinePlaying ? (win.inlineMedia.url || "") : ""
-                                volume: inlineStats.volume
-                                muted: false
-                            }
-                            // YouTube-like chrome over the poster while playing inline.
-                            InlinePlayerChrome {
-                                anchors.fill: parent
-                                visible: poster.inlinePlaying
-                                player: inlinePlayer
-                                media: win.inlineMedia || ({})
-                                stats: inlineStats
-                                onExpandRequested: win.openFullPlayer()
+                                active: poster.inlinePlaying
+                                onActiveChanged: if (!active) page.smallPlayer = null
+                                onLoaded: page.smallPlayer = item ? item.player : null
+                                onItemChanged: page.smallPlayer = (active && item) ? item.player : null
+                                Component.onDestruction: page.smallPlayer = null
+                                sourceComponent: Item {
+                                    readonly property alias player: inlinePlayer
+                                    Component.onDestruction: if (page.smallPlayer === inlinePlayer) page.smallPlayer = null
+                                    PlayerStats { id: inlineStats }
+                                    MpvPlayer {
+                                        id: inlinePlayer
+                                        anchors.fill: parent
+                                        // Bind source only while this page owns the inline session.
+                                        startMs: poster.inlinePlaying ? (win.inlineMedia.startMs || 0) : 0
+                                        source: poster.inlinePlaying ? (win.inlineMedia.url || "") : ""
+                                        volume: inlineStats.volume
+                                        muted: false
+                                    }
+                                    // YouTube-like chrome over the poster while playing inline.
+                                    InlinePlayerChrome {
+                                        anchors.fill: parent
+                                        player: inlinePlayer
+                                        media: win.inlineMedia || ({})
+                                        stats: inlineStats
+                                        onExpandRequested: win.openFullPlayer()
+                                    }
+                                }
                             }
                             AbstractButton {
                                 id: bigPlay

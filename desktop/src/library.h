@@ -83,6 +83,8 @@ public:
         bool checking = false;
         bool configured = false;
         bool attaching = false;
+        bool polling = false;
+        qint64 lastPolledAt = 0;
         bool seeding = false;
         bool idleDropReady = false;
         int playbackReaders = 0;
@@ -100,6 +102,8 @@ public:
     // RAM cache size, idle drop and the active-transfer count go through these settings.
     // Without them the policy defaults apply.
     void setSettings(Settings *settings);
+    // Slows polling while the window is hidden in the tray or minimized.
+    void setBackgroundMode(bool background);
 
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
@@ -265,6 +269,8 @@ private:
     QSet<QString> m_idleDropped;       // engine ids already dropped for idling
     Settings *m_settings = nullptr;
     int m_activeTransfers = -1;
+    bool m_background = false;
+    bool m_statsPolling = false;
 };
 
 // Info hashes under engine/.boundary that are not in the library (for cache Clear).

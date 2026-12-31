@@ -369,10 +369,23 @@
     <string name="cast_none_found">No TV found. The TV must be on, on the same Wi-Fi, and support DLNA.</string>
     <string name="cast_playing_on">Playing on %1$s</string>
     <string name="cast_stop">Stop playing on %1$s</string>
+    <string name="cast_watch_here">Watch here</string>
+    <string name="cast_disconnect">Disconnect</string>
+    <string name="cast_tv_only">TV only</string>
+    <string name="cast_phone_sound">Phone sound</string>
+    <string name="cast_phone_muted">Phone muted</string>
+    <string name="cast_watch_on_phone_too">Watch on phone too</string>
+    <string name="cast_tv_only_battery">TV only (save battery)</string>
+    <string name="cast_disconnect_play_phone">Disconnect &amp; play on phone</string>
     <string name="cast_no_wifi">Connect to the same Wi-Fi as the TV first.</string>
     <string name="cast_lost">Lost the connection to %1$s.</string>
     <string name="cast_cannot_play">%1$s could not play this video. It may not support the format.</string>
     <string name="cast_not_this_video">This video cannot be played on a TV.</string>
+    <string name="cast_exit_title">Still playing on %1$s</string>
+    <string name="cast_exit_body">Closing the player stops the stream on your TV.</string>
+    <string name="cast_exit_play_on_phone">Play on phone</string>
+    <string name="cast_exit_stop_and_exit">Stop TV &amp; exit</string>
+    <string name="cast_exit_cancel">Cancel</string>
 
     <string name="home_preview_waiting">Finding video details…</string>
     <string name="home_preview_preparing">Preparing preview…</string>

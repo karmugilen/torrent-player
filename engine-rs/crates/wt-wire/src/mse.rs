@@ -82,8 +82,10 @@ impl Rc4 {
     }
 }
 
-fn prime_p() -> BigUint {
-    BigUint::parse_bytes(PRIME_HEX.as_bytes(), 16).unwrap()
+fn prime_p() -> &'static BigUint {
+    static PRIME_P: std::sync::LazyLock<BigUint> =
+        std::sync::LazyLock::new(|| BigUint::parse_bytes(PRIME_HEX.as_bytes(), 16).unwrap());
+    &PRIME_P
 }
 
 fn sha1_hash(parts: &[&[u8]]) -> [u8; 20] {
@@ -275,7 +277,7 @@ pub async fn initiate_handshake<S: AsyncRead + AsyncWrite + Unpin>(
         (x, pad)
     };
     let x_a = BigUint::from_bytes_be(&x_bytes);
-    let y_a = g.modpow(&x_a, &p);
+    let y_a = g.modpow(&x_a, p);
     let y_a_bytes = pad_to_96(&y_a);
 
     // Send Y_A + PadA
@@ -289,7 +291,7 @@ pub async fn initiate_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     let y_b = BigUint::from_bytes_be(&y_b_bytes);
 
     // Compute S
-    let s = y_b.modpow(&x_a, &p);
+    let s = y_b.modpow(&x_a, p);
     let s_bytes = pad_to_96(&s);
 
     // Send HASH('req1', S)
@@ -401,7 +403,7 @@ where
         (x, pad)
     };
     let x_b = BigUint::from_bytes_be(&x_bytes);
-    let y_b = g.modpow(&x_b, &p);
+    let y_b = g.modpow(&x_b, p);
     let y_b_bytes = pad_to_96(&y_b);
 
     // Send Y_B + PadB
@@ -410,7 +412,7 @@ where
     stream.flush().await?;
 
     // Compute S
-    let s = y_a.modpow(&x_b, &p);
+    let s = y_a.modpow(&x_b, p);
     let s_bytes = pad_to_96(&s);
 
     // Synchronize on HASH('req1', S) (20 bytes)
@@ -559,14 +561,14 @@ where
             (x, pad)
         };
         let x_b = BigUint::from_bytes_be(&x_bytes);
-        let y_b = g.modpow(&x_b, &p);
+        let y_b = g.modpow(&x_b, p);
         let y_b_bytes = pad_to_96(&y_b);
 
         stream.write_all(&y_b_bytes).await?;
         stream.write_all(&pad_b).await?;
         stream.flush().await?;
 
-        let s = y_a_biguint.modpow(&x_b, &p);
+        let s = y_a_biguint.modpow(&x_b, p);
         let s_bytes = pad_to_96(&s);
 
         let req1_hash = sha1_hash(&[b"req1", &s_bytes]);

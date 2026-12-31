@@ -10,12 +10,20 @@ import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
+import org.xml.sax.SAXException
 
 /** A TV (UPnP media renderer) on this Wi-Fi; [control] is its AVTransport address. */
-data class DlnaTv(val name: String, val address: InetAddress, val control: URL)
+data class DlnaTv(
+    val name: String,
+    val address: InetAddress,
+    val control: URL,
+    val serviceType: String = Dlna.AV_TRANSPORT,
+)
 
 /** What a TV reports while it plays; times in seconds, null when it does not say. */
 data class DlnaStatus(val state: String, val position: Double?, val duration: Double?)
@@ -30,26 +38,43 @@ class DlnaException(message: String) : IOException(message)
  */
 class Dlna(private val sockets: SocketFactory = SocketFactory.getDefault()) {
 
-    /** Ask the network for TVs for [millis]; [found] gets each once, on this thread. */
+    /** Ask the network for TVs for [millis]; [found] gets each once (may be called from worker threads). */
     fun discover(socket: DatagramSocket, millis: Int = 4_000, found: (DlnaTv) -> Unit) {
         val group = InetSocketAddress(InetAddress.getByName("239.255.255.250"), 1900)
-        fun ask() = searchMessage().toByteArray().let { runCatching { socket.send(DatagramPacket(it, it.size, group)) } }
+        fun ask() {
+            for (st in listOf(AV_TRANSPORT, MEDIA_RENDERER)) {
+                val data = searchMessage(st).toByteArray()
+                runCatching { socket.send(DatagramPacket(data, data.size, group)) }
+            }
+        }
         val seen = HashSet<String>()
-        val end = System.nanoTime() + millis * 1_000_000L
-        var again = System.nanoTime() + 1_000_000_000L
-        ask()
-        val buffer = ByteArray(4096)
-        while (true) {
-            val left = (end - System.nanoTime()) / 1_000_000
-            if (left <= 0) return
-            // UDP gets lost on busy Wi-Fi: ask a second time.
-            if (System.nanoTime() > again) { ask(); again = Long.MAX_VALUE }
-            socket.soTimeout = left.coerceIn(1, 500).toInt()
-            val packet = DatagramPacket(buffer, buffer.size)
-            try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue }
-            val location = location(String(packet.data, 0, packet.length)) ?: continue
-            if (!seen.add(location)) continue
-            runCatching { describe(URL(location), packet.address) }.getOrNull()?.let(found)
+        val pool = Executors.newFixedThreadPool(8) { r ->
+            Thread(r, "dlna-describe").apply { isDaemon = true }
+        }
+        try {
+            val end = System.nanoTime() + millis * 1_000_000L
+            var again = System.nanoTime() + 1_000_000_000L
+            ask()
+            val buffer = ByteArray(4096)
+            while (true) {
+                val left = (end - System.nanoTime()) / 1_000_000
+                if (left <= 0) break
+                // UDP gets lost on busy Wi-Fi: ask a second time.
+                if (System.nanoTime() > again) { ask(); again = Long.MAX_VALUE }
+                socket.soTimeout = left.coerceIn(1, 500).toInt()
+                val packet = DatagramPacket(buffer, buffer.size)
+                try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue }
+                val location = location(String(packet.data, 0, packet.length)) ?: continue
+                if (!seen.add(location)) continue
+                val from = packet.address
+                pool.execute {
+                    runCatching { describe(URL(location), from) }.getOrNull()?.let(found)
+                }
+            }
+            pool.shutdown()
+            runCatching { pool.awaitTermination(2_000, TimeUnit.MILLISECONDS) }
+        } finally {
+            pool.shutdownNow()
         }
     }
 
@@ -78,8 +103,8 @@ class Dlna(private val sockets: SocketFactory = SocketFactory.getDefault()) {
     private fun call(tv: DlnaTv, action: String, vararg values: Pair<String, String>): Element {
         val (code, body) = http("POST", tv.control, mapOf(
             "Content-Type" to "text/xml; charset=\"utf-8\"",
-            "SOAPACTION" to "\"$AV_TRANSPORT#$action\"",
-        ), soap(action, *values).toByteArray())
+            "SOAPACTION" to "\"${tv.serviceType}#$action\"",
+        ), soap(action, *values, serviceType = tv.serviceType).toByteArray())
         if (code == 200) return parse(body)
         val said = runCatching { parse(body).text("errorDescription") }.getOrNull()
         throw DlnaException(said?.takeIf { it.isNotBlank() } ?: "The TV answered $action with error $code")
@@ -97,18 +122,20 @@ class Dlna(private val sockets: SocketFactory = SocketFactory.getDefault()) {
                 append("\r\n")
             }
             socket.getOutputStream().apply { write(head.toByteArray() + (body ?: ByteArray(0))); flush() }
-            return readReply(socket.getInputStream())
+            return readReply(socket.getInputStream().buffered())
         }
     }
 
     companion object {
         const val AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:1"
+        const val MEDIA_RENDERER = "urn:schemas-upnp-org:device:MediaRenderer:1"
         /** Seekable by byte range, served as a stream; TVs refuse to seek without it. */
         const val FEATURES = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
         private const val MAX_REPLY = 512 * 1024
 
-        fun searchMessage() = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n" +
-            "MX: 2\r\nST: $AV_TRANSPORT\r\n\r\n"
+        fun searchMessage(st: String = AV_TRANSPORT) =
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n" +
+                "MX: 2\r\nST: $st\r\n\r\n"
 
         fun location(reply: String): String? = reply.lineSequence()
             .firstOrNull { it.startsWith("location:", ignoreCase = true) }
@@ -116,19 +143,19 @@ class Dlna(private val sockets: SocketFactory = SocketFactory.getDefault()) {
 
         fun parseDevice(xml: String, base: URL, from: InetAddress): DlnaTv? {
             val root = parse(xml)
-            val services = root.getElementsByTagName("service")
-            val service = (0 until services.length).map { services.item(it) as Element }
+            val service = root.findElements("service")
                 .firstOrNull { it.text("serviceType")?.startsWith("urn:schemas-upnp-org:service:AVTransport:") == true } ?: return null
+            val serviceType = service.text("serviceType")?.takeIf { it.isNotBlank() } ?: AV_TRANSPORT
             val at = root.text("URLBase")?.takeIf { it.isNotBlank() } ?: base.toString()
             val control = URL(URI(at).resolve(service.text("controlURL") ?: return null).toString())
             // Never send commands anywhere but to the device that answered.
             if (control.protocol != "http" || InetAddress.getByName(control.host) != from) return null
-            return DlnaTv(root.text("friendlyName")?.ifBlank { null } ?: from.hostAddress.orEmpty(), from, control)
+            return DlnaTv(root.text("friendlyName")?.ifBlank { null } ?: from.hostAddress.orEmpty(), from, control, serviceType)
         }
 
-        fun soap(action: String, vararg values: Pair<String, String>) =
+        fun soap(action: String, vararg values: Pair<String, String>, serviceType: String = AV_TRANSPORT) =
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
-                "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:$action xmlns:u=\"$AV_TRANSPORT\">" +
+                "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:$action xmlns:u=\"$serviceType\">" +
                 "<InstanceID>0</InstanceID>" + values.joinToString("") { (k, v) -> "<$k>${escape(v)}</$k>" } +
                 "</u:$action></s:Body></s:Envelope>"
 
@@ -161,18 +188,39 @@ class Dlna(private val sockets: SocketFactory = SocketFactory.getDefault()) {
         private fun parse(xml: String): Element {
             // No document type: that is where XML can point at other files.
             if (xml.contains("<!DOCTYPE", ignoreCase = true)) throw DlnaException("Unexpected reply from the TV")
-            return DocumentBuilderFactory.newInstance().newDocumentBuilder()
-                .parse(xml.trim().byteInputStream()).documentElement
+            val clean = xml.trim().trimStart('\uFEFF').trim()
+            fun parseWith(namespaceAware: Boolean): Element {
+                val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = namespaceAware }
+                return factory.newDocumentBuilder()
+                    .parse(clean.byteInputStream()).documentElement
+            }
+            return try {
+                parseWith(true)
+            } catch (_: SAXException) {
+                parseWith(false)
+            }
         }
 
-        private fun Element.text(tag: String): String? = getElementsByTagName(tag).item(0)?.textContent?.trim()
+        private fun Element.findElements(tag: String): List<Element> {
+            val byNs = getElementsByTagNameNS("*", tag)
+            if (byNs.length > 0) return (0 until byNs.length).map { byNs.item(it) as Element }
+            val all = getElementsByTagName("*")
+            return (0 until all.length).mapNotNull { i ->
+                val el = all.item(i) as? Element ?: return@mapNotNull null
+                val name = el.tagName
+                if (name == tag || name.endsWith(":$tag")) el else null
+            }
+        }
+
+        private fun Element.text(tag: String): String? = findElements(tag).firstOrNull()?.textContent?.trim()
 
         internal fun readReply(input: InputStream): Pair<Int, String> {
-            val code = line(input).split(' ').getOrNull(1)?.toIntOrNull() ?: throw DlnaException("Unexpected reply from the TV")
+            val buffered = input.buffered()
+            val code = line(buffered).split(' ').getOrNull(1)?.toIntOrNull() ?: throw DlnaException("Unexpected reply from the TV")
             var length = -1L
             var chunked = false
             while (true) {
-                val header = line(input)
+                val header = line(buffered)
                 if (header.isEmpty()) break
                 val value = header.substringAfter(':').trim()
                 if (header.startsWith("content-length:", true)) length = value.toLongOrNull() ?: -1
@@ -184,17 +232,17 @@ class Dlna(private val sockets: SocketFactory = SocketFactory.getDefault()) {
                 val part = ByteArray(8192)
                 var left = count
                 while (left > 0) {
-                    val n = input.read(part, 0, minOf(left, part.size.toLong()).toInt())
+                    val n = buffered.read(part, 0, minOf(left, part.size.toLong()).toInt())
                     if (n < 0) return
                     out.write(part, 0, n); left -= n
                 }
             }
             if (chunked) while (true) {
-                val size = line(input).substringBefore(';').trim().toLongOrNull(16) ?: break
+                val size = line(buffered).substringBefore(';').trim().toLongOrNull(16) ?: break
                 if (size <= 0) break
-                copy(size); line(input)
+                copy(size); line(buffered)
             } else if (length >= 0) copy(length) else {
-                while (true) { val b = input.read(); if (b < 0) break; if (out.size() >= MAX_REPLY) throw DlnaException("Reply from the TV is too long"); out.write(b) }
+                while (true) { val b = buffered.read(); if (b < 0) break; if (out.size() >= MAX_REPLY) throw DlnaException("Reply from the TV is too long"); out.write(b) }
             }
             return code to out.toString("UTF-8")
         }

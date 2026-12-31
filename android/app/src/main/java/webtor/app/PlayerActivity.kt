@@ -40,7 +40,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -113,6 +117,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.offset
@@ -342,15 +347,27 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
+    private val castExitDialog = mutableStateOf(false)
+
+    private fun confirmExit() {
+        if (!isTv && pageMode) (application as WebtorApp).session.closeFiles()
+        close()
+    }
+
     /** Back: fullscreen goes back to the page; the page closes the video and goes to the library. */
     private fun back() {
-        if (isTv || !pageMode) return close()
+        if (isTv || !pageMode) {
+            if (cast.tv.value != null) { castExitDialog.value = true; return }
+            return close()
+        }
         if (isTablet() && isLandscape()) {
             if (tabletFullscreen.value) { tabletFullscreen.value = false; return }
+            if (cast.tv.value != null) { castExitDialog.value = true; return }
             (application as WebtorApp).session.closeFiles()
             return close()
         }
         if (isLandscape()) { setFullscreen(false); return }
+        if (cast.tv.value != null) { castExitDialog.value = true; return }
         // The page and the video leave together, like leaving a detail page.
         (application as WebtorApp).session.closeFiles()
         close()
@@ -380,7 +397,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     private val waits = mutableStateOf(PlaybackGate.View())
     private val gate = PlaybackGate { waits.value = it }
     private fun obey(commands: List<PlaybackGate.Command>?) = commands?.forEach { c ->
-        if (casting && c == PlaybackGate.Command.PLAY) return@forEach
+        if (casting && !castPhoneWatch.value && c == PlaybackGate.Command.PLAY) return@forEach
+        if (casting && castPhoneWatch.value && c == PlaybackGate.Command.PLAY && paused.value) return@forEach
         mpvSend { MPVLib.setPropertyBoolean("pause", c == PlaybackGate.Command.PAUSE) }
     }
     private var lengthReported: Uri? = null
@@ -394,46 +412,129 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
     private val playlistPos = mutableIntStateOf(0)
 
-    // ---- Casting: this screen becomes the TV's remote, mpv waits paused ----
+    // ---- Casting: this screen becomes the TV's remote, mpv waits paused (or mirrors in Dual Watch) ----
 
     private val cast by lazy {
         TvCast(applicationContext, lifecycleScope, onStatus = { status ->
             status.position?.let { position.doubleValue = it }
             status.duration?.let { duration.doubleValue = it }
             val stopped = status.state != "PLAYING"
-            if (paused.value != stopped) { paused.value = stopped; updateMediaSessionState() }
+            if (paused.value != stopped) {
+                paused.value = stopped
+                if (castPhoneWatch.value) {
+                    mpvSend { MPVLib.setPropertyBoolean("pause", stopped) }
+                    if (!stopped && !castPhoneMuted.value) requestAudioFocus() else abandonAudioFocus()
+                }
+                updateMediaSessionState()
+            }
         }, onEnded = ::onEpisodeEnd, onLost = { why ->
-            leaveCast()
+            leaveCast(resumeOnPhone = false)
             why?.let { android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_LONG).show() }
         })
     }
     /** Also read from mpv's own thread. */
     @Volatile private var casting = false
+    private val castPhoneWatch = mutableStateOf(false)
+    private val castPhoneMuted = mutableStateOf(true)
+    private var castLease: AutoCloseable? = null
 
     private fun startCast(tv: DlnaTv, from: Double = position.doubleValue) {
         val item = items.getOrNull(playlistPos.intValue) ?: return
-        val file = fileOf(item)?.second
+        val target = fileOf(item)
+        val entry = target?.first
+        val file = target?.second
         if (file == null || file.length <= 0) {
             android.widget.Toast.makeText(this, getString(R.string.cast_not_this_video), android.widget.Toast.LENGTH_LONG).show()
             return
         }
+        val nextLease = entry?.let { (application as WebtorApp).playbackLeases.acquire(it.key) }
+        castLease?.close()
+        castLease = nextLease
         casting = true
-        mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+        castPhoneWatch.value = false
+        castPhoneMuted.value = true
+        resumeAfterFocusLoss = false
+        mpvSend {
+            MPVLib.setPropertyBoolean("pause", true)
+            MPVLib.setPropertyBoolean("mute", true)
+        }
         abandonAudioFocus()
         paused.value = false
-        cast.play(tv, TvCast.Video(item.uri, item.name, file.length, mimeFor(file.name)), from)
+        val knownDuration = duration.doubleValue.takeIf { it > 0 }
+            ?: file.playbackDurationMs.takeIf { it > 0 }?.div(1000.0)
+        cast.play(tv, TvCast.Video(item.uri, item.name, file.length, mimeFor(file.name), knownDuration), from)
+        updateMediaSessionState()
         updatePip()
     }
 
-    /** Back to the phone: paused, at the place the TV had reached. */
-    private fun leaveCast() {
+    private fun setCastPhoneWatch(watch: Boolean) {
         if (!casting) return
-        casting = false
-        savePosition()
-        paused.value = true
+        if (watch) {
+            castPhoneWatch.value = true
+            val at = position.doubleValue
+            val muted = castPhoneMuted.value
+            val isPaused = paused.value
+            mpvSend {
+                if (at > 0) {
+                    MPVLib.command(arrayOf("seek", "%.3f".format(java.util.Locale.ROOT, at), "absolute+keyframes"))
+                }
+                MPVLib.setPropertyBoolean("mute", muted)
+                MPVLib.setPropertyBoolean("pause", isPaused)
+            }
+            if (!muted && !isPaused) requestAudioFocus() else abandonAudioFocus()
+        } else {
+            castPhoneWatch.value = false
+            resumeAfterFocusLoss = false
+            mpvSend {
+                MPVLib.setPropertyBoolean("pause", true)
+                MPVLib.setPropertyBoolean("mute", true)
+            }
+            abandonAudioFocus()
+        }
+    }
+
+    private fun toggleCastPhoneMute() {
+        if (!casting) return
+        val muted = !castPhoneMuted.value
+        castPhoneMuted.value = muted
+        mpvSend { MPVLib.setPropertyBoolean("mute", muted) }
+        if (!muted && castPhoneWatch.value && !paused.value) {
+            requestAudioFocus()
+        } else if (muted) {
+            resumeAfterFocusLoss = false
+            abandonAudioFocus()
+        }
+    }
+
+    /** Back to the phone: either resume regularly where the TV was or stay paused. */
+    private fun leaveCast(resumeOnPhone: Boolean) {
+        castExitDialog.value = false
+        castLease?.close()
+        castLease = null
+        if (!casting) return
+        val wasDualWatch = castPhoneWatch.value
+        val wasPlaying = !paused.value
         val at = position.doubleValue
-        mpvSend { MPVLib.setPropertyBoolean("pause", true) }
-        if (at > 0) seekTo(at)
+        casting = false
+        castPhoneWatch.value = false
+        castPhoneMuted.value = true
+        savePosition()
+        mpvSend { MPVLib.setPropertyBoolean("mute", false) }
+        if (resumeOnPhone && wasPlaying) {
+            if (at > 0 && !wasDualWatch) {
+                gate.seekRequested()
+                mpvSend {
+                    MPVLib.command(arrayOf("seek", "%.3f".format(java.util.Locale.ROOT, at), "absolute+keyframes"))
+                }
+            }
+            paused.value = false
+            requestAudioFocus()
+            mpvSend { MPVLib.setPropertyBoolean("pause", false) }
+        } else {
+            paused.value = true
+            mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+            if (at > 0 && !wasDualWatch) seekTo(at)
+        }
         updateMediaSessionState()
         updatePip()
     }
@@ -486,8 +587,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
         readIntent(intent)
         if (isFinishing) return // no video to play
-        startMpv()
         initMediaSessionAndAudioFocus()
+        startMpv()
         androidx.core.content.ContextCompat.registerReceiver(this, pipReceiver, android.content.IntentFilter(pipAction),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         androidx.core.content.ContextCompat.registerReceiver(
@@ -580,6 +681,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                     } },
                                     onBack = ::back,
                                     compact = !full,
+                                    tabletSplit = tabletSplit,
                                 ) }
                             }
                             if (!full) {
@@ -665,6 +767,24 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                 }
                             }
                         }
+                    }
+                    val activeCastTv = cast.tv.value
+                    if (castExitDialog.value && activeCastTv != null) {
+                        CastExitDialog(
+                            tvName = activeCastTv.name,
+                            onPlayOnPhone = {
+                                castExitDialog.value = false
+                                cast.stop()
+                                leaveCast(resumeOnPhone = true)
+                            },
+                            onStopAndExit = {
+                                castExitDialog.value = false
+                                cast.stop()
+                                leaveCast(resumeOnPhone = false)
+                                confirmExit()
+                            },
+                            onDismiss = { castExitDialog.value = false },
+                        )
                     }
                 }
             }
@@ -903,7 +1023,15 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     override fun eventProperty(property: String, value: Boolean) {
         if (!alive) return
         when (property) {
-            "pause" -> if (!casting) {
+            "pause" -> if (casting) {
+                if (!castPhoneWatch.value && !value) {
+                    mpvSend {
+                        MPVLib.setPropertyBoolean("pause", true)
+                        MPVLib.setPropertyBoolean("mute", true)
+                    }
+                    runOnUiThread { abandonAudioFocus() }
+                }
+            } else {
                 paused.value = value
                 runOnUiThread {
                     if (!value) requestAudioFocus() else abandonAudioFocus()
@@ -1051,8 +1179,13 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     fun togglePause() {
         if (casting) {
-            if (paused.value) cast.resume() else cast.pause()
-            paused.value = !paused.value
+            val nextPaused = !paused.value
+            if (nextPaused) cast.pause() else cast.resume()
+            paused.value = nextPaused
+            if (castPhoneWatch.value) {
+                mpvSend { MPVLib.setPropertyBoolean("pause", nextPaused) }
+                if (!nextPaused && !castPhoneMuted.value) requestAudioFocus() else abandonAudioFocus()
+            }
             updateMediaSessionState()
             return
         }
@@ -1075,7 +1208,15 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }.getOrDefault(false)
 
     fun seekTo(seconds: Double) {
-        if (casting) { position.doubleValue = seconds; cast.seek(seconds); updateMediaSessionState(); return }
+        if (casting) {
+            position.doubleValue = seconds
+            cast.seek(seconds)
+            if (castPhoneWatch.value) {
+                mpvSend { MPVLib.command(arrayOf("seek", "%.3f".format(java.util.Locale.ROOT, seconds), "absolute+keyframes")) }
+            }
+            updateMediaSessionState()
+            return
+        }
         gate.seekRequested()
         mpvSend { MPVLib.command(arrayOf("seek", "%.3f".format(java.util.Locale.ROOT, seconds), "absolute+keyframes")) }
         updateMediaSessionState()
@@ -1137,11 +1278,25 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         gate.switching()
         updateMediaSessionMetadata()
         updateMediaSessionState()
+        val keepPhoneWatch = casting && castPhoneWatch.value
+        val keepPhoneMuted = castPhoneMuted.value
         mpvSend {
             MPVLib.setPropertyString("start", start?.let { "%.3f".format(java.util.Locale.ROOT, it) } ?: "none")
             MPVLib.command(arrayOf("loadfile", mpvPath(item.uri), "replace"))
+            if (casting && !keepPhoneWatch) {
+                MPVLib.setPropertyBoolean("pause", true)
+                MPVLib.setPropertyBoolean("mute", true)
+            }
         }
-        if (casting) cast.tv.value?.let { startCast(it, start ?: 0.0) }
+        if (casting) {
+            cast.tv.value?.let { tv ->
+                startCast(tv, start ?: 0.0)
+                if (keepPhoneWatch) {
+                    castPhoneMuted.value = keepPhoneMuted
+                    setCastPhoneWatch(true)
+                }
+            }
+        }
     }
 
     /** End of an episode: keep it as watched, then the Up next card, or close after the last one. */
@@ -1185,6 +1340,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
                 resumeAfterFocusLoss = false
+                if (casting) {
+                    if (castPhoneWatch.value && !castPhoneMuted.value) {
+                        castPhoneMuted.value = true
+                        mpvSend { MPVLib.setPropertyBoolean("mute", true) }
+                        abandonAudioFocus()
+                    }
+                    return
+                }
                 gate.stopped()
                 mpvSend { MPVLib.setPropertyBoolean("pause", true) }
             }
@@ -1195,16 +1358,34 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 resumeAfterFocusLoss = false
+                if (casting) {
+                    if (castPhoneWatch.value && !castPhoneMuted.value) {
+                        castPhoneMuted.value = true
+                        mpvSend { MPVLib.setPropertyBoolean("mute", true) }
+                        abandonAudioFocus()
+                    }
+                    return@OnAudioFocusChangeListener
+                }
                 gate.stopped()
                 mpvSend { MPVLib.setPropertyBoolean("pause", true) }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (casting) {
+                    resumeAfterFocusLoss = false
+                    if (castPhoneWatch.value && !castPhoneMuted.value) {
+                        castPhoneMuted.value = true
+                        mpvSend { MPVLib.setPropertyBoolean("mute", true) }
+                        abandonAudioFocus()
+                    }
+                    return@OnAudioFocusChangeListener
+                }
                 resumeAfterFocusLoss = !paused.value
                 gate.stopped()
                 mpvSend { MPVLib.setPropertyBoolean("pause", true) }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                val shouldResume = resumeAfterFocusLoss && activityStarted && !finishing
+                val shouldResume = resumeAfterFocusLoss && activityStarted && !finishing &&
+                    (!casting || (castPhoneWatch.value && !castPhoneMuted.value))
                 resumeAfterFocusLoss = false
                 if (shouldResume) {
                     mpvSend { MPVLib.setPropertyBoolean("pause", false) }
@@ -1513,7 +1694,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         resumeAfterFocusLoss = false
         abandonAudioFocus()
         gate.stopped()
-        if (!isFinishing) mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+        if (casting) {
+            if (castPhoneWatch.value) setCastPhoneWatch(false)
+            else if (!isFinishing) mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+        } else if (!isFinishing) {
+            mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+        }
     }
 
     override fun finish() {
@@ -1528,7 +1714,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                 putExtra("webtor_builtin", true)
             })
         }
-        if (casting) { casting = false; cast.stop() }
+        castLease?.close()
+        castLease = null
+        if (casting) {
+            casting = false
+            castPhoneWatch.value = false
+            castPhoneMuted.value = true
+            cast.stop()
+        }
         teardown() // free the player now, not later in onDestroy
         super.finish()
         // No video and no small window left on this torrent: Direct Play stops downloading.
@@ -1556,6 +1749,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         getSystemService(android.hardware.display.DisplayManager::class.java).unregisterDisplayListener(screenTurned)
         runCatching { unregisterReceiver(becomingNoisyReceiver) }
         abandonAudioFocus()
+        castLease?.close()
+        castLease = null
         runCatching { mediaSession?.isActive = false; mediaSession?.release() }
         mediaSession = null
         teardown()
@@ -1748,7 +1943,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun PlayerScreen(surface: (Context) -> SurfaceView, onBack: () -> Unit, compact: Boolean = false) {
+    private fun PlayerScreen(
+        surface: (Context) -> SurfaceView,
+        onBack: () -> Unit,
+        compact: Boolean = false,
+        tabletSplit: Boolean = false,
+    ) {
         val tv = LocalIsTv.current
         var controls by remember { mutableStateOf(true) }
         var touchTick by remember { mutableIntStateOf(0) }
@@ -1798,17 +1998,26 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         LaunchedEffect(compact, nextCard.value) { if (locked && (compact || nextCard.value != null)) unlockTouch() }
         var guide by remember { mutableStateOf(!tv && !GestureGuide.seen(this@PlayerActivity)) }
+        val isCasting = cast.tv.value != null
+        val phoneWatch by castPhoneWatch
+        val phoneMuted by castPhoneMuted
         // Opening a file also holds mpv paused; the screen stays on for that.
-        LaunchedEffect(isPaused, wait.waitingForLength) {
-            // Paused: the screen may turn off after the phone's own timeout.
-            if (isPaused && !wait.waitingForLength) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // While casting to a TV without watching on the phone, let the phone screen sleep normally.
+        LaunchedEffect(isPaused, wait.waitingForLength, isCasting, phoneWatch) {
+            val keepScreenOn = (!isCasting || phoneWatch) && (!isPaused || wait.waitingForLength)
+            if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
         BackHandler(onBack = onBack)
         BackHandler(enabled = locked) { lockNudge++ }
-        LaunchedEffect(controls, touchTick, isPaused, sliderDragging, trackSheet) {
-            if (controls && !isPaused && !sliderDragging && trackSheet == null && !casting) { delay(3500); controls = false }
+        BackHandler(enabled = trackSheet != null) { trackSheet = null; controls = true; touchTick++ }
+        BackHandler(enabled = nextCard.value != null) { nextCard.value = null; controls = true; touchTick++ }
+        LaunchedEffect(controls, touchTick, isPaused, sliderDragging, trackSheet, isCasting, phoneWatch) {
+            if (controls && !isPaused && !sliderDragging && trackSheet == null && (!isCasting || phoneWatch)) {
+                delay(3500)
+                controls = false
+            }
         }
         LaunchedEffect(pendingSeek) { if (pendingSeek != null) { delay(4000); pendingSeek = null } }
         LaunchedEffect(pos, isBuffering) {
@@ -1819,10 +2028,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         LaunchedEffect(controls) { controlsVisible = controls }
         val currentPlaylistPos by playlistPos
+        val pipNow by inPip
         // The piece list is the costly part and only a drag needs it fresh: read it as a drag
         // starts and every second during it, otherwise now and then.
         val dragging = scrubOrigin != null || sliderDragging
-        LaunchedEffect(controls, currentPlaylistPos, dragging) {
+        LaunchedEffect(controls, currentPlaylistPos, dragging, pipNow) {
+            if (pipNow) return@LaunchedEffect
             var round = 0
             while (true) {
                 val withPieces = dragging || !controls || round % 3 == 0
@@ -1901,8 +2112,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         Key.MediaPrevious -> { previous(); true }
                         Key.Captions, Key.C -> { trackSheet = "sub"; controls = false; true }
                         else -> {
-                            if (trackSheet != null || nextCard.value != null) {
-                                false
+                            if (trackSheet != null) {
+                                if (ev.key == Key.Escape) { trackSheet = null; controls = true; touchTick++; true }
+                                else false
+                            } else if (nextCard.value != null) {
+                                if (ev.key == Key.Escape) { nextCard.value = null; controls = true; touchTick++; true }
+                                else false
                             } else if (!controls) {
                                 when (ev.key) {
                                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
@@ -2004,7 +2219,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             fun finish(apply: Boolean) {
                                 if (mode == Drag.SEEK) {
                                     if (apply) { pendingSeek = target; seekTo(target) }
-                                    if (!wasPaused) mpvSend { MPVLib.setPropertyBoolean("pause", false) }
+                                    if (!wasPaused && (!casting || castPhoneWatch.value)) {
+                                        mpvSend { MPVLib.setPropertyBoolean("pause", false) }
+                                    }
                                 }
                                 if (mode != Drag.NONE) { endScrub(); popupLevel = null }
                             }
@@ -2035,7 +2252,9 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                         Drag.SEEK -> {
                                             origin = pos; target = pos
                                             wasPaused = paused.value
-                                            if (!wasPaused) mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+                                            if (!wasPaused && (!casting || castPhoneWatch.value)) {
+                                                mpvSend { MPVLib.setPropertyBoolean("pause", true) }
+                                            }
                                             controls = true; touchTick++ // show the bar while swiping
                                         }
                                         else -> {}
@@ -2097,13 +2316,63 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             }
 
             // The phone's own picture stands still while a TV plays: say where the video is instead.
-            if (!inPip.value) cast.tv.value?.let { on ->
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)), contentAlignment = Alignment.TopCenter) {
-                    Row(Modifier.padding(top = if (compact) 52.dp else 92.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.CastConnected, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.cast_playing_on, on.name), color = Color.White,
-                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!inPip.value && !phoneWatch) cast.tv.value?.let { on ->
+                val compactOverlayWithControls = compact && controls
+                Box(
+                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)),
+                    contentAlignment = if (compact && !controls) Alignment.Center else Alignment.TopCenter,
+                ) {
+                    if (compactOverlayWithControls) {
+                        Row(
+                            Modifier.padding(top = 46.dp, start = 12.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.CastConnected, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text(
+                                stringResource(R.string.cast_playing_on, on.name),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            CastPill(Icons.Filled.Smartphone, stringResource(R.string.cast_watch_here), {
+                                setCastPhoneWatch(true); touchTick++
+                            }, compact = true, containerColor = Color.White.copy(alpha = 0.24f))
+                            CastPill(Icons.Filled.Close, stringResource(R.string.cast_disconnect), {
+                                cast.stop(); leaveCast(resumeOnPhone = true); touchTick++
+                            }, compact = true, containerColor = Color.White.copy(alpha = 0.14f))
+                        }
+                    } else {
+                        Column(
+                            Modifier.padding(top = if (compact) 0.dp else 72.dp, start = 16.dp, end = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.CastConnected, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    stringResource(R.string.cast_playing_on, on.name),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CastPill(Icons.Filled.Smartphone, stringResource(R.string.cast_watch_here), {
+                                    setCastPhoneWatch(true); touchTick++
+                                }, compact = compact, containerColor = Color.White.copy(alpha = 0.24f))
+                                CastPill(Icons.Filled.Close, stringResource(R.string.cast_disconnect), {
+                                    cast.stop(); leaveCast(resumeOnPhone = true); touchTick++
+                                }, compact = compact, containerColor = Color.White.copy(alpha = 0.14f))
+                            }
+                        }
                     }
                 }
             }
@@ -2116,56 +2385,86 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     Box(Modifier.fillMaxWidth().height(if (compact) 80.dp else 170.dp).align(Alignment.BottomCenter)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)))))
 
-                    // Top: back and title only.
-                    Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else if (tv) 40.dp else 24.dp, vertical = if (compact) 0.dp else if (tv) 18.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onBack, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
-                            if (compact || pageMode) Icon(Icons.Filled.KeyboardArrowDown, stringResource(if (compact) R.string.action_back else R.string.player_exit_fullscreen),
-                                tint = Color.White, modifier = Modifier.size(30.dp))
-                            else Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back), tint = Color.White, modifier = Modifier.size(iconSize))
+                    // Top: back, title, and optional Dual Watch status pills.
+                    Column(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else if (tv) 40.dp else 24.dp, vertical = if (compact) 0.dp else if (tv) 18.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onBack, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
+                                if (compact || pageMode) Icon(Icons.Filled.KeyboardArrowDown, stringResource(if (compact) R.string.action_back else R.string.player_exit_fullscreen),
+                                    tint = Color.White, modifier = Modifier.size(30.dp))
+                                else Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back), tint = Color.White, modifier = Modifier.size(iconSize))
+                            }
+                            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                if (!compact) Text(episodeTitle(title.value), color = Color.White, style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                // Downloads show progress; Direct Play keeps video in RAM, so a percentage means nothing there.
+                                val lead = if (directPlay.value) stringResource(R.string.player_direct_play_ram) else fileDone.value?.let { stringResource(R.string.player_downloaded_pct, it.toString()) }
+                                val info = listOfNotNull(lead, swarm.value).joinToString("  ·  ")
+                                if (info.isNotEmpty()) Text(info, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (!tv) IconButton(onClick = { trackSheet = "cast"; controls = false }) {
+                                Icon(if (cast.tv.value != null) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                                    stringResource(R.string.cast_title), tint = Color.White, modifier = Modifier.size(iconSize))
+                            }
+                            IconButton(onClick = { trackSheet = "audio"; controls = false }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
+                                Icon(Icons.Filled.Audiotrack, stringResource(R.string.player_audio), tint = Color.White, modifier = Modifier.size(iconSize))
+                            }
+                            IconButton(onClick = { trackSheet = "sub"; controls = false }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
+                                Icon(Icons.Filled.Subtitles, stringResource(R.string.player_subtitles), tint = Color.White, modifier = Modifier.size(iconSize))
+                            }
+                            // Tap / D-pad center: next aspect. Long press: pick from a list, like audio and subtitles.
+                            val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+                            if (!compact) Box(
+                                Modifier.size(48.dp)
+                                    .tvFocusRing(shape = CircleShape, focusedColor = Color.White)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = { cycleAspect(); touchTick++ },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                            trackSheet = "aspect"; controls = false
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.AspectRatio, stringResource(R.string.player_aspect_hold, aspect.value.displayLabel()),
+                                    tint = Color.White, modifier = Modifier.size(iconSize))
+                            }
+                            if (!compact && !tv) IconButton(onClick = { toggleRotationLock(); touchTick++ }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
+                                Icon(
+                                    if (rotationLocked.value) Icons.Filled.ScreenLockRotation else Icons.Filled.ScreenRotation,
+                                    stringResource(if (rotationLocked.value) R.string.player_unlock_rotation else R.string.player_lock_rotation),
+                                    tint = Color.White, modifier = Modifier.size(iconSize),
+                                )
+                            }
                         }
-                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            if (!compact) Text(episodeTitle(title.value), color = Color.White, style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            // Downloads show progress; Direct Play keeps video in RAM, so a percentage means nothing there.
-                            val lead = if (directPlay.value) stringResource(R.string.player_direct_play_ram) else fileDone.value?.let { stringResource(R.string.player_downloaded_pct, it.toString()) }
-                            val info = listOfNotNull(lead, swarm.value).joinToString("  ·  ")
-                            if (info.isNotEmpty()) Text(info, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (!tv) IconButton(onClick = { trackSheet = "cast"; controls = false }) {
-                            Icon(if (cast.tv.value != null) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                                stringResource(R.string.cast_title), tint = Color.White, modifier = Modifier.size(iconSize))
-                        }
-                        IconButton(onClick = { trackSheet = "audio"; controls = false }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
-                            Icon(Icons.Filled.Audiotrack, stringResource(R.string.player_audio), tint = Color.White, modifier = Modifier.size(iconSize))
-                        }
-                        IconButton(onClick = { trackSheet = "sub"; controls = false }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
-                            Icon(Icons.Filled.Subtitles, stringResource(R.string.player_subtitles), tint = Color.White, modifier = Modifier.size(iconSize))
-                        }
-                        // Tap / D-pad center: next aspect. Long press: pick from a list, like audio and subtitles.
-                        val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-                        if (!compact) Box(
-                            Modifier.size(48.dp)
-                                .tvFocusRing(shape = CircleShape, focusedColor = Color.White)
-                                .clip(CircleShape)
-                                .combinedClickable(
-                                    onClick = { cycleAspect(); touchTick++ },
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                        trackSheet = "aspect"; controls = false
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Filled.AspectRatio, stringResource(R.string.player_aspect_hold, aspect.value.displayLabel()),
-                                tint = Color.White, modifier = Modifier.size(iconSize))
-                        }
-                        if (!compact && !tv) IconButton(onClick = { toggleRotationLock(); touchTick++ }, modifier = Modifier.tvFocusRing(shape = CircleShape, focusedColor = Color.White)) {
-                            Icon(
-                                if (rotationLocked.value) Icons.Filled.ScreenLockRotation else Icons.Filled.ScreenRotation,
-                                stringResource(if (rotationLocked.value) R.string.player_unlock_rotation else R.string.player_lock_rotation),
-                                tint = Color.White, modifier = Modifier.size(iconSize),
-                            )
+                        if (isCasting && phoneWatch) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = if (compact) 8.dp else if (tv) 40.dp else 24.dp,
+                                        vertical = if (compact) 2.dp else 4.dp,
+                                    ),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CastPill(Icons.Filled.Tv, stringResource(R.string.cast_tv_only), {
+                                    setCastPhoneWatch(false); touchTick++
+                                }, compact = true, containerColor = Color.Black.copy(alpha = 0.58f))
+                                Spacer(Modifier.width(8.dp))
+                                CastPill(
+                                    if (phoneMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    stringResource(if (phoneMuted) R.string.cast_phone_muted else R.string.cast_phone_sound),
+                                    { toggleCastPhoneMute(); touchTick++ },
+                                    compact = true,
+                                    containerColor = if (phoneMuted) Color.Black.copy(alpha = 0.58f) else Color.White.copy(alpha = 0.26f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                CastPill(Icons.Filled.Close, stringResource(R.string.cast_disconnect), {
+                                    cast.stop(); leaveCast(resumeOnPhone = true); touchTick++
+                                }, compact = true, containerColor = Color.Black.copy(alpha = 0.58f))
+                            }
                         }
                     }
 
@@ -2209,7 +2508,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
 
                     // Bottom: time, seek bar, then actions.
                     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(
-                        if (compact) Modifier.padding(horizontal = 8.dp) else Modifier.padding(start = if (tv) 48.dp else 32.dp, end = if (tv) 48.dp else 32.dp, top = 14.dp, bottom = if (tv) 32.dp else 28.dp))) {
+                        when {
+                            tabletSplit -> Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
+                            compact -> Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
+                            else -> Modifier.navigationBarsPadding().padding(start = if (tv) 48.dp else 32.dp, end = if (tv) 48.dp else 32.dp, top = 14.dp, bottom = if (tv) 32.dp else 28.dp)
+                        }
+                    )) {
                         val shown = when {
                             sliderDragging -> sliderValue.toDouble()
                             else -> pendingSeek ?: pos
@@ -2291,23 +2595,32 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     while (left > 0) { delay(1000); left-- }
                     switchTo(upNext)
                 }
-                if (!inPip.value) Column(
-                    Modifier.align(Alignment.Center).padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = 0.75f))
-                        .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (compact) 8.dp else 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(if (auto) stringResource(R.string.player_up_next_in, left) else stringResource(R.string.player_up_next), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
-                    Text(episodeTitle(items.getOrNull(upNext)?.name.orEmpty()), color = Color.White,
-                        style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(if (compact) 4.dp else 10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { nextCard.value = null; controls = true }, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp), focusedColor = Color.White)) { Text(stringResource(R.string.action_cancel), color = Color.White) }
-                        androidx.compose.material3.Button(onClick = { switchTo(upNext) }, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp), focusedColor = Color.White)) {
-                            Icon(Icons.Filled.SkipNext, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.player_play_now))
+                if (!inPip.value) {
+                    val nextPlayFocus = remember(upNext) { FocusRequester() }
+                    LaunchedEffect(upNext, tv) {
+                        if (tv) runCatching { nextPlayFocus.requestFocus() }
+                    }
+                    Column(
+                        Modifier.align(Alignment.Center).padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = 0.75f))
+                            .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (compact) 8.dp else 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(if (auto) stringResource(R.string.player_up_next_in, left) else stringResource(R.string.player_up_next), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
+                        Text(episodeTitle(items.getOrNull(upNext)?.name.orEmpty()), color = Color.White,
+                            style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(if (compact) 4.dp else 10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { nextCard.value = null; controls = true }, modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp), focusedColor = Color.White)) { Text(stringResource(R.string.action_cancel), color = Color.White) }
+                            androidx.compose.material3.Button(
+                                onClick = { switchTo(upNext) },
+                                modifier = Modifier.focusRequester(nextPlayFocus).tvFocusRing(shape = RoundedCornerShape(20.dp), focusedColor = Color.White),
+                            ) {
+                                Icon(Icons.Filled.SkipNext, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.player_play_now))
+                            }
                         }
                     }
                 }
@@ -2511,8 +2824,80 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
     }
 
+    @Composable
+    private fun CastPill(
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        label: String,
+        onClick: () -> Unit,
+        compact: Boolean = false,
+        containerColor: Color = Color.White.copy(alpha = 0.14f),
+    ) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(containerColor)
+                .clickable(onClick = onClick)
+                .padding(
+                    horizontal = if (compact) 10.dp else 14.dp,
+                    vertical = if (compact) 5.dp else 8.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(if (compact) 14.dp else 16.dp))
+            Spacer(Modifier.width(if (compact) 5.dp else 6.dp))
+            Text(
+                label,
+                color = Color.White,
+                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+
     /** Material panel to pick an audio or subtitle track. */
-    /** Pick a TV, or stop the one playing. */
+    /** Confirmation shown when pressing Back would exit while casting to a TV. */
+    @Composable
+    private fun CastExitDialog(
+        tvName: String,
+        onPlayOnPhone: () -> Unit,
+        onStopAndExit: () -> Unit,
+        onDismiss: () -> Unit,
+    ) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = onDismiss,
+            icon = { Icon(Icons.Filled.CastConnected, contentDescription = null) },
+            title = { Text(stringResource(R.string.cast_exit_title, tvName)) },
+            text = { Text(stringResource(R.string.cast_exit_body)) },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(
+                        onClick = onPlayOnPhone,
+                        modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
+                    ) {
+                        Text(stringResource(R.string.cast_exit_play_on_phone))
+                    }
+                    TextButton(
+                        onClick = onStopAndExit,
+                        modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
+                    ) {
+                        Text(
+                            stringResource(R.string.cast_exit_stop_and_exit),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusRing(shape = RoundedCornerShape(20.dp)),
+                    ) {
+                        Text(stringResource(R.string.cast_exit_cancel))
+                    }
+                }
+            },
+        )
+    }
+
+    /** Pick a TV, or control/stop the one playing. */
     @Composable
     private fun CastSheet(onDismiss: () -> Unit) {
         LaunchedEffect(Unit) { cast.search() }
@@ -2533,9 +2918,70 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         else TextButton(onClick = { cast.search() }) { Text(stringResource(R.string.cast_search_again)) }
                     }
                     val on = cast.tv.value
-                    Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(8.dp)) {
-                        if (on != null) TextButton(onClick = { cast.stop(); leaveCast(); onDismiss() }) {
-                            Text(stringResource(R.string.cast_stop, on.name))
+                    val phoneWatch by castPhoneWatch
+                    val phoneMuted by castPhoneMuted
+                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(8.dp)) {
+                        if (on != null) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Filled.CastConnected, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    stringResource(R.string.cast_playing_on, on.name),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    .clickable { setCastPhoneWatch(!phoneWatch); onDismiss() }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (phoneWatch) Icons.Filled.Tv else Icons.Filled.Smartphone,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    stringResource(if (phoneWatch) R.string.cast_tv_only_battery else R.string.cast_watch_on_phone_too),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            if (phoneWatch) {
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                        .clickable { toggleCastPhoneMute() }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (phoneMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        stringResource(if (phoneMuted) R.string.cast_phone_muted else R.string.cast_phone_sound),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { cast.stop(); leaveCast(resumeOnPhone = true); onDismiss() },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            ) {
+                                Text(stringResource(R.string.cast_disconnect_play_phone))
+                            }
                         }
                         cast.tvs.filter { it.control != on?.control }.forEach { found ->
                             Text(found.name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface,
@@ -2565,8 +3011,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             sleepMinutesLeft = minutesLeft(sleep.value, android.os.SystemClock.elapsedRealtime()),
             onSleepMinutes = ::sleepIn, onSleepAtEnd = ::sleepAtEnd, onDismiss = onDismiss,
         )
+        val tv = LocalIsTv.current
+        val firstFocus = remember(type) { FocusRequester() }
         var list by remember(type) {
             mutableStateOf(if (type == "aspect") PlayerAspect.entries.map { Track(it.name, getString(it.labelRes), getString(it.detailRes), it == aspect.value) } else tracks(type))
+        }
+        val focusIndex = list.indexOfFirst { it.selected }.coerceAtLeast(0)
+        LaunchedEffect(type, tv, list.isNotEmpty()) {
+            if (tv && list.isNotEmpty()) runCatching { firstFocus.requestFocus() }
         }
         // Floating box in the centre; long lists scroll inside it instead of being cut off.
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))
@@ -2605,7 +3057,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         Text(stringResource(R.string.player_sub_look))
                     }
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-                        list.forEach { t ->
+                        list.forEachIndexed { idx, t ->
                             val pick = {
                                 if (type == "aspect") PlayerAspect.entries.firstOrNull { it.name == t.id }?.let { setAspect(it) }
                                 else { selectTrack(type, t.id); list = tracks(type) }
@@ -2613,6 +3065,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                             }
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    .then(if (idx == focusIndex) Modifier.focusRequester(firstFocus) else Modifier)
                                     .tvFocusRing(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
                                     .background(if (t.selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                                     .clickable(onClick = pick).padding(horizontal = 6.dp, vertical = 2.dp),

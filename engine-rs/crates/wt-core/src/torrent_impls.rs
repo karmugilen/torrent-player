@@ -347,6 +347,16 @@ impl PeerTorrent for TorrentInner {
             .collect()
     }
 
+    fn has_displaced_requests(
+        &self,
+        requests: &std::collections::HashSet<RequestIndex>,
+        peer: PeerKey,
+    ) -> bool {
+        requests
+            .iter()
+            .any(|&req| self.dirty_chunks.contains(req) || !self.blocks.holds(req, peer))
+    }
+
 
 
     fn note_peer_helpful(&self, addr: SocketAddr) {
@@ -501,9 +511,10 @@ impl PeerTorrent for TorrentInner {
             p.priority
         };
         let piece_obj = info.piece(piece);
-        let v1_zero_pad = match expected {
-            crate::hashing::ExpectedHash::V1(_) => info.v1_zero_pad(piece),
-            _ => 0,
+        let v1_zero_pad = if expected.uses_v1() {
+            info.v1_zero_pad(piece)
+        } else {
+            0
         };
         let job = crate::hashing::HashJob {
             piece_index: piece,

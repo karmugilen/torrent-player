@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, Notify};
 use wt_types::{InfoHash, PeerId, PeerSource, Transport};
-use wt_wire::handshake::{default_peer_extension_bytes, handshake, PeerExtensionBits};
+use wt_wire::handshake::{
+    default_peer_extension_bytes, encode_handshake, handshake, read_handshake, PeerExtensionBits,
+};
 use wt_wire::message::Message;
 use wt_wire::mse::{self, CryptoMethod};
 use wt_wire::utp::UtpSocket;
@@ -243,27 +245,6 @@ async fn complete_bt_handshake(
     // Go sets one connection deadline before both protocol handshakes.
     let deadline = tokio::time::Instant::now() + hs_timeout;
 
-    let (mut stream, is_encrypted): (Box<dyn PeerStream>, bool) = if use_header_obfuscation {
-        let provides = if cfg.header_obfuscation_policy.preferred
-            && cfg.header_obfuscation_policy.require_preferred
-        {
-            CryptoMethod::RC4
-        } else {
-            CryptoMethod::ALL
-        };
-        let mse_fut = mse::initiate_handshake(raw_stream, &params.info_hash.0, None, provides);
-        let (encrypted_stream, crypto_method) = tokio::time::timeout_at(deadline, mse_fut)
-            .await
-            .map_err(|_| CoreError::Other("MSE handshake timeout".to_string()))?
-            .map_err(|e| CoreError::Other(format!("MSE negotiation failed: {e}")))?;
-        (
-            Box::new(encrypted_stream),
-            crypto_method == CryptoMethod::RC4,
-        )
-    } else {
-        (raw_stream, false)
-    };
-
     let mut reserved_bits = default_peer_extension_bytes();
     // Go: set v2-upgrade when sending the v1 hash and we know the v2 short hash.
     let offer_v2_upgrade = params
@@ -272,16 +253,57 @@ async fn complete_bt_handshake(
     if offer_v2_upgrade {
         reserved_bits.set_bit(wt_wire::handshake::EXTENSION_BIT_V2_UPGRADE, true);
     }
-    let hs_fut = handshake(
-        &mut stream,
-        &params.info_hash,
-        &params.our_peer_id,
-        &reserved_bits,
-    );
-    let peer_hs = tokio::time::timeout_at(deadline, hs_fut)
-        .await
-        .map_err(|_| CoreError::Other("BitTorrent handshake timeout".to_string()))?
-        .map_err(|e| CoreError::Other(format!("BitTorrent handshake failed: {e}")))?;
+
+    let (mut stream, is_encrypted, ia_sent): (Box<dyn PeerStream>, bool, bool) =
+        if use_header_obfuscation {
+            let provides = if cfg.header_obfuscation_policy.preferred
+                && cfg.header_obfuscation_policy.require_preferred
+            {
+                CryptoMethod::RC4
+            } else {
+                CryptoMethod::ALL
+            };
+            // Piggyback the 68-byte BitTorrent handshake inside MSE's IA payload
+            // to save 1 full RTT on every encrypted outbound peer connection.
+            let bt_handshake =
+                encode_handshake(&params.info_hash, &params.our_peer_id, &reserved_bits);
+            let mse_fut = mse::initiate_handshake(
+                raw_stream,
+                &params.info_hash.0,
+                Some(&bt_handshake[..]),
+                provides,
+            );
+            let (encrypted_stream, crypto_method) = tokio::time::timeout_at(deadline, mse_fut)
+                .await
+                .map_err(|_| CoreError::Other("MSE handshake timeout".to_string()))?
+                .map_err(|e| CoreError::Other(format!("MSE negotiation failed: {e}")))?;
+            (
+                Box::new(encrypted_stream),
+                crypto_method == CryptoMethod::RC4,
+                true,
+            )
+        } else {
+            (raw_stream, false, false)
+        };
+
+    let peer_hs = if ia_sent {
+        let hs_fut = read_handshake(&mut stream, None);
+        tokio::time::timeout_at(deadline, hs_fut)
+            .await
+            .map_err(|_| CoreError::Other("BitTorrent handshake timeout".to_string()))?
+            .map_err(|e| CoreError::Other(format!("BitTorrent handshake failed: {e}")))?
+    } else {
+        let hs_fut = handshake(
+            &mut stream,
+            &params.info_hash,
+            &params.our_peer_id,
+            &reserved_bits,
+        );
+        tokio::time::timeout_at(deadline, hs_fut)
+            .await
+            .map_err(|_| CoreError::Other("BitTorrent handshake timeout".to_string()))?
+            .map_err(|e| CoreError::Other(format!("BitTorrent handshake failed: {e}")))?
+    };
 
     let negotiated_ih = if peer_hs.info_hash == params.info_hash {
         params.info_hash

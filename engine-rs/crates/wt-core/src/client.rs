@@ -86,6 +86,17 @@ fn transfer_totals(t: &TorrentInner) -> crate::stats::ConnStats {
     cs
 }
 
+impl TorrentSourcesAdapter {
+    fn payload_transfers_allowed(&self) -> bool {
+        !self
+            .torrent
+            .client
+            .read()
+            .upgrade()
+            .is_some_and(|c| !c.payload_transfers_allowed.load(Ordering::Relaxed))
+    }
+}
+
 impl TorrentAnnounceInfo for TorrentSourcesAdapter {
     fn peer_id(&self) -> PeerId {
         self.peer_id
@@ -145,10 +156,16 @@ impl TorrentAnnounceInfo for TorrentSourcesAdapter {
     }
 
     fn want_peers(&self) -> bool {
+        if !self.payload_transfers_allowed() {
+            return false;
+        }
         self.torrent.known_peers.read().len() <= self.peers_low_water
     }
 
     fn want_conns(&self) -> bool {
+        if !self.payload_transfers_allowed() {
+            return false;
+        }
         // Go `wantAnyConns` + `AlwaysWantConns`: keep discovering while under
         // established cap (server sets AlwaysWantConns=true).
         if self.torrent.wants_conns() == 0 {
@@ -205,6 +222,7 @@ pub struct ClientInner {
     /// Live dial budget; starts from [`ClientConfig`] and can rise with maxPeers.
     pub half_open_conns_per_torrent: AtomicUsize,
     pub total_half_open_conns: AtomicUsize,
+    pub payload_transfers_allowed: AtomicBool,
     pub closed: AtomicBool,
     pub tokio_handle: tokio::runtime::Handle,
     _runtime: ClientRuntime,
@@ -226,7 +244,9 @@ impl Drop for ClientRuntime {
 
 impl ClientInner {
     pub fn new(cfg: ClientConfig) -> Result<Arc<Self>> {
-        let blocking = cfg.piece_hashers_per_torrent.saturating_mul(4).max(16);
+        // Android stream_http shares this runtime with long-lived magnet
+        // metadata waiters, so keep Tokio's 512 blocking thread cap instead
+        // of capping it to a small multiple of piece hashers.
         // 4 workers starved dials under Ubuntu stream load (dial_ok ~19 with
         // reader vs ~60 without). Match host CPUs so handshake/dial tasks keep
         // pace with piece IO on the same runtime.
@@ -236,7 +256,7 @@ impl ClientInner {
             .clamp(8, 16);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
-            .max_blocking_threads(blocking)
+            .max_blocking_threads(512)
             .thread_name("wt-client")
             .enable_all()
             .build()?;
@@ -297,6 +317,7 @@ impl ClientInner {
             active_half_open: AtomicUsize::new(0),
             half_open_conns_per_torrent: AtomicUsize::new(half_open_per),
             total_half_open_conns: AtomicUsize::new(half_open_total),
+            payload_transfers_allowed: AtomicBool::new(true),
             closed: AtomicBool::new(false),
             tokio_handle: handle.clone(),
             _runtime: ClientRuntime(Some(rt)),
@@ -830,6 +851,25 @@ impl ClientInner {
         *self.urgent_steal_after.write() = after;
     }
 
+    /// Gate peer dialing and discovery on cellular/Wi-Fi-only policy.
+    pub(crate) fn set_payload_transfers_allowed(&self, allowed: bool) {
+        let prev = self
+            .payload_transfers_allowed
+            .swap(allowed, Ordering::SeqCst);
+        let torrents = self.torrents();
+        for t in &torrents {
+            t.peers_changed().notify_one();
+        }
+        if prev != allowed {
+            if let Some(sources) = self.sources.read().clone() {
+                let _entered = self.tokio_handle.enter();
+                for t in &torrents {
+                    sources.refresh_torrent(&Self::torrent_keys_for(t));
+                }
+            }
+        }
+    }
+
     /// The network changed: start trackers on fresh connection state, drop what
     /// was learned about handshakes on the old network, map the port on the new
     /// router and announce to the new local network.
@@ -986,6 +1026,7 @@ impl ClientInner {
 
         for t in torrents {
             t.closed.store(true, Ordering::Relaxed);
+            t.peers_changed().notify_one();
             for c in t.conn_handles.write().drain().map(|(_, c)| c) {
                 c.close("client closed");
             }
@@ -1016,7 +1057,8 @@ impl ClientInner {
                 } else { 0 };
                 // Refresh want_peers snapshot every 5s while under low-water so
                 // tracker slots can be nudged (see AnnounceDispatcher::update_torrent).
-                if torrent.known_peers.read().len() <= client.config.torrent_peers_low_water
+                if client.payload_transfers_allowed.load(Ordering::Relaxed)
+                    && torrent.known_peers.read().len() <= client.config.torrent_peers_low_water
                     && last_announce_refresh.elapsed() >= Duration::from_secs(5)
                 {
                     last_announce_refresh = Instant::now();
@@ -1151,12 +1193,27 @@ impl ClientInner {
                     tasks.retain(|t| !t.is_finished());
                     tasks.push(task);
                 }
+                // Register before checking idle conditions so a concurrent peer
+                // arrival, connection drop, policy flip, or close is never missed.
+                let notified = torrent.peers_changed().notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 // Poll half-open turnover faster than 1s (Go openNewConns is event-driven),
-                // but only while dialing. Otherwise new peers wake this anyway.
+                // but only while dialing. Park when idle with no demand or no queued peers.
                 let dialing = torrent.bursting() || !torrent.dialing_peers.lock().is_empty();
-                tokio::select! {
-                    _ = torrent.peers_changed().notified() => {},
-                    _ = tokio::time::sleep(Duration::from_millis(if dialing { 100 } else { 1000 })) => {},
+                let wants = torrent.wants_conns();
+                let has_peers = !torrent.known_peers.read().is_empty();
+                drop(client);
+                if !dialing && (wants == 0 || !has_peers) {
+                    tokio::select! {
+                        _ = &mut notified => {},
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+                    }
+                } else {
+                    tokio::select! {
+                        _ = &mut notified => {},
+                        _ = tokio::time::sleep(Duration::from_millis(if dialing { 100 } else { 1000 })) => {},
+                    }
                 }
             }
         });

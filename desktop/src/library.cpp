@@ -65,11 +65,14 @@ Library::Library(Engine *engine, const QString &dataDirectory, const QString &sa
             entry.id.clear();
             entry.configured = false;
             entry.attaching = false;
+            entry.polling = false;
+            entry.lastPolledAt = 0;
             entry.downloadSpeed = entry.uploadSpeed = 0;
             entry.peers = 0;
             entry.playbackReaders = 0;
         }
         m_streamPort = 0;
+        m_statsPolling = false;
         m_fileOnlyId.clear();
         m_playingId.clear();
         m_idleDropped.clear();
@@ -100,6 +103,15 @@ void Library::setSettings(Settings *settings) {
     m_settings = settings;
     m_activeTransfers = -1;
     touch({});
+}
+
+void Library::setBackgroundMode(bool background) {
+    if (m_background == background)
+        return;
+    m_background = background;
+    m_poll.setInterval(m_background ? 5000 : 1000);
+    if (!m_background && m_poll.isActive())
+        poll();
 }
 
 QJsonObject Library::playPolicy() const {
@@ -270,6 +282,41 @@ QString Library::partPath(const QString &key, int fileIndex) const {
     return m_engine->dataDirectory() + "/.boundary/" + key + "/" + QString::number(fileIndex) + ".part";
 }
 
+#ifdef Q_OS_WIN
+static bool isWindowsReservedName(const QString &name) {
+    // Windows reserves these device names with or without an extension (e.g. "CON", "con.txt").
+    QString base = name.section(QLatin1Char('.'), 0, 0).toUpper();
+    while (base.endsWith(QLatin1Char(' ')))
+        base.chop(1);
+    if (base == QLatin1String("CON") || base == QLatin1String("PRN")
+        || base == QLatin1String("AUX") || base == QLatin1String("NUL"))
+        return true;
+    if (base.size() == 4 && (base.startsWith(QLatin1String("COM")) || base.startsWith(QLatin1String("LPT")))) {
+        const QChar d = base.at(3);
+        return d >= QLatin1Char('1') && d <= QLatin1Char('9');
+    }
+    return false;
+}
+
+static QString sanitizeWindowsSegment(QString part) {
+    for (QChar &ch : part) {
+        const ushort u = ch.unicode();
+        if (u < 0x20 || ch == QLatin1Char(':') || ch == QLatin1Char('<') || ch == QLatin1Char('>')
+            || ch == QLatin1Char('"') || ch == QLatin1Char('\\') || ch == QLatin1Char('|')
+            || ch == QLatin1Char('?') || ch == QLatin1Char('*')) {
+            ch = QLatin1Char('_');
+        }
+    }
+    while (!part.isEmpty() && (part.endsWith(QLatin1Char('.')) || part.endsWith(QLatin1Char(' '))))
+        part.chop(1);
+    if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String(".."))
+        return {};
+    if (isWindowsReservedName(part))
+        part.prepend(QLatin1Char('_'));
+    return part;
+}
+#endif
+
 QString Library::exportPath(const Entry &entry, int fileIndex) const {
     for (const auto &value : entry.files) {
         const QJsonObject file = value.toObject();
@@ -277,13 +324,26 @@ QString Library::exportPath(const Entry &entry, int fileIndex) const {
             continue;
         // Torrent paths come from strangers: keep them inside the save folder.
         QStringList parts;
-        for (const QString &part : file.value("path").toString().split('/', Qt::SkipEmptyParts))
-            if (part != "." && part != "..")
-                parts << part;
+        for (QString part : file.value("path").toString().split('/', Qt::SkipEmptyParts)) {
+            if (part == QLatin1String(".") || part == QLatin1String(".."))
+                continue;
+#ifdef Q_OS_WIN
+            part = sanitizeWindowsSegment(std::move(part));
+            if (part.isEmpty())
+                continue;
+#endif
+            parts << part;
+        }
         if (parts.isEmpty())
             parts << QString("file-%1").arg(fileIndex);
-        if (parts.size() == 1 && !entry.name.isEmpty() && entry.files.size() > 1)
-            parts.prepend(QString(entry.name).replace('/', '_'));
+        if (parts.size() == 1 && !entry.name.isEmpty() && entry.files.size() > 1) {
+            QString folder = QString(entry.name).replace('/', '_');
+#ifdef Q_OS_WIN
+            folder = sanitizeWindowsSegment(std::move(folder));
+#endif
+            if (!folder.isEmpty() && folder != QLatin1String(".") && folder != QLatin1String(".."))
+                parts.prepend(folder);
+        }
         return m_saveDirectory + "/" + parts.join('/');
     }
     return {};
@@ -383,6 +443,8 @@ void Library::restoreAll() {
 void Library::attach(Entry &entry) {
     entry.id.clear();
     entry.configured = false;
+    entry.polling = false;
+    entry.lastPolledAt = 0;
     entry.error.clear();
     entry.attaching = true;
     QJsonObject body{{"torrentId", entry.magnet}, {"prepare", true}};
@@ -459,6 +521,7 @@ void Library::configure(const QString &key) {
             return;
         }
         e->configured = true;
+        e->lastPolledAt = 0;
         if (e->paused)
             self->m_engine->post("/pause", {{"id", e->id}});
         else
@@ -478,23 +541,36 @@ void Library::poll() {
     if (!m_engine->ready())
         return;
     QPointer<Library> self(this);
-    if (m_streamPort == 0)
+    if (m_streamPort == 0 && !m_statsPolling) {
+        m_statsPolling = true;
         m_engine->get("/stats", [self](const QJsonObject &stats, int) {
-            if (self)
-                self->m_streamPort = stats.value("streamPort").toInt();
+            if (!self)
+                return;
+            self->m_statsPolling = false;
+            self->m_streamPort = stats.value("streamPort").toInt();
         });
-    for (const Entry &entry : std::as_const(m_entries)) {
-        if (entry.id.isEmpty())
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (Entry &entry : m_entries) {
+        if (entry.id.isEmpty() || entry.polling)
             continue;
+        const bool quiet = entry.ready && !entry.checking && !entry.seeding && entry.uploadSpeed <= 0
+                           && entry.playbackReaders == 0
+                           && (entry.paused || (!entry.directPlay && (entry.done || entry.progress >= 1.0) && entry.completed));
+        if (quiet && entry.lastPolledAt > 0 && (now - entry.lastPolledAt) < 12000)
+            continue;
+        entry.polling = true;
+        entry.lastPolledAt = now;
         const QString key = entry.key;
         const QString id = entry.id;
-        m_engine->get("/torrent/" + entry.id, [self, key, id](const QJsonObject &status, int code) {
+        m_engine->get("/torrent/" + id, [self, key, id](const QJsonObject &status, int code) {
             if (!self)
                 return;
             Entry *e = self->find(key);
             // Dropped or re-added meanwhile: this answer is about an old engine record.
             if (!e || e->id != id)
                 return;
+            e->polling = false;
             if (code == 200)
                 self->update(*e, status);
             else if (code == 404) {
@@ -1265,6 +1341,8 @@ void Library::dropEntry(Entry &e, bool idle) {
     m_pendingPlay.remove(e.key);
     e.id.clear();
     e.configured = false;
+    e.polling = false;
+    e.lastPolledAt = 0;
     e.paused = true;
     e.downloadSpeed = e.uploadSpeed = 0;
     e.peers = 0;
@@ -1296,6 +1374,8 @@ void Library::downloadInstead(const QString &key) {
         // The engine record streams to RAM: add it again with files on disk.
         e->id.clear();
         e->configured = false;
+        e->polling = false;
+        e->lastPolledAt = 0;
         e->attaching = true;
         if (m_fileOnlyId == id)
             m_fileOnlyId.clear();
@@ -1320,6 +1400,7 @@ void Library::pause(const QString &key) {
         return;
     }
     e->paused = true;
+    e->lastPolledAt = 0;
     if (!e->id.isEmpty())
         m_engine->post("/pause", {{"id", e->id}});
     e->downloadSpeed = e->uploadSpeed = 0;
@@ -1332,6 +1413,7 @@ void Library::resume(const QString &key) {
     if (!e || !e->paused)
         return;
     e->paused = false;
+    e->lastPolledAt = 0;
     if (!e->id.isEmpty())
         m_engine->post("/resume", {{"id", e->id}});
     else if (m_engine->ready() && !e->attaching)
@@ -1353,6 +1435,8 @@ void Library::retry(const QString &key) {
         return;
     e->error.clear();
     e->exportFailed.clear();
+    e->polling = false;
+    e->lastPolledAt = 0;
     if (e->id.isEmpty()) {
         attach(*e);
     } else {
@@ -1392,6 +1476,11 @@ void Library::remove(const QString &key, bool deleteFiles) {
 
 void Library::deleteExported(const QStringList &paths, const QString &saveDirectory) {
     const QString root = QDir::cleanPath(saveDirectory);
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity pathCase = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity pathCase = Qt::CaseSensitive;
+#endif
     for (const QString &path : paths) {
         if (path.isEmpty())
             continue;
@@ -1399,7 +1488,7 @@ void Library::deleteExported(const QStringList &paths, const QString &saveDirect
         // Up from the file: each folder left empty goes, the save folder itself stays.
         // (QDir::rmdir(".") never works on POSIX: rmdir refuses a path ending in ".".)
         QDir dir = QFileInfo(path).dir();
-        while (QDir::cleanPath(dir.absolutePath()).startsWith(root + "/") && dir.isEmpty()) {
+        while (QDir::cleanPath(dir.absolutePath()).startsWith(root + "/", pathCase) && dir.isEmpty()) {
             const QString name = dir.dirName();
             if (!dir.cdUp() || !dir.rmdir(name))
                 break;
@@ -1411,6 +1500,7 @@ void Library::setFileSelected(const QString &key, int fileIndex, bool selected) 
     Entry *e = find(key);
     if (!e || e->selected.contains(fileIndex) == selected)
         return;
+    e->lastPolledAt = 0;
     if (selected) {
         e->selected.append(fileIndex);
         // One more file to fetch: finishing it is news again.

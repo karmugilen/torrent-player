@@ -115,10 +115,16 @@ async fn run_reader_loop<H>(
     let mut reader = FramedReader::new(read_half);
     let stats = handle.stats();
     let mut deadline = tokio::time::Instant::now() + read_deadline;
+    let deadline_sleep = tokio::time::sleep_until(deadline);
+    tokio::pin!(deadline_sleep);
     let mut requests_since_yield = 0usize;
     let mut interval = None;
     let mut interval_at: Option<Instant> = None;
     let mut last_wake = Instant::now();
+    let mut last_wake_tokio = tokio::time::Instant::now();
+    let wake_sleep = tokio::time::sleep_until(last_wake_tokio);
+    tokio::pin!(wake_sleep);
+    let mut wake_armed_for: Option<tokio::time::Instant> = None;
 
     while !handle.is_closed() {
         if interval_at.is_none_or(|at| at.elapsed() >= WAKE_INTERVAL_REFRESH) {
@@ -131,11 +137,22 @@ async fn run_reader_loop<H>(
         // sending would otherwise never reach it.
         if interval.is_some_and(|d| last_wake.elapsed() >= d) {
             last_wake = Instant::now();
+            last_wake_tokio = tokio::time::Instant::now();
             handle.take_wake_pending();
             handler.on_wake(handle);
         } else if last_wake.elapsed() >= WAKE_AHEAD_GAP && handle.take_wake_pending() {
             last_wake = Instant::now();
+            last_wake_tokio = tokio::time::Instant::now();
             handler.on_wake(handle);
+        }
+        if let Some(d) = interval {
+            let target = last_wake_tokio + d;
+            if wake_armed_for != Some(target) {
+                wake_sleep.as_mut().reset(target);
+                wake_armed_for = Some(target);
+            }
+        } else {
+            wake_armed_for = None;
         }
         // Prefer reading peer messages over wake timers. With a large pipeline the
         // outstanding-aware wake fires every 100ms; without `biased`, select can
@@ -147,18 +164,25 @@ async fn run_reader_loop<H>(
                 if !handle.is_closed() {
                     handle.take_wake_pending();
                     last_wake = Instant::now();
+                    last_wake_tokio = tokio::time::Instant::now();
                     handler.on_wake(handle);
                 }
                 continue;
             }
-            _ = async { match interval { Some(d) => tokio::time::sleep(d).await, None => std::future::pending().await } } => {
+            _ = &mut wake_sleep, if interval.is_some() => {
+                wake_armed_for = None;
                 last_wake = Instant::now();
+                last_wake_tokio = tokio::time::Instant::now();
                 handler.on_wake(handle);
                 continue;
             }
-            _ = tokio::time::sleep_until(deadline) => {
-                handle.close("read deadline exceeded (keepalive timeout)");
-                break;
+            _ = &mut deadline_sleep => {
+                if tokio::time::Instant::now() >= deadline {
+                    handle.close("read deadline exceeded (keepalive timeout)");
+                    break;
+                }
+                deadline_sleep.as_mut().reset(deadline);
+                continue;
             }
         };
         match filled {

@@ -12,6 +12,7 @@ import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
@@ -65,7 +66,12 @@ class ThumbnailRepository(
     private val keyLocks = HashMap<String, Any>()
     private val extractSlots = Semaphore(1)
     private val extractionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inFlight = HashMap<String, Deferred<List<Bitmap>>>()
+    private class InFlightExtraction(
+        val deferred: Deferred<List<Bitmap>>,
+        var waiters: Int = 0,
+    )
+
+    private val inFlight = HashMap<String, InFlightExtraction>()
 
     private val publicationLock = Any()
     private val activePreviews = ConcurrentHashMap<String, () -> Unit>()
@@ -156,36 +162,60 @@ class ThumbnailRepository(
         }
 
         val operationKey = "$key:${if (complete) "complete" else "live"}"
-        val deferred = synchronized(inFlight) {
-            inFlight[operationKey]?.takeIf { it.isActive } ?: extractionScope.async {
+        return awaitShared(operationKey) {
+            extractionScope.async {
+                val job = coroutineContext[Job]
                 extractSlots.withPermit {
                     withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
                         val lock = synchronized(keyLocks) { keyLocks.getOrPut(key) { Any() } }
                         synchronized(lock) {
                             if (isStale(capturedGlobal, capturedEntry, entry.key)) emptyList()
-                            else loadOrExtract(key, entry, video, complete, capturedGlobal, capturedEntry, liveState, liveToken)
+                            else loadOrExtract(key, entry, video, complete, capturedGlobal, capturedEntry, liveState, liveToken, job)
                         }
                     } ?: disk
                 }
-            }.also { inFlight[operationKey] = it }
-        }
-
-        deferred.invokeOnCompletion {
-            synchronized(inFlight) {
-                if (inFlight[operationKey] === deferred) inFlight.remove(operationKey)
             }
         }
+    }
 
+    private suspend fun awaitShared(
+        operationKey: String,
+        create: () -> Deferred<List<Bitmap>>,
+    ): List<Bitmap> {
+        val shared = synchronized(inFlight) {
+            val existing = inFlight[operationKey]?.takeIf { it.deferred.isActive }
+            if (existing != null) {
+                existing.waiters++
+                existing
+            } else {
+                val created = InFlightExtraction(create(), waiters = 1)
+                inFlight[operationKey] = created
+                created.deferred.invokeOnCompletion {
+                    synchronized(inFlight) {
+                        if (inFlight[operationKey] === created) inFlight.remove(operationKey)
+                    }
+                }
+                created
+            }
+        }
+        var cancelled = false
         return try {
-            deferred.await()
-        } catch (cancelled: CancellationException) {
-            activePreviews.remove(key)?.invoke()
-            deferred.cancel()
-            throw cancelled
+            shared.deferred.await()
+        } catch (e: CancellationException) {
+            cancelled = true
+            throw e
         } finally {
-            if (deferred.isCompleted) synchronized(inFlight) {
-                if (inFlight[operationKey] === deferred) inFlight.remove(operationKey)
+            var cancelDeferred = false
+            synchronized(inFlight) {
+                shared.waiters = (shared.waiters - 1).coerceAtLeast(0)
+                if (cancelled && shared.waiters == 0 && shared.deferred.isActive) {
+                    cancelDeferred = true
+                    if (inFlight[operationKey] === shared) inFlight.remove(operationKey)
+                } else if (shared.deferred.isCompleted && inFlight[operationKey] === shared) {
+                    inFlight.remove(operationKey)
+                }
             }
+            if (cancelDeferred) shared.deferred.cancel()
         }
     }
 
@@ -225,30 +255,36 @@ class ThumbnailRepository(
             }
         }
         val engineId = entry.engineId ?: return knownFrames(key)
-        val decodeFrom = SystemClock.elapsedRealtime()
-        val frames = extractSlots.withPermit {
-            withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
-                val lock = synchronized(keyLocks) { keyLocks.getOrPut(key) { Any() } }
-                synchronized(lock) {
-                    if (isStale(capturedGlobal, capturedEntry, entry.key)) emptyList()
-                    else extractNativePreview(engineId, video, readMediaFacts(key), key, capturedGlobal, capturedEntry, entry.key, state)
+        val operationKey = "$key:$token"
+        return awaitShared(operationKey) {
+            extractionScope.async {
+                val job = coroutineContext[Job]
+                val decodeFrom = SystemClock.elapsedRealtime()
+                val frames = extractSlots.withPermit {
+                    withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
+                        val lock = synchronized(keyLocks) { keyLocks.getOrPut(key) { Any() } }
+                        synchronized(lock) {
+                            if (isStale(capturedGlobal, capturedEntry, entry.key)) emptyList()
+                            else extractNativePreview(engineId, video, readMediaFacts(key), key, capturedGlobal, capturedEntry, entry.key, state, job)
+                        }
+                    }
+                }.orEmpty()
+                if (frames.isEmpty()) return@async knownFrames(key)
+                addedAt.remove(engineId)?.let { added ->
+                    val now = SystemClock.elapsedRealtime()
+                    android.util.Log.i("webtor-preview", "first picture ${now - added} ms after adding, " +
+                        "${now - (detailsAt.remove(engineId) ?: added)} ms after details, decode ${now - decodeFrom} ms")
+                }
+                synchronized(publicationLock) {
+                    if (isStale(capturedGlobal, capturedEntry, entry.key)) return@synchronized emptyList()
+                    persistFramesAtomically(key, frames, complete = false)
+                    runCatching { marker.writeText(token) }
+                    runCatching { File(cache, "$key.player").delete() }
+                    trimCache()
+                    putMemory(key, CachedPreview(frames, false, liveProgressBucket(video.progress), token))
+                    frames
                 }
             }
-        }.orEmpty()
-        if (frames.isEmpty()) return knownFrames(key)
-        addedAt.remove(engineId)?.let { added ->
-            val now = SystemClock.elapsedRealtime()
-            android.util.Log.i("webtor-preview", "first picture ${now - added} ms after adding, " +
-                "${now - (detailsAt.remove(engineId) ?: added)} ms after details, decode ${now - decodeFrom} ms")
-        }
-        return synchronized(publicationLock) {
-            if (isStale(capturedGlobal, capturedEntry, entry.key)) return@synchronized emptyList()
-            persistFramesAtomically(key, frames, complete = false)
-            runCatching { marker.writeText(token) }
-            runCatching { File(cache, "$key.player").delete() }
-            trimCache()
-            putMemory(key, CachedPreview(frames, false, liveProgressBucket(video.progress), token))
-            frames
         }
     }
 
@@ -286,6 +322,7 @@ class ThumbnailRepository(
         capturedEntry: Long,
         liveState: webtor.core.LivePreviewState?,
         liveToken: String,
+        job: Job? = null,
     ): List<Bitmap> {
         val mem = synchronized(memory) { memory[key] }
         if (!entry.directPlay && mem != null && mem.complete && mem.frames.isNotEmpty()) return mem.frames
@@ -313,7 +350,7 @@ class ThumbnailRepository(
 
         // Path B: Native Preview JNI with seekable MediaDataSource for missing/incomplete data
         if (result.isEmpty() && entry.engineId != null && engineHost != null) {
-            result = extractNativePreview(entry.engineId, video, facts, key, capturedGlobal, capturedEntry, entry.key, liveState)
+            result = extractNativePreview(entry.engineId, video, facts, key, capturedGlobal, capturedEntry, entry.key, liveState, job)
         }
 
         if (result.isEmpty()) {
@@ -346,14 +383,17 @@ class ThumbnailRepository(
         capturedEntry: Long,
         entryKey: String,
         liveState: webtor.core.LivePreviewState?,
+        job: Job? = null,
     ): List<Bitmap> {
         val host = engineHost ?: return emptyList()
+        EngineHost.ensureLibraryLoaded()
         val handle = runCatching { host.openPreview(engineId, video.index) }.getOrDefault(0L)
         if (handle == 0L) return emptyList()
 
         val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         val closeHandle = { if (closed.compareAndSet(false, true)) { runCatching { host.closePreview(handle) }; Unit }; Unit }
         activePreviews[key] = closeHandle
+        val onCancel = job?.invokeOnCompletion { cause -> if (cause != null) closeHandle() }
         val timeout = previewDeadlines.schedule(closeHandle, EXTRACT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         val retriever = MediaMetadataRetriever()
         return try {
@@ -398,8 +438,11 @@ class ThumbnailRepository(
             val firstOffsetUs = targets.firstOrNull() ?: -1L
             for (targetUs in targets.take(3)) {
                 if (closed.get() || isStale(capturedGlobal, capturedEntry, entryKey)) break
-                runCatching { frameAt(retriever, targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }
-                    .getOrNull()?.let { frames.add(scale(it)) }
+                val raw = runCatching { frameAt(retriever, targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }
+                    .getOrNull() ?: continue
+                val scaled = scale(raw)
+                if (scaled !== raw) raw.recycleQuietly()
+                frames.add(scaled)
             }
 
             if (frames.isNotEmpty() && !isStale(capturedGlobal, capturedEntry, entryKey)) {
@@ -409,6 +452,7 @@ class ThumbnailRepository(
         } catch (_: Throwable) {
             emptyList()
         } finally {
+            onCancel?.dispose()
             timeout.cancel(false)
             activePreviews.remove(key, closeHandle)
             closeHandle()
@@ -498,7 +542,7 @@ class ThumbnailRepository(
         synchronized(publicationLock) {
             globalEpoch.incrementAndGet()
             synchronized(inFlight) {
-                inFlight.values.forEach { it.cancel() }
+                inFlight.values.forEach { it.deferred.cancel() }
                 inFlight.clear()
             }
             synchronized(memory) { memory.clear() }

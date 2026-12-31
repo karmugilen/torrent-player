@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QIcon>
@@ -17,7 +18,9 @@
 #include <QSortFilterProxyModel>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QTimer>
 #include <QUrl>
+#include <clocale>
 #include <cstdio>
 #include <functional>
 
@@ -74,26 +77,46 @@ static QString serverName() {
 static const QString TokenPrefix = QStringLiteral("xdg-activation-token:");
 
 // macOS hands magnet links and .torrent files opened from Finder or the browser to
-// the running app as QFileOpenEvent, not as arguments.
+// the running app as QFileOpenEvent, not as arguments, and signals Dock icon clicks
+// on a hidden window with QEvent::ApplicationActivate.
 class FileOpenFilter : public QObject {
 public:
-    explicit FileOpenFilter(std::function<void(const QString &)> open, QObject *parent = nullptr)
-        : QObject(parent), m_open(std::move(open)) {}
+    FileOpenFilter(std::function<void(const QString &)> open, std::function<void()> activate = {},
+                   bool ignoreInitialActivate = false, QObject *parent = nullptr)
+        : QObject(parent), m_open(std::move(open)), m_activate(std::move(activate)),
+          m_ignoreInitialActivate(ignoreInitialActivate) {
+        if (m_ignoreInitialActivate) {
+            // Stop ignoring once startup settles so a later Dock click is never swallowed
+            // if macOS launched the app unfocused without an initial ApplicationActivate.
+            QTimer::singleShot(2000, this, [this] { m_ignoreInitialActivate = false; });
+        }
+    }
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (event->type() == QEvent::FileOpen) {
+            m_ignoreInitialActivate = false;
             auto *open = static_cast<QFileOpenEvent *>(event);
             const QString link = open->url().isLocalFile() ? open->file() : open->url().toString();
             if (!link.isEmpty())
                 m_open(link);
             return true;
         }
+        if (event->type() == QEvent::ApplicationActivate && m_activate) {
+            if (m_ignoreInitialActivate) {
+                m_ignoreInitialActivate = false;
+                return false;
+            }
+            m_activate();
+            return false;
+        }
         return QObject::eventFilter(watched, event);
     }
 
 private:
     std::function<void(const QString &)> m_open;
+    std::function<void()> m_activate;
+    bool m_ignoreInitialActivate = false;
 };
 
 // Graphics setup that must happen before the application object exists. mpv draws
@@ -142,6 +165,9 @@ static bool forwardToRunningApp(const QString &link, int timeoutMs) {
 int main(int argc, char *argv[]) {
     prepareOpenGL();
     QApplication app(argc, argv);
+    // libmpv refuses to start unless numbers parse the C way; set once here after
+    // QApplication initializes the platform locale and before worker threads start.
+    std::setlocale(LC_NUMERIC, "C");
     app.setApplicationName("torrentplayer");
     app.setApplicationVersion(QLatin1String(APP_VERSION));
     app.setDesktopFileName("torrentplayer");
@@ -251,6 +277,7 @@ int main(int argc, char *argv[]) {
     qml.rootContext()->setContextProperty("tray", &tray);
     // Desktop notifications when a download finishes or fails; a click brings the window.
     Notifier notifier(Notifier::defaultPath());
+    notifier.setTrayIcon(tray.trayIcon());
     QObject::connect(&library, &Library::downloadFinished, &notifier, &Notifier::downloadFinished);
     QObject::connect(&library, &Library::downloadFailed, &notifier, &Notifier::downloadFailed);
     QObject::connect(&notifier, &Notifier::activated, &tray, &Tray::showWindow);
@@ -265,9 +292,21 @@ int main(int argc, char *argv[]) {
     auto *window = qobject_cast<QQuickWindow *>(qml.rootObjects().first());
     tray.setWindow(window);
 
-    if (startBackground && window) {
-        window->setVisible(false);
-        tray.setBackgroundHintShown(true);
+    if (window) {
+        window->setPersistentGraphics(true);
+        auto syncBackground = [window, &library] {
+            const bool hidden = !window->isVisible()
+                || window->visibility() == QWindow::Hidden
+                || window->visibility() == QWindow::Minimized;
+            library.setBackgroundMode(hidden);
+        };
+        QObject::connect(window, &QWindow::visibleChanged, &library, syncBackground);
+        QObject::connect(window, &QWindow::visibilityChanged, &library, syncBackground);
+        if (startBackground) {
+            window->setVisible(false);
+            tray.setBackgroundHintShown(true);
+        }
+        syncBackground();
     }
 
     QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
@@ -290,10 +329,16 @@ int main(int argc, char *argv[]) {
     });
 
 #ifdef Q_OS_MACOS
-    FileOpenFilter fileOpen([&](const QString &incoming) {
-        tray.showWindow();
-        adder.start(incoming);
-    });
+    FileOpenFilter fileOpen(
+        [&](const QString &incoming) {
+            tray.showWindow();
+            adder.start(incoming);
+        },
+        [&] {
+            if (window && (!window->isVisible() || (window->windowStates() & Qt::WindowMinimized)))
+                tray.showWindow();
+        },
+        startBackground);
     app.installEventFilter(&fileOpen);
 #endif
 

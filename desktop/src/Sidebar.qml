@@ -18,7 +18,13 @@ Rectangle {
 
     property double freeBytes: -1
     function refreshFree() { freeBytes = library.freeBytes() }
-    Timer { interval: 5000; repeat: true; triggeredOnStart: true; running: sidebar.visible && sidebar.showStats; onTriggered: sidebar.refreshFree() }
+    Timer {
+        interval: 5000
+        repeat: true
+        triggeredOnStart: true
+        running: sidebar.visible && sidebar.showStats && sidebar.Window.visibility !== Window.Hidden && sidebar.Window.visibility !== Window.Minimized
+        onTriggered: sidebar.refreshFree()
+    }
     Connections {
         target: library
         function onSaveDirectoryChanged() { sidebar.refreshFree() }

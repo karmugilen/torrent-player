@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import java.io.FileInputStream
@@ -34,7 +35,7 @@ class TvCast(
     private val context: Context, private val scope: CoroutineScope,
     private val onStatus: (DlnaStatus) -> Unit, private val onEnded: () -> Unit, private val onLost: (String?) -> Unit,
 ) {
-    data class Video(val uri: Uri, val name: String, val length: Long, val mime: String)
+    data class Video(val uri: Uri, val name: String, val length: Long, val mime: String, val duration: Double? = null)
 
     val tvs = mutableStateListOf<DlnaTv>()
     val searching = mutableStateOf(false)
@@ -47,7 +48,7 @@ class TvCast(
     private var session: Job? = null
     private var server: CastServer? = null
     private val line = Mutex()
-    private var dlna = Dlna()
+    @Volatile private var dlna = Dlna()
     private var quietUntil = 0L
 
     /** The Wi-Fi (or cable) network and this phone's address on it, also while a VPN is on. */
@@ -71,13 +72,24 @@ class TvCast(
             try {
                 withContext(Dispatchers.IO) {
                     val (network, address) = lan() ?: return@withContext
-                    runCatching {
-                        DatagramSocket(null).use { socket ->
-                            network.bindSocket(socket)
-                            socket.bind(InetSocketAddress(address, 0))
-                            Dlna(network.socketFactory).discover(socket) { found -> scope.launch { if (tvs.none { it.control == found.control }) tvs += found } }
-                        }
-                    }.onFailure { android.util.Log.w(TAG, "TV search failed", it) }
+                    val multicast = runCatching {
+                        context.applicationContext.getSystemService(WifiManager::class.java)
+                            ?.createMulticastLock("webtor:dlna")
+                            ?.apply { setReferenceCounted(false); acquire() }
+                    }.getOrNull()
+                    try {
+                        runCatching {
+                            DatagramSocket(null).use { socket ->
+                                network.bindSocket(socket)
+                                socket.bind(InetSocketAddress(address, 0))
+                                Dlna(network.socketFactory).discover(socket) { found ->
+                                    scope.launch { if (tvs.none { it.control == found.control }) tvs += found }
+                                }
+                            }
+                        }.onFailure { android.util.Log.w(TAG, "TV search failed", it) }
+                    } finally {
+                        runCatching { multicast?.let { if (it.isHeld) it.release() } }
+                    }
                 }
             } finally { searching.value = false }
         }
@@ -104,7 +116,7 @@ class TvCast(
                         dlna.play(target)
                     }
                 }
-                watch(target, start)
+                watch(target, start, video.duration)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "cast failed", e)
@@ -114,11 +126,12 @@ class TvCast(
         }
     }
 
-    private suspend fun watch(target: DlnaTv, start: Double) {
+    private suspend fun watch(target: DlnaTv, start: Double, knownDuration: Double? = null) {
         var seekTo = start.takeIf { it > 5 }
         var started = false
         var misses = 0
         var last = 0.0
+        lengthSeen = knownDuration?.takeIf { it > 0 }
         val opened = android.os.SystemClock.elapsedRealtime()
         while (scope.isActive) {
             delay(1_000)
@@ -129,21 +142,25 @@ class TvCast(
                 if (++misses < 8) continue
                 throw IOException(context.getString(R.string.cast_lost, target.name))
             }
-            when (status.state) {
+            status.duration?.let { lengthSeen = it }
+            val effectiveStatus = if (status.duration == null && lengthSeen != null) {
+                status.copy(duration = lengthSeen)
+            } else status
+            when (effectiveStatus.state) {
                 "PLAYING", "PAUSED_PLAYBACK" -> {
                     started = true
                     val to = seekTo
                     if (to != null) {
                         // Only a video that plays can be moved; some TVs need its length first.
-                        if (status.duration == null && android.os.SystemClock.elapsedRealtime() - opened < 15_000) continue
+                        if (effectiveStatus.duration == null && android.os.SystemClock.elapsedRealtime() - opened < 15_000) continue
                         seekTo = null
                         seek(to)
                         continue
                     }
                     if (android.os.SystemClock.elapsedRealtime() < quietUntil) continue
                     busy.value = false
-                    status.position?.let { last = it }
-                    onStatus(status)
+                    effectiveStatus.position?.let { last = it }
+                    onStatus(effectiveStatus)
                 }
                 "STOPPED", "NO_MEDIA_PRESENT" -> {
                     if (!started) {
@@ -158,7 +175,6 @@ class TvCast(
                 }
                 else -> busy.value = true // TRANSITIONING: loading
             }
-            status.duration?.let { lengthSeen = it }
         }
     }
     private var lengthSeen: Double? = null
@@ -202,9 +218,17 @@ class TvCast(
         override fun open(offset: Long): InputStream {
             if (video.uri.scheme == "http") { // The engine's stream, inside this phone.
                 val c = URL(video.uri.toString()).openConnection() as HttpURLConnection
+                c.connectTimeout = 10_000
+                c.readTimeout = 120_000
                 c.setRequestProperty("Range", "bytes=$offset-")
-                if (c.responseCode != 206) { c.disconnect(); throw IOException("stream answered ${c.responseCode}") }
-                return object : FilterInputStream(c.inputStream) { override fun close() = c.disconnect() }
+                val code = c.responseCode
+                val ok = code == 206 || (offset == 0L && code == 200)
+                if (!ok) { c.disconnect(); throw IOException("stream answered $code") }
+                return object : FilterInputStream(c.inputStream) {
+                    override fun close() {
+                        try { super.close() } finally { c.disconnect() }
+                    }
+                }
             }
             val file = context.contentResolver.openFileDescriptor(video.uri, "r") ?: throw IOException("file is gone")
             return android.os.ParcelFileDescriptor.AutoCloseInputStream(file).also { (it as FileInputStream).channel.position(offset) }

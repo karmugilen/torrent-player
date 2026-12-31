@@ -77,6 +77,7 @@ fun Modifier.tvFocusRing(
     scaleOnFocus: Float = 1.03f,
     focusedColor: Color? = null,
 ): Modifier = composed {
+    if (!LocalIsTv.current) return@composed this
     var focused by remember { mutableStateOf(false) }
     val ringColor = focusedColor ?: MaterialTheme.colorScheme.primary
     val scale by animateFloatAsState(

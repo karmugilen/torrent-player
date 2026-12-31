@@ -31,7 +31,7 @@ V_LIBASS=0.17.3
 V_LIBPLACEBO=v7.349.0
 V_MPV=v0.39.0
 
-LIBS=(libavcodec.so libavdevice.so libavfilter.so libavformat.so libavutil.so
+LIBS=(libavcodec.so libavfilter.so libavformat.so libavutil.so
       libswresample.so libswscale.so libmpv.so libplayer.so libc++_shared.so)
 
 API=26
@@ -151,8 +151,12 @@ mkdir -p "$WORK/ffmpeg"
     --enable-jni --enable-mediacodec --enable-libdav1d --disable-vulkan \
     --disable-static --enable-shared \
     --disable-stripping --disable-doc --disable-programs \
-    --disable-muxers --disable-encoders --disable-devices --disable-filters \
-    --disable-v4l2-m2m >"$WORK/ffmpeg.log" 2>&1 &&
+    --disable-avdevice --enable-avfilter --disable-v4l2-m2m --disable-everything \
+    '--enable-decoder=h264,h264_mediacodec,hevc,hevc_mediacodec,vp8,vp8_mediacodec,vp9,vp9_mediacodec,av1,av1_mediacodec,libdav1d,mpeg1video,mpeg2video,mpeg2_mediacodec,mpeg4,mpeg4_mediacodec,msmpeg4v1,msmpeg4v2,msmpeg4v3,vc1,wmv1,wmv2,wmv3,mjpeg,png,webp,h263,flv,theora,rv10,rv20,rv30,rv40,vp6,vp6f,vp6a,aac,aac_latm,ac3,eac3,dca,opus,vorbis,flac,mp3,mp3float,mp2,mp2float,mp1,truehd,mlp,alac,wmav1,wmav2,wmapro,wmavoice,wmalossless,cook,amrnb,amrwb,adpcm_ima_wav,adpcm_ms,adpcm_ima_qt,pcm_bluray,pcm_dvd,pcm_*,ass,ssa,srt,subrip,webvtt,movtext,pgssub,dvdsub,text,microdvd,sami,dvbsub,subviewer,subviewer1,realtext,jacosub,mpl2,pjs,vplayer,stl,xsub,ccaption' \
+    --enable-demuxer=matroska,mov,mpegts,mpegtsraw,mpegps,mpegvideo,avi,ogg,flv,live_flv,asf,asf_o,rm,wav,flac,mp3,aac,ac3,eac3,dts,h264,hevc,srt,ass,webvtt,subviewer,subviewer1,microdvd,sami,realtext,jacosub,mpl2,pjs,vplayer,stl,vobsub,sup,hls,concat,image2,image2pipe,aiff,caf,ivf,m4v,mjpeg \
+    --enable-parser=h264,hevc,vp8,vp9,av1,mpegvideo,mpeg4video,mpegaudio,aac,aac_latm,ac3,dca,opus,vorbis,flac,vc1,mjpeg,png,webp,mlp,dvdsub,dvbsub,rv34,cook \
+    --enable-protocol=file,http,https,tcp,tls,pipe,fd,data,crypto,httpproxy,async,cache,subfile \
+    --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,vp9_superframe,vp9_superframe_split,av1_frame_split,av1_frame_merge,av1_metadata,extract_extradata,mpeg4_unpack_bframes,dts2pts,null >"$WORK/ffmpeg.log" 2>&1 &&
     make -j"$CORES" >>"$WORK/ffmpeg.log" 2>&1 &&
     make DESTDIR="$PREFIX" install >>"$WORK/ffmpeg.log" 2>&1) ||
     { tail -40 "$WORK/ffmpeg.log"; echo "ffmpeg failed; log: $WORK/ffmpeg.log" >&2; exit 1; }
@@ -177,7 +181,7 @@ meson_build libplacebo -Dvulkan=disabled -Ddemos=false -Dtests=false
 sed -i '/^Libs:/ s|$| -lc++|' "$PREFIX/lib/pkgconfig/libplacebo.pc"
 
 meson_build mpv --default-library shared -Dgpl=false -Dbuild-date=false \
-    -Diconv=disabled -Dlua=disabled -Djavascript=disabled -Dlibmpv=true -Dcplayer=false \
+    -Diconv=disabled -Dlua=disabled -Djavascript=disabled -Dlibavdevice=disabled -Dlibmpv=true -Dcplayer=false \
     -Dmanpage-build=disabled -Dhtml-build=disabled -Dpdf-build=disabled
 
 echo "Building libplayer (JNI wrapper)"
@@ -193,5 +197,6 @@ for l in "${LIBS[@]}"; do
     esac
     cp -L "$src" "$OUT/$l"
 done
+rm -f "$OUT/libavdevice.so"
 echo "$STAMP_KEY" >"$WORK/stamp"
 ls -l "${LIBS[@]/#/$OUT/}"

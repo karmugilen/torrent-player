@@ -70,6 +70,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -466,7 +471,10 @@ private fun SettingsHub(
                             headlineContent = { Text(stringResource(title)) },
                             supportingContent = { Text(stringResource(page.titleRes)) },
                             colors = RowColors,
-                            modifier = Modifier.fillMaxWidth().clickable { onSelect(page) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusRing(shape = MaterialTheme.shapes.medium, scaleOnFocus = 1.0f)
+                                .clickable { onSelect(page) },
                         )
                     }
                 }
@@ -812,9 +820,35 @@ private fun StorageMemorySection(
                 },
                 valueRange = 0f..RAM_CACHE_STEPS_MIB.lastIndex.toFloat(),
                 steps = RAM_CACHE_STEPS_MIB.size - 2,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusRing(shape = MaterialTheme.shapes.small, scaleOnFocus = 1.0f)
+                    .onKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        val delta = when (ev.key) {
+                            Key.DirectionLeft -> -1
+                            Key.DirectionRight -> 1
+                            else -> return@onKeyEvent false
+                        }
+                        val current = ramStep.roundToInt().coerceIn(RAM_CACHE_STEPS_MIB.indices)
+                        val next = (current + delta).coerceIn(RAM_CACHE_STEPS_MIB.indices)
+                        if (delta < 0 && next == current) return@onKeyEvent false
+                        if (next != current) {
+                            ramStep = next.toFloat()
+                            onRamCache(RAM_CACHE_STEPS_MIB[next])
+                        }
+                        true
+                    },
             )
-            FilterChip(selected = state.ramCacheAuto, onClick = onAutoRamCache, label = { Text(stringResource(R.string.settings_auto)) })
+            FilterChip(
+                selected = state.ramCacheAuto,
+                onClick = onAutoRamCache,
+                label = { Text(stringResource(R.string.settings_auto)) },
+                modifier = Modifier.tvFocusRing(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                    scaleOnFocus = 1.0f,
+                ),
+            )
         }
     }
 }
@@ -870,7 +904,26 @@ private fun ConnectionsSection(
                     onMaxPeersCommit()
                 },
                 valueRange = 8f..500f,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusRing(shape = MaterialTheme.shapes.small, scaleOnFocus = 1.0f)
+                    .onKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        val delta = when (ev.key) {
+                            Key.DirectionLeft -> -1
+                            Key.DirectionRight -> 1
+                            else -> return@onKeyEvent false
+                        }
+                        val current = peersDraft.roundToInt().coerceIn(8, 500)
+                        val next = (current + delta * 10).coerceIn(8, 500)
+                        if (delta < 0 && next == current) return@onKeyEvent false
+                        if (next != current) {
+                            peersDraft = next.toFloat()
+                            onMaxPeers(next)
+                            onMaxPeersCommit()
+                        }
+                        true
+                    },
             )
         }
         GroupDivider()

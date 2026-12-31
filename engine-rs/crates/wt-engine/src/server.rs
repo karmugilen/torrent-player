@@ -135,6 +135,7 @@ pub struct EngineServer {
     pub records_by_hash: RwLock<HashMap<String, Arc<RwLock<TorrentRecord>>>>,
     event_version: AtomicU64,
     event_cond: Arc<(Mutex<u64>, Condvar)>,
+    pub(crate) policy_wake: Arc<tokio::sync::Notify>,
     pub payload_transfers_allowed: AtomicBool,
     pub shutting_down: AtomicBool,
     pub ghost_state: crate::ghost::GhostState,
@@ -282,10 +283,22 @@ impl EngineServer {
                 let dialer = dialer.clone();
                 Box::pin(async move {
                     let epoch = dialer.epoch();
-                    let stream = tokio::time::timeout(
-                        Duration::from_secs(6),
-                        tokio::net::TcpStream::connect(address),
-                    )
+                    let stream = tokio::time::timeout(Duration::from_secs(6), async {
+                        let addrs = wt_core::tracker_dns::resolve_tracker_endpoint(&address).await?;
+                        let mut last_err = None;
+                        for addr in addrs {
+                            match tokio::net::TcpStream::connect(addr).await {
+                                Ok(s) => return Ok(s),
+                                Err(e) => last_err = Some(e),
+                            }
+                        }
+                        Err(last_err.unwrap_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                "tracker hostname resolved to no addresses",
+                            )
+                        }))
+                    })
                     .await
                     .map_err(|_| {
                         std::io::Error::new(std::io::ErrorKind::TimedOut, "tracker dial timed out")
@@ -384,6 +397,7 @@ impl EngineServer {
             records_by_hash: RwLock::new(HashMap::new()),
             event_version: AtomicU64::new(1),
             event_cond: Arc::new((Mutex::new(1), Condvar::new())),
+            policy_wake: Arc::new(tokio::sync::Notify::new()),
             payload_transfers_allowed: AtomicBool::new(true),
             shutting_down: AtomicBool::new(false),
             ghost_state: Default::default(),
@@ -462,15 +476,27 @@ impl EngineServer {
             }
             let mut seen = HashSet::new();
             let mut cached = Vec::new();
+            let listen_ports = rec.torrent.inner.peer_listen_ports.read().clone();
             let conns = rec.torrent.peer_conns();
             let previous = std::mem::take(&mut rec.reconnect_peers);
-            let candidates = conns.iter().map(|pc| wt_core::PeerInfo {
-                id: None,
-                addr: pc.remote_addr,
-                source: pc.source,
-                supports_encryption: pc.encrypted,
-                pex: Default::default(),
-                trusted: false,
+            let candidates = conns.iter().filter_map(|pc| {
+                let addr = if pc.outgoing || matches!(pc.transport, wt_types::Transport::Utp) {
+                    pc.remote_addr
+                } else {
+                    let port = *listen_ports.get(&pc.remote_addr)?;
+                    if port == 0 {
+                        return None;
+                    }
+                    std::net::SocketAddr::new(pc.remote_addr.ip(), port)
+                };
+                Some(wt_core::PeerInfo {
+                    id: None,
+                    addr,
+                    source: pc.source,
+                    supports_encryption: pc.encrypted,
+                    pex: Default::default(),
+                    trusted: false,
+                })
             }).chain(previous);
             for peer in candidates {
                 if cached.len() >= 80 || peer.addr.port() == 0 || !seen.insert(peer.addr) {
@@ -760,6 +786,7 @@ impl EngineServer {
         *ver = ver.wrapping_add(1);
         self.event_version.store(*ver, Ordering::SeqCst);
         cvar.notify_all();
+        self.policy_wake.notify_one();
     }
 
     pub fn wait_for_change(&self, after: u64, timeout: Duration) -> u64 {
@@ -2371,6 +2398,7 @@ impl EngineServer {
         if let Some(allowed) = req.payload_transfers_allowed {
             self.payload_transfers_allowed
                 .store(allowed, Ordering::SeqCst);
+            self.client.set_payload_transfers_allowed(allowed);
         }
 
         // File priorities and upload admission are independent of dialing/RAM settings.

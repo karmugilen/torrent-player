@@ -149,25 +149,46 @@ meson_lib dav1d -Denable_tests=false -Denable_tools=false
 
 cmake_lib uchardet -DBUILD_BINARY=OFF
 
+HAS_TLS=0
+HAS_XML2=0
 if [ "$TARGET" = windows ]; then
   FF=(--enable-cross-compile --target-os=mingw32 --arch=$ARCH --cross-prefix=$HOST- --cc=$T_CC
-    --cxx=$T_CXX --pkg-config=pkg-config --pkg-config-flags=--static --enable-d3d11va --enable-dxva2)
+    --cxx=$T_CXX --pkg-config=pkg-config --pkg-config-flags=--static --enable-d3d11va --enable-dxva2
+    --enable-schannel)
+  HAS_TLS=1
 else
   FF=(--enable-pic --enable-vaapi --enable-libdrm)
+  if pkg-config --exists gnutls; then FF+=(--enable-gnutls); HAS_TLS=1; fi
+  if pkg-config --exists libxml-2.0; then FF+=(--enable-libxml2); HAS_XML2=1; fi
 fi
 ffmpeg() {
   mkdir -p "$WORK/ffmpeg" && cd "$WORK/ffmpeg"
-  # The encoders write thumbnails; the filters are the ones mpv adds by itself.
+  # --disable-everything + allowlist drops hundreds of unused legacy/game/broadcast codecs
+  # and containers; --enable-hwaccels and --enable-bsfs keep hwdec and packet framing working.
+  # The encoders write thumbnails/screenshots; the filters are the ones mpv adds by itself.
+  local decoders="h264,hevc,av1,libdav1d,vp8,vp9,mpeg1video,mpeg2video,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,wmv1,wmv2,wmv3,vc1,theora,flv,h263,h263i,h263p,rv30,rv40,prores,ffv1,huffyuv,utvideo,rawvideo,mjpeg,png,webp,bmp,gif,tiff"
+  decoders+=",aac,aac_latm,ac3,eac3,dca,truehd,mlp,opus,vorbis,flac,alac,ape,wavpack,tta,tak,mp1,mp1float,mp2,mp2float,mp3,mp3float,mp3adu,mp3adufloat,mp3on4,mp3on4float,wmav1,wmav2,wmapro,wmavoice,wmalossless,amrnb,amrwb,cook,sipr,ra_144,ra_288,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_u8,pcm_s8,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_alaw,pcm_mulaw,pcm_bluray,pcm_dvd,pcm_s16le_planar,adpcm_ms,adpcm_ima_wav,adpcm_ima_qt,adpcm_swf"
+  decoders+=",ass,ssa,subrip,srt,text,movtext,webvtt,pgssub,dvdsub,dvbsub,xsub,ccaption,microdvd,mpl2,pjs,realtext,sami,stl,subviewer,subviewer1,vplayer,jacosub"
+  local demuxers="matroska,mov,avi,mpegts,mpegps,mpegvideo,flv,live_flv,ogg,asf,asf_o,rm,mp3,flac,wav,aiff,aac,ac3,eac3,dts,dtshd,truehd,mlp,ape,wv,tta,caf,hls,concat,srt,ass,webvtt,vobsub,sup,microdvd,mpl2,pjs,realtext,sami,stl,subviewer,subviewer1,vplayer,jacosub,lrc,image2,mjpeg,image_png_pipe,image_jpeg_pipe,image_webp_pipe,image_bmp_pipe,image_gif_pipe,image_tiff_pipe,gif,h264,hevc,av1,ivf,mxf,nut"
+  [ "$HAS_XML2" = 1 ] && demuxers+=",dash"
+  local parsers="h264,hevc,av1,vp8,vp9,vp3,mpegvideo,mpeg4video,h263,vc1,rv34,mjpeg,png,webp,bmp,gif,aac,aac_latm,ac3,dca,mlp,opus,vorbis,flac,mpegaudio,cook,sipr,tak,dvdsub,dvbsub"
+  local protocols="file,http,httpproxy,tcp,pipe,data,crypto,subfile"
+  [ "$HAS_TLS" = 1 ] && protocols+=",https,tls"
   "$DEPS/ffmpeg/configure" --prefix="$PREFIX" --enable-static --disable-shared "${FF[@]}" \
     --disable-autodetect --enable-zlib --enable-libdav1d \
     "${NV[@]}" \
-    --disable-debug --disable-doc --disable-programs --disable-muxers --disable-devices \
-    --disable-encoders --enable-encoder=mjpeg,png \
-    --disable-filters --enable-filter=scale,format,aformat,aresample,bwdif,yadif,rotate,transpose,hflip,vflip \
+    --disable-debug --disable-doc --disable-programs --disable-everything \
+    --enable-hwaccels --enable-bsfs \
+    --enable-encoder=mjpeg,png \
+    --enable-filter=scale,format,aformat,aresample,bwdif,yadif,rotate,transpose,hflip,vflip \
+    --enable-protocol="$protocols" \
+    --enable-demuxer="$demuxers" \
+    --enable-parser="$parsers" \
+    --enable-decoder="$decoders" \
     --extra-cflags="$CFLAGS"
   make -j"$CORES" install
 }
-run ffmpeg bash -ec "$(declare -f ffmpeg); $(declare -p WORK DEPS PREFIX CORES FF NV CFLAGS); ffmpeg"
+run ffmpeg bash -ec "$(declare -f ffmpeg); $(declare -p WORK DEPS PREFIX CORES FF NV CFLAGS HAS_TLS HAS_XML2); ffmpeg"
 
 meson_lib freetype -Dharfbuzz=disabled -Dbrotli=disabled -Dbzip2=disabled -Dpng=disabled
 meson_lib fribidi -Dtests=false -Ddocs=false -Dbin=false

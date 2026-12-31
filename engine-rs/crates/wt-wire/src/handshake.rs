@@ -84,18 +84,27 @@ pub struct HandshakeResult {
     pub peer_id: PeerId,
 }
 
-pub async fn write_handshake<W: AsyncWrite + Unpin>(
-    writer: &mut W,
+pub fn encode_handshake(
     info_hash: &InfoHash,
     peer_id: &PeerId,
     extensions: &PeerExtensionBits,
-) -> io::Result<()> {
+) -> [u8; HANDSHAKE_LEN] {
     let mut buf = [0u8; HANDSHAKE_LEN];
     buf[0] = 19;
     buf[1..20].copy_from_slice(PROTOCOL_STR);
     buf[20..28].copy_from_slice(&extensions.0);
     buf[28..48].copy_from_slice(&info_hash.0);
     buf[48..68].copy_from_slice(peer_id);
+    buf
+}
+
+pub async fn write_handshake<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    info_hash: &InfoHash,
+    peer_id: &PeerId,
+    extensions: &PeerExtensionBits,
+) -> io::Result<()> {
+    let buf = encode_handshake(info_hash, peer_id, extensions);
     writer.write_all(&buf).await
 }
 

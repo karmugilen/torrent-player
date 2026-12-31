@@ -21,7 +21,10 @@ use wt_wire::ext::{
 };
 use wt_wire::handshake::PeerExtensionBits;
 use wt_wire::holepunch::{HolepunchMsg, EXTENSION_NAME_HOLEPUNCH};
-use wt_wire::message::{unmarshal_bitfield, Message};
+use wt_wire::message::Message;
+
+/// Maximum block length accepted from a remote peer Request (128 KiB).
+const MAX_INCOMING_REQUEST_LENGTH: u32 = 128 * 1024;
 
 /// Go `PeerMaxRequests` default before the peer's LTEP `reqq` arrives.
 pub const DEFAULT_PEER_MAX_REQUESTS: usize = 250;
@@ -111,6 +114,12 @@ pub trait PeerTorrent: Send + Sync + 'static {
             .copied()
             .filter(|&req| self.requesting_peer(req) != Some(peer) && self.hedge_peer(req) != Some(peer))
             .collect()
+    }
+    /// Whether any of `requests` is no longer held by `peer` or its hedge.
+    fn has_displaced_requests(&self, requests: &HashSet<RequestIndex>, peer: PeerKey) -> bool {
+        requests
+            .iter()
+            .any(|&req| self.requesting_peer(req) != Some(peer) && self.hedge_peer(req) != Some(peer))
     }
     fn peer_closed(&self, _addr: SocketAddr) {}
     fn update_peer_snapshot(&self, _info: PeerConnInfo) {}
@@ -1504,9 +1513,25 @@ impl<T: PeerTorrent> PeerConnHandler<T> {
             }
         }
         let mut next = Bitset::new();
-        for (i, has) in unmarshal_bitfield(bf).into_iter().enumerate() {
-            if has && (n == 0 || (i as u32) < n) {
-                next.insert(i as u32);
+        for (byte_idx, &byte) in bf.iter().enumerate() {
+            let Some(base) = byte_idx.checked_mul(8) else {
+                break;
+            };
+            if n > 0 && base >= n as usize {
+                break;
+            }
+            if byte == 0 {
+                continue;
+            }
+            for bit in 0..8usize {
+                if (byte & (0x80 >> bit)) != 0 {
+                    let Some(piece) = base.checked_add(bit).and_then(|v| u32::try_from(v).ok()) else {
+                        break;
+                    };
+                    if n == 0 || piece < n {
+                        next.insert(piece);
+                    }
+                }
             }
         }
         let old = std::mem::replace(&mut *self.live.pieces.write(), next);
@@ -1696,6 +1721,17 @@ impl<T: PeerTorrent> PeerConnHandler<T> {
         begin: u32,
         length: u32,
     ) -> Result<()> {
+        if length == 0 || length > MAX_INCOMING_REQUEST_LENGTH {
+            self.send(
+                handle,
+                Message::Reject {
+                    index,
+                    begin,
+                    length,
+                },
+            );
+            return Ok(());
+        }
         if self.state.am_choking && !self.state.peer_allowed_fast.contains(&index) {
             self.send(
                 handle,
@@ -1910,9 +1946,10 @@ impl<T: PeerTorrent + 'static> ConnHandler for PeerConnHandler<T> {
             }
         } else {
             self.expire_stale_requests(handle);
-            let displaced = !self.torrent
-                .displaced_requests(&self.state.outstanding_requests, self.key())
-                .is_empty();
+            let displaced = !self.state.outstanding_requests.is_empty()
+                && self
+                    .torrent
+                    .has_displaced_requests(&self.state.outstanding_requests, self.key());
             // Go NudgeUrgentRequests: only peers with spare request slots.
             let nudged = handle.take_update_request()
                 && self.state.outstanding_requests.len() < self.nominal_max();

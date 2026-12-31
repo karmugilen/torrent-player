@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QVersionNumber>
 #include <cstdio>
@@ -174,8 +175,19 @@ void Updater::restart() {
 void Updater::launch() {
     if (!m_restart)
         return;
-    if (m_kind == Kind::Installer)
+    if (m_kind == Kind::Installer) {
         QProcess::startDetached(target(), {"/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"});
-    else
-        QProcess::startDetached(target(), {});
+    } else {
+        QProcess process;
+        process.setProgram(target());
+        if (m_kind == Kind::AppImage) {
+            // Strip stale AppImage mount variables so the replacement does not inherit the dying FUSE mount.
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            for (const char *var : {"APPDIR", "APPIMAGE", "LD_LIBRARY_PATH", "QT_PLUGIN_PATH",
+                                    "QML2_IMPORT_PATH", "ARGV0", "OWD"})
+                env.remove(QString::fromLatin1(var));
+            process.setProcessEnvironment(env);
+        }
+        process.startDetached();
+    }
 }

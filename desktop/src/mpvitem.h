@@ -151,6 +151,7 @@ private:
     void command(const QStringList &args, quint64 userdata = 0);
     void readTracks(void *node);
     void checkStall();
+    void updateStallTimer();
 
     std::shared_ptr<mpv_handle> m_mpv;
     std::shared_ptr<MpvShared> m_shared;

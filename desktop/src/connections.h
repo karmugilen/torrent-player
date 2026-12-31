@@ -6,10 +6,14 @@
 #include <QAbstractListModel>
 #include <QHash>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 #include <QVariantList>
 #include <QVector>
+
+class QWindow;
 
 // One connected peer from GET /connections/<id>, as the Android app reads it.
 struct PeerInfo {
@@ -154,6 +158,8 @@ signals:
 
 private:
     QString resolvedEngineId() const;
+    void attachWindow();
+    bool windowVisible() const;
     void updateTimer();
     void poll();
     void applySnapshot(const QJsonObject &body, int status);
@@ -168,6 +174,7 @@ private:
     bool m_loading = false;
     bool m_unavailable = false;
     bool m_haveSnapshot = false;
+    bool m_inFlight = false;
     PeerListModel m_peerModel;
     QVariantList m_countries;
     QVariantList m_transports;
@@ -175,5 +182,7 @@ private:
     QHash<QString, PeerInfo> m_previousPeers;
     QVector<PeerInfo> m_peers;
     QTimer m_timer;
+    QPointer<QWindow> m_window;
+    QMetaObject::Connection m_itemWindowConn;
     int m_requestGeneration = 0;
 };

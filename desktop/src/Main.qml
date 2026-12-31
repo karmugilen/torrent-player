@@ -137,7 +137,7 @@ ApplicationWindow {
 
     // ---- Window placement, remembered across launches (Settings.windowState) ----
     // Wayland and offscreen do not report or accept positions; only the size is kept there.
-    readonly property bool positionKnown: Qt.platform.pluginName !== "wayland" && Qt.platform.pluginName !== "offscreen"
+    readonly property bool positionKnown: !Qt.platform.pluginName.startsWith("wayland") && Qt.platform.pluginName !== "offscreen"
     property rect normalGeometry: Qt.rect(x, y, width, height)
     property bool wasMaximized: false
     property bool placementRestored: false

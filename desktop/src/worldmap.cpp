@@ -16,6 +16,9 @@ WorldMap::WorldMap(QQuickItem *parent) : QQuickPaintedItem(parent) {
     setAcceptedMouseButtons(Qt::LeftButton);
     setAntialiasing(true);
     setOpaquePainting(true);
+    m_resizeTimer.setSingleShot(true);
+    m_resizeTimer.setInterval(80);
+    connect(&m_resizeTimer, &QTimer::timeout, this, [this] { update(); });
     rebuildSummary();
 }
 
@@ -92,7 +95,12 @@ void WorldMap::setSelectedCode(const QString &code) {
 
 void WorldMap::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) {
     QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
-    update();
+    if (newGeometry.size() == oldGeometry.size())
+        return;
+    if (m_landImage.isNull())
+        update();
+    else
+        m_resizeTimer.start();
 }
 
 QPointF WorldMap::project(double longitude, double latitude, const QSizeF &size) const {
@@ -110,64 +118,64 @@ QHash<QString, int> WorldMap::countsFrom(const QVariantList &countries) {
     return counts;
 }
 
-void WorldMap::ensureGeometry() {
-    if (m_geometryLoaded || m_geometryFailed)
-        return;
-    QFile file(QStringLiteral(":/world-map.json"));
-    if (!file.open(QIODevice::ReadOnly)) {
-        m_geometryFailed = true;
-        rebuildSummary();
-        return;
-    }
-    const QJsonArray array = QJsonDocument::fromJson(file.readAll()).array();
-    m_shapes.clear();
-    m_shapes.reserve(array.size());
-    for (const QJsonValue &value : array) {
-        const QJsonObject country = value.toObject();
-        CountryShape shape;
-        shape.code = country.value(QStringLiteral("code")).toString().toUpper();
-        shape.name = country.value(QStringLiteral("name")).toString();
-        shape.longitude = country.value(QStringLiteral("longitude")).toDouble();
-        shape.latitude = country.value(QStringLiteral("latitude")).toDouble();
-        const QJsonArray rings = country.value(QStringLiteral("rings")).toArray();
-        for (const QJsonValue &ringValue : rings) {
-            Ring ring;
-            const QJsonArray points = ringValue.toArray();
-            ring.points.reserve(points.size());
-            for (const QJsonValue &pointValue : points) {
-                const QJsonArray point = pointValue.toArray();
-                if (point.size() < 2)
-                    continue;
-                ring.points.append(QPointF(point.at(0).toDouble(), point.at(1).toDouble()));
-            }
-            if (ring.points.isEmpty())
-                continue;
-            QPainterPath outline;
-            for (int i = 0; i < ring.points.size(); ++i) {
-                const QPointF lonLat = ring.points.at(i);
-                const QPointF point(lonLat.x() + 180.0, 90.0 - lonLat.y());
-                if (i == 0 || qAbs(lonLat.x() - ring.points.at(i - 1).x()) > 180.0)
-                    outline.moveTo(point);
-                else
-                    outline.lineTo(point);
-            }
-            outline.closeSubpath();
-            shape.outlines.append(outline);
+const WorldMap::SharedGeometry &WorldMap::sharedGeometry() {
+    static const SharedGeometry geometry = [] {
+        SharedGeometry g;
+        QFile file(QStringLiteral(":/world-map.json"));
+        if (!file.open(QIODevice::ReadOnly)) {
+            g.failed = true;
+            return g;
         }
-        if (!shape.code.isEmpty())
-            m_shapes.append(shape);
-    }
-    m_geometryLoaded = true;
-    rebuildSummary();
+        const QJsonArray array = QJsonDocument::fromJson(file.readAll()).array();
+        g.shapes.reserve(array.size());
+        for (const QJsonValue &value : array) {
+            const QJsonObject country = value.toObject();
+            CountryShape shape;
+            shape.code = country.value(QStringLiteral("code")).toString().toUpper();
+            shape.name = country.value(QStringLiteral("name")).toString();
+            shape.longitude = country.value(QStringLiteral("longitude")).toDouble();
+            shape.latitude = country.value(QStringLiteral("latitude")).toDouble();
+            const QJsonArray rings = country.value(QStringLiteral("rings")).toArray();
+            for (const QJsonValue &ringValue : rings) {
+                Ring ring;
+                const QJsonArray points = ringValue.toArray();
+                ring.points.reserve(points.size());
+                for (const QJsonValue &pointValue : points) {
+                    const QJsonArray point = pointValue.toArray();
+                    if (point.size() < 2)
+                        continue;
+                    ring.points.append(QPointF(point.at(0).toDouble(), point.at(1).toDouble()));
+                }
+                if (ring.points.isEmpty())
+                    continue;
+                QPainterPath outline;
+                for (int i = 0; i < ring.points.size(); ++i) {
+                    const QPointF lonLat = ring.points.at(i);
+                    const QPointF point(lonLat.x() + 180.0, 90.0 - lonLat.y());
+                    if (i == 0 || qAbs(lonLat.x() - ring.points.at(i - 1).x()) > 180.0)
+                        outline.moveTo(point);
+                    else
+                        outline.lineTo(point);
+                }
+                outline.closeSubpath();
+                shape.outlines.append(outline);
+            }
+            if (!shape.code.isEmpty())
+                g.shapes.append(shape);
+        }
+        g.loaded = true;
+        return g;
+    }();
+    return geometry;
 }
 
 void WorldMap::rebuildSummary() {
-    ensureGeometry();
+    const SharedGeometry &geom = sharedGeometry();
     const QString before = m_summary;
     int located = 0;
     int mappedCountries = 0;
     QString selectedLine;
-    for (const CountryShape &shape : m_shapes) {
+    for (const CountryShape &shape : geom.shapes) {
         const int count = m_counts.value(shape.code);
         if (count <= 0)
             continue;
@@ -176,9 +184,9 @@ void WorldMap::rebuildSummary() {
         if (shape.code == m_selectedCode)
             selectedLine = tr("%1 · %n connected peers", "", count).arg(shape.name);
     }
-    if (m_geometryFailed) {
+    if (geom.failed) {
         m_summary = tr("World map unavailable");
-    } else if (!m_geometryLoaded) {
+    } else if (!geom.loaded) {
         m_summary = tr("Loading world map…");
     } else if (!selectedLine.isEmpty()) {
         m_summary = selectedLine;
@@ -226,7 +234,7 @@ void WorldMap::drawLand(QPainter &painter, const QSizeF &size) const {
     idleStroke.setAlpha(30);
     const QPen activePen(activeStroke, 0.5), idlePen(idleStroke, 0.5);
     const QTransform toItem = QTransform::fromScale(size.width() / 360.0, size.height() / 180.0);
-    for (const CountryShape &shape : std::as_const(m_shapes)) {
+    for (const CountryShape &shape : sharedGeometry().shapes) {
         const bool on = m_counts.value(shape.code) > 0;
         for (const QPainterPath &outline : shape.outlines) {
             const QPainterPath path = toItem.map(outline);
@@ -237,7 +245,7 @@ void WorldMap::drawLand(QPainter &painter, const QSizeF &size) const {
 }
 
 void WorldMap::paint(QPainter *painter) {
-    ensureGeometry();
+    const SharedGeometry &geom = sharedGeometry();
     const QSizeF size = boundingRect().size();
     if (size.width() < 1 || size.height() < 1)
         return;
@@ -259,7 +267,7 @@ void WorldMap::paint(QPainter *painter) {
     }
     painter->drawImage(QPointF(0, 0), m_landImage);
 
-    for (const CountryShape &shape : m_shapes) {
+    for (const CountryShape &shape : geom.shapes) {
         const int count = m_counts.value(shape.code);
         if (count <= 0)
             continue;
@@ -287,11 +295,10 @@ void WorldMap::paint(QPainter *painter) {
 }
 
 void WorldMap::mousePressEvent(QMouseEvent *event) {
-    ensureGeometry();
     const QSizeF size = boundingRect().size();
     QString nearest;
     qreal best = std::numeric_limits<qreal>::max();
-    for (const CountryShape &shape : m_shapes) {
+    for (const CountryShape &shape : sharedGeometry().shapes) {
         if (m_counts.value(shape.code) <= 0)
             continue;
         const QPointF point = project(shape.longitude, shape.latitude, size);

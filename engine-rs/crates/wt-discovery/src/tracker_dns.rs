@@ -1,13 +1,23 @@
 //! Optional tracker-only DNS. System is the default. No silent fallback for a
 //! selected custom resolver. Existing pooled connections and UDP tracker
 //! addresses are retained; reopen the torrent/app to use a newly selected mode.
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use parking_lot::RwLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
+
+const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+const DNS_CACHE_MAX_ENTRIES: usize = 256;
+const AAAA_GRACE: Duration = Duration::from_millis(200);
+
+static DNS_CACHE: LazyLock<RwLock<HashMap<String, (Instant, Vec<IpAddr>)>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+static CONFIG_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 enum Resolver {
@@ -97,6 +107,8 @@ pub fn configure(mode: &str, custom: &str) -> Result<(), String> {
         },
         resolver,
     };
+    CONFIG_GEN.fetch_add(1, Ordering::SeqCst);
+    DNS_CACHE.write().clear();
     Ok(())
 }
 
@@ -319,18 +331,70 @@ pub async fn resolve_host(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> 
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
+    let config_gen = CONFIG_GEN.load(Ordering::SeqCst);
     let resolver = CONFIG.read().resolver.clone();
     if matches!(&resolver, Resolver::System) || host.eq_ignore_ascii_case("localhost") {
         return Ok(tokio::net::lookup_host((host, port)).await?.collect());
     }
-    let (a, aaaa) = tokio::join!(
-        lookup_kind(resolver.clone(), host, 1),
-        lookup_kind(resolver, host, 28)
-    );
-    let mut addrs = a.unwrap_or_default();
-    addrs.extend(aaaa.unwrap_or_default());
+    let key = host.trim_end_matches('.').to_ascii_lowercase();
+    let now = Instant::now();
+    if let Some((expires, ips)) = DNS_CACHE.read().get(&key) {
+        if *expires > now && !ips.is_empty() {
+            return Ok(ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect());
+        }
+    }
+
+    let a_fut = lookup_kind(resolver.clone(), host, 1);
+    let aaaa_fut = lookup_kind(resolver, host, 28);
+    tokio::pin!(a_fut);
+    tokio::pin!(aaaa_fut);
+
+    let (a_ips, aaaa_ips) = tokio::select! {
+        a_res = &mut a_fut => {
+            let a = a_res.unwrap_or_default();
+            let aaaa = if !a.is_empty() {
+                tokio::time::timeout(AAAA_GRACE, &mut aaaa_fut)
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_default()
+            } else {
+                (&mut aaaa_fut).await.unwrap_or_default()
+            };
+            (a, aaaa)
+        }
+        aaaa_res = &mut aaaa_fut => {
+            let aaaa = aaaa_res.unwrap_or_default();
+            let a = if !aaaa.is_empty() {
+                tokio::time::timeout(AAAA_GRACE, &mut a_fut)
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_default()
+            } else {
+                (&mut a_fut).await.unwrap_or_default()
+            };
+            (a, aaaa)
+        }
+    };
+
+    let mut addrs = a_ips;
+    addrs.extend(aaaa_ips);
     if addrs.is_empty() {
         return Err(missing());
+    }
+    if CONFIG_GEN.load(Ordering::SeqCst) == config_gen {
+        let mut cache = DNS_CACHE.write();
+        if CONFIG_GEN.load(Ordering::SeqCst) == config_gen {
+            if cache.len() >= DNS_CACHE_MAX_ENTRIES {
+                let now = Instant::now();
+                cache.retain(|_, (exp, _)| *exp > now);
+                if cache.len() >= DNS_CACHE_MAX_ENTRIES {
+                    cache.clear();
+                }
+            }
+            cache.insert(key, (Instant::now() + DNS_CACHE_TTL, addrs.clone()));
+        }
     }
     Ok(addrs
         .into_iter()

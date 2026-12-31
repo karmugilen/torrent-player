@@ -811,6 +811,14 @@ impl TorrentInner {
         if self.closed.load(Ordering::Relaxed) {
             return 0;
         }
+        if self
+            .client
+            .read()
+            .upgrade()
+            .is_some_and(|c| !c.payload_transfers_allowed.load(Ordering::Relaxed))
+        {
+            return 0;
+        }
         let max = self.conn_limit();
         let established = self.conn_handles.read().len();
         if established < max {

@@ -53,8 +53,8 @@ public:
     // that. A run of a minute or more resets the count. Pure, for tests.
     static int restartDelayMs(int exitsInARow);
 
-    void get(const QString &path, Reply reply = {});
-    void post(const QString &path, const QJsonObject &body, Reply reply = {});
+    void get(const QString &path, Reply reply = {}, int timeoutMs = 0);
+    void post(const QString &path, const QJsonObject &body, Reply reply = {}, int timeoutMs = 0);
 
 signals:
     void stateChanged();
@@ -62,7 +62,7 @@ signals:
     void started();
 
 private:
-    void request(const QByteArray &method, const QString &path, const QByteArray &body, Reply reply);
+    void request(const QByteArray &method, const QString &path, const QByteArray &body, Reply reply, int timeoutMs);
     void fail(const QString &message);
     void exited(const QString &message);
     void closeTorrents(const QString &base, const QStringList &ids);

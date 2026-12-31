@@ -107,9 +107,10 @@ $crt = Get-ChildItem -Directory "$env:VCToolsRedistDir\$Arch\Microsoft.VC*.CRT" 
 if (-not $crt) { throw "no MSVC runtime under VCToolsRedistDir ($env:VCToolsRedistDir)" }
 Copy-Item "$($crt.FullName)\*.dll" $Stage
 Copy-Item $dll.FullName $Stage
-# Material is the only style the app uses (with Basic, its fallback). It draws with the
-# graphics driver's OpenGL (AA_UseDesktopOpenGL), so not the software one or Direct3D's compilers.
-foreach ($unused in 'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll', 'qmltooling') {
+# Material is the only style the app uses (with Basic, its fallback). Keep opengl32sw.dll
+# as a software fallback for Windows 11 ARM64 machines without the OpenGL Compatibility Pack;
+# drop Direct3D's shader compilers and QML tooling we do not use.
+foreach ($unused in 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll', 'qmltooling') {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$Stage\$unused"
 }
 foreach ($style in 'FluentWinUI3', 'Fusion', 'Imagine', 'Universal', 'Windows') {

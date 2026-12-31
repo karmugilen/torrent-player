@@ -51,6 +51,21 @@ bool Autostart::enabled() const {
     return QFile::exists(desktopFilePath());
 }
 
+#ifndef Q_OS_MACOS
+static QString linuxExecLine() {
+    const QString appImage = qEnvironmentVariable("APPIMAGE");
+    if (appImage.isEmpty())
+        return QStringLiteral("torrentplayer --background");
+    QString escaped = appImage;
+    escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"))
+        .replace(QLatin1Char('"'), QStringLiteral("\\\""))
+        .replace(QLatin1Char('`'), QStringLiteral("\\`"))
+        .replace(QLatin1Char('$'), QStringLiteral("\\$"))
+        .replace(QLatin1Char('%'), QStringLiteral("%%"));
+    return QStringLiteral("\"%1\" --background").arg(escaped);
+}
+#endif
+
 void Autostart::setEnabled(bool enabled) {
     if (enabled == this->enabled())
         return;
@@ -71,7 +86,7 @@ void Autostart::setEnabled(bool enabled) {
 #ifdef Q_OS_MACOS
         writeDesktopFile(desktopFilePath(), launchAgentContents(QCoreApplication::applicationFilePath()));
 #else
-        writeDesktopFile(desktopFilePath(), desktopFileContents());
+        writeDesktopFile(desktopFilePath(), desktopFileContents(linuxExecLine()));
 #endif
     } else {
         removeDesktopFile(desktopFilePath());

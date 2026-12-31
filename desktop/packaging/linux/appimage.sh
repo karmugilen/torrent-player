@@ -99,7 +99,8 @@ find "$APPDIR/usr/plugins/$gfx" -type f ! -name 'libqt-plugin-wayland-egl.so' -d
 for style in FluentWinUI3 Fusion Imagine Universal; do
   rm -rf "$APPDIR/usr/qml/QtQuick/Controls/$style" "$APPDIR"/usr/lib/libQt6QuickControls2"$style"*
 done
-rm -rf "$APPDIR/usr/qml/QtQuick/Controls/designer" "$APPDIR/usr/qml/QtQuick/NativeStyle"
+rm -rf "$APPDIR/usr/qml/QtQuick/Controls/designer" "$APPDIR/usr/qml/QtQuick/NativeStyle" \
+  "$APPDIR/usr/translations" "$APPDIR/usr/plugins/sqldrivers" "$APPDIR/usr/plugins/qmltooling"
 find "$APPDIR/usr/qml" \( -name '*.qmltypes' -o -name designer \) -prune -exec rm -rf {} +
 
 "$TOOLS/linuxdeploy-plugin-appimage-$ARCH.AppImage" --appdir "$APPDIR"

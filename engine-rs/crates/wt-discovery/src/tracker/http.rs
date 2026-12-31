@@ -263,21 +263,27 @@ fn build_http_get(path: &str, host: &str, user_agent: &str) -> Vec<u8> {
     req.into_bytes()
 }
 
+fn tracker_tls_connector() -> &'static tokio_rustls::TlsConnector {
+    static CONNECTOR: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
+    CONNECTOR.get_or_init(|| {
+        crate::ensure_rustls_provider();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut cfg = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        // Match Go tracker TLS: allow self-signed / private trackers.
+        cfg.dangerous()
+            .set_certificate_verifier(Arc::new(NoVerifier));
+        tokio_rustls::TlsConnector::from(Arc::new(cfg))
+    })
+}
+
 async fn tls_wrap(
     tcp: tokio::net::TcpStream,
     server_name: &str,
 ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
-    crate::ensure_rustls_provider();
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let cfg = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    // Match Go tracker TLS: allow self-signed / private trackers.
-    let mut cfg = cfg;
-    cfg.dangerous()
-        .set_certificate_verifier(Arc::new(NoVerifier));
-    let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+    let connector = tracker_tls_connector();
     let name = rustls::pki_types::ServerName::try_from(server_name.to_string())
         .map_err(|e| TrackerError::Other(format!("bad server name: {e}")))?;
     connector
@@ -326,6 +332,8 @@ impl rustls::client::danger::ServerCertVerifier for NoVerifier {
     }
 }
 
+const MAX_HTTP_TRACKER_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
 async fn http1_exchange<S>(mut stream: S, request: &[u8]) -> Result<(u16, Vec<u8>)>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -335,20 +343,35 @@ where
 
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 2048];
+    let mut header_end: Option<usize> = None;
+    let mut expected_len: Option<usize> = None;
     loop {
         let n = stream.read(&mut tmp).await.map_err(TrackerError::Io)?;
         if n == 0 {
             break;
         }
+        if buf.len() + n > MAX_HTTP_TRACKER_RESPONSE_BYTES {
+            return Err(TrackerError::Other(
+                "http tracker response exceeded size limit".into(),
+            ));
+        }
         buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            // Keep reading until EOF (Connection: close) or Content-Length satisfied.
-            if let Some(cl) = content_length(&buf) {
-                if let Some(header_end) = find_header_end(&buf) {
-                    if buf.len() >= header_end + cl {
-                        break;
+        if header_end.is_none() {
+            if let Some(end) = find_header_end(&buf) {
+                header_end = Some(end);
+                expected_len = content_length(&buf[..end]);
+                if let Some(cl) = expected_len {
+                    if end.saturating_add(cl) > MAX_HTTP_TRACKER_RESPONSE_BYTES {
+                        return Err(TrackerError::Other(
+                            "http tracker content-length exceeded size limit".into(),
+                        ));
                     }
                 }
+            }
+        }
+        if let (Some(end), Some(cl)) = (header_end, expected_len) {
+            if buf.len() >= end.saturating_add(cl) {
+                break;
             }
         }
     }
@@ -359,8 +382,8 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
-fn content_length(buf: &[u8]) -> Option<usize> {
-    let text = std::str::from_utf8(buf).ok()?;
+fn content_length(header_bytes: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(header_bytes).ok()?;
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("content-length:") {
@@ -412,6 +435,9 @@ fn set_announce_params(url: &mut Url, ar: &AnnounceRequest, opts: &AnnounceOpt) 
         ("compact".into(), "1".into()),
         ("supportcrypto".into(), "1".into()),
     ];
+    if ar.num_want >= 0 {
+        pairs.push(("numwant".into(), ar.num_want.to_string()));
+    }
     if ar.event != AnnounceEvent::None {
         pairs.push(("event".into(), ar.event.as_str().to_string()));
     }

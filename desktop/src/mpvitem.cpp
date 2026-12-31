@@ -10,7 +10,6 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QtGui/qguiapplication_platform.h>
-#include <clocale>
 #include <mutex>
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -122,12 +121,14 @@ public:
             {MPV_RENDER_PARAM_FLIP_Y, &flip},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
+        mpv_render_context_update(m_render);
         // Qt's own GL state is saved around mpv's drawing.
         if (m_window)
             m_window->beginExternalCommands();
         mpv_render_context_render(m_render, params);
         if (m_window)
             m_window->endExternalCommands();
+        mpv_render_context_report_swap(m_render);
     }
 
     void synchronize(QQuickFramebufferObject *item) override { m_window = item->window(); }
@@ -143,8 +144,7 @@ MpvPlayer::MpvPlayer(QQuickItem *parent) : QQuickFramebufferObject(parent), m_sh
     setMirrorVertically(true);
     m_shared->item = this;
 
-    // libmpv refuses to start unless numbers parse the C way.
-    std::setlocale(LC_NUMERIC, "C");
+    // LC_NUMERIC="C" is set once in main.cpp before worker threads start.
     mpv_handle *mpv = mpv_create();
     if (!mpv) {
         m_error = tr("Could not start mpv");
@@ -224,7 +224,20 @@ MpvPlayer::MpvPlayer(QQuickItem *parent) : QQuickFramebufferObject(parent), m_sh
     m_stallTimer = new QTimer(this);
     m_stallTimer->setInterval(1000);
     connect(m_stallTimer, &QTimer::timeout, this, &MpvPlayer::checkStall);
-    m_stallTimer->start();
+}
+
+void MpvPlayer::updateStallTimer() {
+    if (!m_stallTimer)
+        return;
+    const bool active = m_mpv && !m_source.isEmpty() && !m_paused && !m_eof && !m_audioFallback && m_error.isEmpty();
+    if (active) {
+        if (!m_stallTimer->isActive())
+            m_stallTimer->start();
+    } else {
+        m_stallTimer->stop();
+        m_stallPosition = -1;
+        m_stallSeconds = 0;
+    }
 }
 
 // mpv's clock follows the sound card. When the audio output takes no data (PipeWire
@@ -248,6 +261,7 @@ void MpvPlayer::checkStall() {
     if (++m_stallSeconds < 4)
         return;
     m_audioFallback = true;
+    updateStallTimer();
     qWarning("mpv: playback clock stuck with audio on; switching to ao=null");
     setProperty("ao", "null");
     command({"ao-reload"});
@@ -270,7 +284,8 @@ MpvPlayer::~MpvPlayer() {
 QQuickFramebufferObject::Renderer *MpvPlayer::createRenderer() const {
     if (!m_mpv)
         return nullptr;
-    window()->setPersistentGraphics(true);
+    if (QQuickWindow *w = window())
+        w->setPersistentGraphics(true);
     return new MpvRenderer(m_mpv, m_shared);
 }
 
@@ -339,16 +354,25 @@ void MpvPlayer::loadSource() {
     emit bufferingChanged();
     if (m_source.isEmpty()) {
         command({"stop"});
+        updateStallTimer();
         return;
     }
     setProperty("start", m_startMs > 1000 ? QString::number(m_startMs / 1000.0, 'f', 3) : QStringLiteral("none"));
     command({"loadfile", m_source, "replace"});
+    updateStallTimer();
 }
 
 void MpvPlayer::setPaused(bool paused) { setProperty("pause", paused ? "yes" : "no"); }
 void MpvPlayer::play() { setPaused(false); }
 void MpvPlayer::pause() { setPaused(true); }
-void MpvPlayer::stop() { command({"stop"}); }
+void MpvPlayer::stop() {
+    command({"stop"});
+    if (m_stallTimer) {
+        m_stallTimer->stop();
+        m_stallPosition = -1;
+        m_stallSeconds = 0;
+    }
+}
 
 void MpvPlayer::setVolume(double volume) {
     setProperty("volume", QString::number(qBound(0.0, volume, 1.0) * 100.0, 'f', 1));
@@ -454,6 +478,7 @@ void MpvPlayer::handleEvent(mpv_event *event) {
         m_loaded = true;
         emit bufferingChanged();
         emit fileLoaded();
+        updateStallTimer();
         break;
     case MPV_EVENT_PLAYBACK_RESTART:
         if (!m_loaded) {
@@ -461,6 +486,7 @@ void MpvPlayer::handleEvent(mpv_event *event) {
             emit fileLoaded();
         }
         emit bufferingChanged();
+        updateStallTimer();
         break;
     case MPV_EVENT_END_FILE: {
         auto *end = static_cast<mpv_event_end_file *>(event->data);
@@ -468,6 +494,11 @@ void MpvPlayer::handleEvent(mpv_event *event) {
             m_error = QString::fromUtf8(mpv_error_string(end->error));
             emit errorStringChanged();
             emit bufferingChanged();
+        }
+        if (m_stallTimer && end->reason != MPV_END_FILE_REASON_REDIRECT) {
+            m_stallTimer->stop();
+            m_stallPosition = -1;
+            m_stallSeconds = 0;
         }
         break;
     }
@@ -500,7 +531,11 @@ void MpvPlayer::handleProperty(const char *name, int format, void *data) {
         const qint64 v = qint64(asDouble() * 1000);
         if (v != m_duration) { m_duration = v; emit durationChanged(); }
     } else if (key == "pause") {
-        if (asFlag() != m_paused) { m_paused = asFlag(); emit pausedChanged(); }
+        if (asFlag() != m_paused) {
+            m_paused = asFlag();
+            emit pausedChanged();
+            updateStallTimer();
+        }
     } else if (key == "paused-for-cache") {
         m_pausedForCache = asFlag();
         emit bufferingChanged();
@@ -510,7 +545,11 @@ void MpvPlayer::handleProperty(const char *name, int format, void *data) {
     } else if (key == "seekable") {
         if (asFlag() != m_seekable) { m_seekable = asFlag(); emit seekableChanged(); }
     } else if (key == "eof-reached") {
-        if (asFlag() != m_eof) { m_eof = asFlag(); emit eofChanged(); }
+        if (asFlag() != m_eof) {
+            m_eof = asFlag();
+            emit eofChanged();
+            updateStallTimer();
+        }
     } else if (key == "demuxer-cache-time") {
         const qint64 v = qint64(asDouble() * 1000);
         if (v != m_cacheEnd) { m_cacheEnd = v; emit cacheEndMsChanged(); }
