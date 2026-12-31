@@ -229,7 +229,10 @@ ApplicationWindow {
             // YouTube stay in one player shell); a different torrent still replaces the page.
             if (onPlayer) {
                 inlineMedia = null
-                if (stack.currentItem.torrentKey === media.key && stack.currentItem.adoptMedia) {
+                // The same file again is Retry: it needs a fresh player, as the url is unchanged.
+                const cur = stack.currentItem
+                if (cur.torrentKey === media.key && cur.adoptMedia
+                        && (cur.media.fileIndex !== media.fileIndex || cur.media.url !== media.url)) {
                     stack.currentItem.adoptMedia(media)
                     return
                 }

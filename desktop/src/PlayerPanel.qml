@@ -125,7 +125,7 @@ Rectangle {
                 delegate: Choice {
                     text: modelData.label
                     on: panel.player.audioId === modelData.id
-                    onClicked: { panel.player.audioId = modelData.id; panel.page.rememberAudio() }
+                    onClicked: panel.page.chooseAudio(modelData.id)
                 }
             }
         }

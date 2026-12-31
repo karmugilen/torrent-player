@@ -12,6 +12,14 @@
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #endif
 
+#if TORRENTPLAYER_FREEDESKTOP
+namespace {
+// Blocking calls run on the UI thread: a missing or stalled ScreenSaver daemon
+// must not freeze the player. Same bound as battery.cpp's UPower calls.
+constexpr int kDbusTimeoutMs = 500;
+} // namespace
+#endif
+
 IdleInhibit::IdleInhibit(QObject *parent) : QObject(parent) {}
 
 IdleInhibit::~IdleInhibit() {
@@ -72,7 +80,7 @@ void IdleInhibit::inhibitOs() {
             QStringLiteral("org.freedesktop.ScreenSaver"), QString::fromLatin1(path),
             QStringLiteral("org.freedesktop.ScreenSaver"), QStringLiteral("Inhibit"));
         call << app << reason;
-        QDBusReply<quint32> reply = bus.call(call, QDBus::Block, 2000);
+        QDBusReply<quint32> reply = bus.call(call, QDBus::Block, kDbusTimeoutMs);
         if (reply.isValid()) {
             m_cookie = reply.value();
             m_cookiePath = QString::fromLatin1(path);
@@ -101,7 +109,7 @@ void IdleInhibit::uninhibitOs() {
             QStringLiteral("org.freedesktop.ScreenSaver"), m_cookiePath,
             QStringLiteral("org.freedesktop.ScreenSaver"), QStringLiteral("UnInhibit"));
         call << m_cookie;
-        bus.call(call, QDBus::Block, 2000);
+        bus.call(call, QDBus::Block, kDbusTimeoutMs);
     }
     m_cookie = 0;
     m_cookiePath.clear();

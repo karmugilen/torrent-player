@@ -239,33 +239,51 @@ Page {
         if (tracks.length < 2) return
         const at = tracks.findIndex(t => t.id === player.audioId)
         const next = tracks[(at + 1) % tracks.length]
-        player.audioId = next.id
-        rememberAudio()
+        chooseAudio(next.id)
         osd.show(qsTr("Audio: %1").arg(next.label))
     }
+    function chooseAudio(id) {
+        player.audioId = id
+        rememberAudio(id)
+    }
     // Keep the audio / subtitle pick for the next episode of this torrent (Android TrackPrefs).
-    function rememberAudio() {
+    // Takes the chosen id: player.audioId / subtitleId only follow once mpv reports back,
+    // so reading them right after a set would save the previous track.
+    function rememberAudio(id) {
+        audioPicked = true
         if (!torrentKey) return
-        const t = player.audioTracks.find(x => x.id === player.audioId)
+        const t = player.audioTracks.find(x => x.id === id)
         if (!t) return
         trackPrefs.save(torrentKey, "audio", false, t.lang || "", t.title || "", !!t.external)
     }
-    function rememberSubtitle() {
+    function rememberSubtitle(id) {
+        subtitlePicked = true
         if (!torrentKey) return
-        if (player.subtitleId < 0) {
+        if (id < 0) {
             trackPrefs.save(torrentKey, "sub", true, "", "", false)
             return
         }
-        const t = player.subtitleTracks.find(x => x.id === player.subtitleId)
+        const t = player.subtitleTracks.find(x => x.id === id)
         if (!t) return
         trackPrefs.save(torrentKey, "sub", false, t.lang || "", t.title || "", !!t.external)
     }
+    // Saved picks apply until the viewer picks by hand in this episode; after that a later
+    // tracksChanged (an added subtitle file) must not undo the pick or a download in flight.
+    property bool audioPicked: false
+    property bool subtitlePicked: false
     function applyTrackPrefs() {
         if (!torrentKey || applyingTrackPrefs) return
         applyingTrackPrefs = true
-        const aid = trackPrefs.matchId(torrentKey, "audio", player.audioTracks)
-        if (aid >= 0 && aid !== player.audioId)
-            player.audioId = aid
+        applySavedTracks()
+        applyingTrackPrefs = false
+    }
+    function applySavedTracks() {
+        if (!audioPicked) {
+            const aid = trackPrefs.matchId(torrentKey, "audio", player.audioTracks)
+            if (aid >= 0 && aid !== player.audioId)
+                player.audioId = aid
+        }
+        if (subtitlePicked || pendingSubtitle.running) return
         const sid = trackPrefs.matchId(torrentKey, "sub", player.subtitleTracks)
         if (sid === -1) {
             if (player.subtitleId >= 0) {
@@ -278,7 +296,6 @@ Page {
             subtitleLabel = ""
             player.subtitleId = sid
         }
-        applyingTrackPrefs = false
     }
     property bool applyingTrackPrefs: false
     function chapterStep(direction) {
@@ -317,6 +334,7 @@ Page {
         pendingSubtitle.stop()
         subtitleChoice = -2
         subtitleLabel = decodeURIComponent(path.split("/").pop())
+        subtitlePicked = true
         selectExternal(path, subtitleLabel)
         trackPrefs.save(torrentKey, "sub", false, "", subtitleLabel, true)
         osd.show(subtitleLabel)
@@ -325,6 +343,7 @@ Page {
         pendingSubtitle.stop()
         subtitleChoice = sub.index
         subtitleLabel = sub.label
+        subtitlePicked = true
         const path = sub.ready ? sub.path : library.finishedFilePath(torrentKey, sub.index)
         if (path !== "") {
             selectExternal(path, sub.label)
@@ -343,14 +362,14 @@ Page {
         subtitleChoice = -1
         subtitleLabel = ""
         player.subtitleId = track.id
-        rememberSubtitle()
+        rememberSubtitle(track.id)
     }
     function subtitlesOff() {
         pendingSubtitle.stop()
         subtitleChoice = -1
         subtitleLabel = ""
         player.subtitleId = -1
-        rememberSubtitle()
+        rememberSubtitle(-1)
     }
     function currentSubtitleName() {
         if (subtitleChoice !== -1) return subtitleLabel
@@ -404,6 +423,8 @@ Page {
         subtitleChoice = -1
         subtitleLabel = ""
         pendingSubtitle.stop()
+        audioPicked = false
+        subtitlePicked = false
         // Bindings on MpvPlayer pick up url and startMs; loadfile is queued after.
         media = next
         showControls()
@@ -1590,7 +1611,7 @@ Page {
                 delegate: CheckItem {
                     text: modelData.label
                     on: player.audioId === modelData.id
-                    onTriggered: { player.audioId = modelData.id; page.rememberAudio() }
+                    onTriggered: page.chooseAudio(modelData.id)
                 }
             }
         }
