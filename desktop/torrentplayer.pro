@@ -67,7 +67,8 @@ HEADERS += \
     src/libraryproxy.h \
     src/updater.h \
     src/notifier.h \
-    src/idleinhibit.h
+    src/idleinhibit.h \
+    src/trackprefs.h
 
 SOURCES += \
     src/main.cpp \
@@ -98,6 +99,7 @@ SOURCES += \
     src/pipwindow.cpp \
     src/updater.cpp \
     src/notifier.cpp \
-    src/idleinhibit.cpp
+    src/idleinhibit.cpp \
+    src/trackprefs.cpp
 
 RESOURCES += src/resources.qrc

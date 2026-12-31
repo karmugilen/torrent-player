@@ -12,7 +12,8 @@ HEADERS += ../src/engine.h ../src/library.h ../src/addsession.h ../src/subtitles
            ../src/policy.h ../src/settings.h ../src/connections.h ../src/worldmap.h ../src/playback.h \
            ../src/battery.h ../src/autostart.h ../src/series.h ../src/piecegrid.h ../src/playerstats.h \
            ../src/platform.h ../src/nativefilepicker.h ../src/filepicker.h ../src/pipwindow.h \
-           ../src/libraryproxy.h ../src/notifier.h ../src/updater.h ../src/idleinhibit.h
+           ../src/libraryproxy.h ../src/notifier.h ../src/updater.h ../src/idleinhibit.h \
+           ../src/trackprefs.h
 SOURCES += torrentplayer_tests.cpp ../src/engine.cpp ../src/library.cpp ../src/librarysettings.cpp \
            ../src/libraryproxy.cpp \
            ../src/addsession.cpp ../src/subtitles.cpp ../src/format.cpp ../src/links.cpp ../src/theme.cpp \
@@ -20,7 +21,8 @@ SOURCES += torrentplayer_tests.cpp ../src/engine.cpp ../src/library.cpp ../src/l
            ../src/worldmap.cpp ../src/playback.cpp ../src/battery.cpp ../src/autostart.cpp \
            ../src/series.cpp ../src/piecegrid.cpp ../src/playerstats.cpp \
            ../src/platform.cpp ../src/nativefilepicker.cpp ../src/pipwindow.cpp ../src/notifier.cpp \
-           ../src/updater.cpp ../src/idleinhibit.cpp
+           ../src/updater.cpp ../src/idleinhibit.cpp \
+           ../src/trackprefs.cpp
 RESOURCES += ../src/resources.qrc
 DEFINES += SRCDIR=\\\"$$PWD\\\"
 QT += quick

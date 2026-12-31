@@ -34,6 +34,7 @@
 #include "mpvitem.h"
 #include "notifier.h"
 #include "pipwindow.h"
+#include "trackprefs.h"
 #include "playback.h"
 #include "nativefilepicker.h"
 #include "platform.h"
@@ -290,6 +291,9 @@ int main(int argc, char *argv[]) {
     // Keep the screen awake while a video plays (Linux ScreenSaver Inhibit; Android FLAG_KEEP_SCREEN_ON).
     IdleInhibit idleInhibit;
     qml.rootContext()->setContextProperty("idleInhibit", &idleInhibit);
+    // Audio / subtitle language kept per torrent across episodes (Android TrackPrefs).
+    TrackPrefs trackPrefs(TrackPrefs::defaultPath());
+    qml.rootContext()->setContextProperty("trackPrefs", &trackPrefs);
     qml.load(QUrl("qrc:/Main.qml"));
     if (qml.rootObjects().isEmpty())
         return 1;

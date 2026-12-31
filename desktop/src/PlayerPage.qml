@@ -240,8 +240,47 @@ Page {
         const at = tracks.findIndex(t => t.id === player.audioId)
         const next = tracks[(at + 1) % tracks.length]
         player.audioId = next.id
+        rememberAudio()
         osd.show(qsTr("Audio: %1").arg(next.label))
     }
+    // Keep the audio / subtitle pick for the next episode of this torrent (Android TrackPrefs).
+    function rememberAudio() {
+        if (!torrentKey) return
+        const t = player.audioTracks.find(x => x.id === player.audioId)
+        if (!t) return
+        trackPrefs.save(torrentKey, "audio", false, t.lang || "", t.title || "", !!t.external)
+    }
+    function rememberSubtitle() {
+        if (!torrentKey) return
+        if (player.subtitleId < 0) {
+            trackPrefs.save(torrentKey, "sub", true, "", "", false)
+            return
+        }
+        const t = player.subtitleTracks.find(x => x.id === player.subtitleId)
+        if (!t) return
+        trackPrefs.save(torrentKey, "sub", false, t.lang || "", t.title || "", !!t.external)
+    }
+    function applyTrackPrefs() {
+        if (!torrentKey || applyingTrackPrefs) return
+        applyingTrackPrefs = true
+        const aid = trackPrefs.matchId(torrentKey, "audio", player.audioTracks)
+        if (aid >= 0 && aid !== player.audioId)
+            player.audioId = aid
+        const sid = trackPrefs.matchId(torrentKey, "sub", player.subtitleTracks)
+        if (sid === -1) {
+            if (player.subtitleId >= 0) {
+                subtitleChoice = -1
+                subtitleLabel = ""
+                player.subtitleId = -1
+            }
+        } else if (sid >= 0 && sid !== player.subtitleId) {
+            subtitleChoice = -1
+            subtitleLabel = ""
+            player.subtitleId = sid
+        }
+        applyingTrackPrefs = false
+    }
+    property bool applyingTrackPrefs: false
     function chapterStep(direction) {
         const chapters = player.chapters
         if (chapters.length === 0) return
@@ -279,6 +318,7 @@ Page {
         subtitleChoice = -2
         subtitleLabel = decodeURIComponent(path.split("/").pop())
         selectExternal(path, subtitleLabel)
+        trackPrefs.save(torrentKey, "sub", false, "", subtitleLabel, true)
         osd.show(subtitleLabel)
     }
     function chooseTorrentSubtitle(sub) {
@@ -288,6 +328,8 @@ Page {
         const path = sub.ready ? sub.path : library.finishedFilePath(torrentKey, sub.index)
         if (path !== "") {
             selectExternal(path, sub.label)
+            // Prefer this external file on later episodes (match by title once mpv lists it).
+            trackPrefs.save(torrentKey, "sub", false, "", sub.label || "", true)
         } else {
             // Not downloaded yet: fetch it (it's small) and load it when it lands.
             library.setFileSelected(torrentKey, sub.index, true)
@@ -301,12 +343,14 @@ Page {
         subtitleChoice = -1
         subtitleLabel = ""
         player.subtitleId = track.id
+        rememberSubtitle()
     }
     function subtitlesOff() {
         pendingSubtitle.stop()
         subtitleChoice = -1
         subtitleLabel = ""
         player.subtitleId = -1
+        rememberSubtitle()
     }
     function currentSubtitleName() {
         if (subtitleChoice !== -1) return subtitleLabel
@@ -441,7 +485,11 @@ Page {
             speed = stats.speed
             page.syncIdleInhibit()
         }
-        onFileLoaded: if (startMs > 0) osd.show(qsTr("Resumed at %1").arg(fmt.clock(startMs)))
+        onFileLoaded: {
+            if (startMs > 0) osd.show(qsTr("Resumed at %1").arg(fmt.clock(startMs)))
+            page.applyTrackPrefs()
+        }
+        onTracksChanged: page.applyTrackPrefs()
         onScreenshotSaved: (path, ok) => { if (!ok) page.thumbnailTaken = false }
         onNotice: (text) => win.toast(text)
         onEofChanged: {
@@ -500,6 +548,7 @@ Page {
             if (path !== "") {
                 stop()
                 page.selectExternal(path, page.subtitleLabel)
+                trackPrefs.save(page.torrentKey, "sub", false, "", page.subtitleLabel || "", true)
             }
         }
     }
@@ -1541,7 +1590,7 @@ Page {
                 delegate: CheckItem {
                     text: modelData.label
                     on: player.audioId === modelData.id
-                    onTriggered: player.audioId = modelData.id
+                    onTriggered: { player.audioId = modelData.id; page.rememberAudio() }
                 }
             }
         }
