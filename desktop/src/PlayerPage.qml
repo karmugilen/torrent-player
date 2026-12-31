@@ -44,6 +44,10 @@ Page {
     // The times sit beside the seek bar until there is room for them next to the buttons.
     readonly property bool roomy: width >= 820 && !tiny
     readonly property bool menuOpen: panel.open || playerMenu.visible
+    // Series with more than one episode: the right-hand list can stay open across switches.
+    readonly property bool canShowEpisodes: playlist.length > 1 && !win.inPip
+    readonly property bool episodesOpen: canShowEpisodes && stats.episodesShown
+    readonly property int episodeRailWidth: episodesOpen ? Math.min(300, Math.max(220, Math.round(width * 0.28))) : 0
     readonly property bool subtitleFetching: pendingSubtitle.running
     // Waiting for data, for the file to open, or for a seek (including pending outside-buffer seeks).
     readonly property bool waiting: player.errorString === "" && (player.buffering || seekSpinning)
@@ -108,6 +112,11 @@ Page {
     function closeMenus() {
         panel.close()
         playerMenu.close()
+    }
+    function toggleEpisodes() {
+        if (!canShowEpisodes) return
+        stats.episodesShown = !stats.episodesShown
+        if (stats.episodesShown) showControls()
     }
     function clampMs(ms) { return Math.max(0, player.duration > 0 ? Math.min(player.duration, ms) : ms) }
     function clearPendingSeek() { pendingSeekMs = -1; pendingSeekClear.stop() }
@@ -298,14 +307,39 @@ Page {
         else if (next.kind === "file") { chooseTorrentSubtitle(next.sub); osd.show(next.sub.label) }
         else { chooseEmbedded(next.track); osd.show(next.track.label) }
     }
-    // Another episode in this player (Android switchTo): this one is saved as the page closes.
+    // Another episode in this player (Android switchTo / Stremio side drawer / YouTube playlist).
+    // library.play → Main.adoptMedia keeps this page so the episode rail stays put.
     function switchEpisode(pos) {
         if (pos < 0 || pos >= playlist.length || switching) return
+        if (playlist[pos].index === media.fileIndex) return
         upNext = -1
         switching = true
         osd.show(playlist[pos].title)
         library.play(torrentKey, playlist[pos].index)
         switchReset.restart()
+    }
+    // Same player shell, new episode — like Android switchTo and Stremio's in-player jump.
+    function adoptMedia(next) {
+        if (!next || !next.url) return
+        if (!left_ && torrentKey) {
+            const opened = player.loaded && player.duration > 0
+            const at = !opened ? (media.startMs || 0) : pendingSeekMs >= 0 ? pendingSeekMs : player.position
+            const nearEnd = opened && (player.eof || at > player.duration * 0.95)
+            library.savePosition(torrentKey, media.fileIndex, nearEnd ? player.duration : at,
+                                 player.duration > 0 ? player.duration : -1)
+        }
+        endHandled = false
+        upNext = -1
+        switching = false
+        clearPendingSeek()
+        thumbnailTaken = false
+        subtitleChoice = -1
+        subtitleLabel = ""
+        pendingSubtitle.stop()
+        // Bindings on MpvPlayer pick up url and startMs; loadfile is queued after.
+        media = next
+        showControls()
+        Qt.callLater(() => { if (episodesOpen) episodeList.revealCurrent() })
     }
     function nextEpisode() { if (hasNext) switchEpisode(playlistPos + 1) }
     function previousEpisode() { if (hasPrevious) switchEpisode(playlistPos - 1) }
@@ -435,13 +469,18 @@ Page {
         Keys.onShortcutOverride: (event) => {
             event.accepted = page.active && event.modifiers === Qt.NoModifier
                              && ((event.key === Qt.Key_Backspace && Math.abs(stats.speed - 1) > 0.001)
-                                 || (event.key === Qt.Key_Escape && panel.open))
+                                 || (event.key === Qt.Key_Escape && (panel.open || page.episodesOpen)))
         }
         Keys.onPressed: (event) => {
             if (!page.active) return
             if (event.key === Qt.Key_Escape && panel.open) {
                 event.accepted = true
                 panel.close()
+                return
+            }
+            if (event.key === Qt.Key_Escape && page.episodesOpen) {
+                event.accepted = true
+                stats.episodesShown = false
                 return
             }
             if (event.key === Qt.Key_Backspace && event.modifiers === Qt.NoModifier) {
@@ -529,7 +568,7 @@ Page {
         interval: 3000
         running: true
         // Android keeps the controls up while paused.
-        onTriggered: if (!page.menuOpen && !seekBar.dragging && !controlsHover.hovered && !topHover.hovered && !player.paused) page.controlsVisible = false
+        onTriggered: if (!page.menuOpen && !seekBar.dragging && !controlsHover.hovered && !topHover.hovered && !episodeHover.hovered && !player.paused) page.controlsVisible = false
     }
     // Paused and playing again: count down from there.
     Connections {
@@ -905,7 +944,7 @@ Page {
 
     Fade {
         id: topBar
-        anchors { left: parent.left; right: parent.right; top: parent.top }
+        anchors { left: parent.left; right: episodeRail.visible ? episodeRail.left : parent.right; top: parent.top }
         z: 2
         height: page.tiny ? 44 : 60
         color: "transparent"
@@ -935,6 +974,142 @@ Page {
                 font.pixelSize: 12
                 font.features: { "tnum": 1 }
             }
+            PlayerButton {
+                visible: page.canShowEpisodes
+                iconName: "playlist"
+                tip: page.episodesOpen ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
+                active: page.episodesOpen
+                onClicked: page.toggleEpisodes()
+            }
+        }
+    }
+
+    // Episodes on the right while playing: tap one to switch without leaving the player.
+    Rectangle {
+        id: episodeRail
+        anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+        width: page.episodeRailWidth
+        visible: page.episodesOpen
+        z: 3
+        color: Qt.rgba(0, 0, 0, 0.82)
+        HoverHandler { id: episodeHover; onHoveredChanged: if (hovered) page.showControls(); else hideTimer.restart() }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 0
+            spacing: 0
+
+            // YouTube / Stremio drawer header: title, position in the run, close.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: page.tiny ? 44 : 56
+                Layout.leftMargin: 14
+                Layout.rightMargin: 6
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Episodes")
+                        color: "white"
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("%1 of %2").arg(Math.max(1, page.playlistPos + 1)).arg(page.playlist.length)
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                        font.pixelSize: 11
+                        font.features: { "tnum": 1 }
+                    }
+                }
+                PlayerButton {
+                    iconName: "close"
+                    tip: qsTr("Hide episodes (Esc)")
+                    implicitHeight: 36
+                    iconSize: 20
+                    onClicked: stats.episodesShown = false
+                }
+            }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Qt.rgba(1, 1, 1, 0.08) }
+
+            ListView {
+                id: episodeList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: page.playlist
+                currentIndex: page.playlistPos
+                spacing: 2
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                // Keep the playing episode in view when the list opens or the episode changes.
+                function revealCurrent() {
+                    if (page.playlistPos >= 0)
+                        positionViewAtIndex(page.playlistPos, ListView.Contain)
+                }
+                Component.onCompleted: Qt.callLater(revealCurrent)
+                onCurrentIndexChanged: Qt.callLater(revealCurrent)
+                Connections {
+                    target: page
+                    function onPlaylistPosChanged() { Qt.callLater(episodeList.revealCurrent) }
+                }
+
+                delegate: Item {
+                    id: epRow
+                    required property var modelData
+                    required property int index
+                    readonly property bool playing: index === page.playlistPos
+                    width: episodeList.width
+                    height: 48
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        radius: win.radius
+                        color: epRow.playing ? Qt.rgba(1, 1, 1, 0.14)
+                             : epHover.hovered ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                    }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 12
+                        spacing: 10
+                        Label {
+                            text: String(epRow.index + 1).padStart(2, " ")
+                            color: epRow.playing ? theme.accent : Qt.rgba(1, 1, 1, 0.45)
+                            font.pixelSize: 12
+                            font.features: { "tnum": 1 }
+                            Layout.preferredWidth: 24
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.title || modelData.name || qsTr("Episode %1").arg(epRow.index + 1)
+                            color: epRow.playing ? "white" : Qt.rgba(1, 1, 1, 0.85)
+                            elide: Text.ElideRight
+                            font.pixelSize: 13
+                            font.weight: epRow.playing ? Font.DemiBold : Font.Normal
+                        }
+                        AppIcon {
+                            visible: epRow.playing
+                            name: "play"
+                            size: 14
+                            width: 14
+                            height: 14
+                            color: theme.accent
+                        }
+                    }
+                    HoverHandler { id: epHover }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (epRow.playing) return
+                            page.switchEpisode(epRow.index)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -948,7 +1123,7 @@ Page {
 
     Fade {
         id: bottomBar
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        anchors { left: parent.left; right: episodeRail.visible ? episodeRail.left : parent.right; bottom: parent.bottom }
         z: 2
         height: barColumn.implicitHeight + (page.tiny ? 4 : 12)
         color: "transparent"
@@ -1164,7 +1339,15 @@ Page {
                     font.pixelSize: 12
                 }
 
-                // Right: what you hear and read, then the window.
+                // Right: Netflix-style Episodes control, then subtitles / audio / window.
+                PlayerButton {
+                    visible: page.canShowEpisodes && !page.tiny
+                    iconName: "playlist"
+                    label: page.roomy ? qsTr("Episodes") : ""
+                    tip: page.episodesOpen ? qsTr("Hide episodes (E)") : qsTr("Episodes (E)")
+                    active: page.episodesOpen
+                    onClicked: page.toggleEpisodes()
+                }
                 PlayerButton {
                     iconName: "subtitles"
                     tip: page.currentSubtitleName() !== "" ? qsTr("Subtitles: %1 (C)").arg(page.currentSubtitleName()) : qsTr("Subtitles (C)")
@@ -1212,7 +1395,12 @@ Page {
 
     PlayerPanel {
         id: panel
-        anchors { right: parent.right; bottom: parent.bottom; rightMargin: page.tiny ? 8 : 16; bottomMargin: bottomBar.height + 4 }
+        anchors {
+            right: episodeRail.visible ? episodeRail.left : parent.right
+            bottom: parent.bottom
+            rightMargin: page.tiny ? 8 : 16
+            bottomMargin: bottomBar.height + 4
+        }
         z: 4
         page: page
         player: player
@@ -1346,6 +1534,13 @@ Page {
         MenuSeparator {}
         MenuItem { text: qsTr("Previous episode"); enabled: page.hasPrevious; onTriggered: page.previousEpisode() }
         MenuItem { text: qsTr("Next episode"); enabled: page.hasNext; onTriggered: page.nextEpisode() }
+        CheckItem {
+            text: qsTr("Episode list")
+            visible: page.canShowEpisodes
+            height: visible ? implicitHeight : 0
+            on: page.episodesOpen
+            onTriggered: page.toggleEpisodes()
+        }
         MenuSeparator {}
         MenuItem { text: page.fullScreen ? qsTr("Exit full screen") : qsTr("Full screen"); onTriggered: page.toggleFullScreen() }
         MenuItem { text: win.inPip ? qsTr("Leave picture-in-picture") : qsTr("Picture-in-picture"); onTriggered: page.togglePip() }
@@ -1386,6 +1581,7 @@ Page {
     Shortcut { sequence: "PgDown"; context: Qt.ApplicationShortcut; enabled: page.active; onActivated: page.chapterStep(1) }
     Shortcut { sequence: "PgUp"; context: Qt.ApplicationShortcut; enabled: page.active; onActivated: page.chapterStep(-1) }
     Shortcut { sequence: "I"; context: Qt.ApplicationShortcut; enabled: page.active; onActivated: stats.shown = !stats.shown }
+    Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; enabled: page.active && page.canShowEpisodes; onActivated: page.toggleEpisodes() }
     Shortcut { sequence: "Home"; context: Qt.ApplicationShortcut; enabled: page.active; onActivated: page.seekTo(0) }
     // 0–9: that tenth of the video, as on YouTube.
     Instantiator {

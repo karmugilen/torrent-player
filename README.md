@@ -475,19 +475,6 @@ Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player
 
 ---
 
-## Star history
-
-<p align="center">
-  <a href="https://github.com/karmugilen/torrent-player/stargazers"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://karmugilen.github.io/torrent-player/stars-dark.svg" />
-    <img src="https://karmugilen.github.io/torrent-player/stars-light.svg" width="100%" alt="Animated chart of GitHub stars over time, with total stars and downloads" />
-  </picture></a>
-</p>
-
-If Torrent Player is useful to you, a star helps others find it. The chart updates itself.
-
----
-
 ## Legal
 
 Use Torrent Player only with content you have the right to download or share. Screenshots and test fixtures use open Creative Commons films (*Big Buck Bunny*, *Sintel* and *Tears of Steel*, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); *Cosmos Laundromat*, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); all &copy; Blender Foundation).
