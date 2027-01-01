@@ -31,46 +31,52 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
-// "Preparing preview…": a moonlit lake in pixel art, lit per pixel from a normal map
-// (Wet Pixels' model: albedo + normals + material mask), the light following phone tilt.
-// Assets and their layout: scripts/preview-art/preview_scene.py.
+// "Preparing preview…": a moonlit lake rendered as a glowing dot-matrix animation, lit per
+// dot from a normal map (Wet Pixels' model: albedo + normals + material mask), the light
+// following phone tilt. Assets and their layout: scripts/preview-art/preview_scene.py.
 
 private const val SCENE_W = 160
 private const val SCENE_H = 90
 private const val LAYERS = 3
 /** Native pixels kept hidden at each edge, so the parallax shift never shows the border. */
 private const val SCENE_MARGIN = 2
+/** Target dot columns across a standard preview card. */
+private const val DOT_COLS = 64f
 
 /** Parallax in native pixels per unit of tilt, for the back, mid and front layers. */
 private val PARALLAX = floatArrayOf(0f, 0.9f, 1.8f)
 
+private class SceneAtlases(
+    val albedo: Bitmap,
+    val material: Bitmap,
+    val albedoPixels: IntArray,
+)
+
 /** Albedo and material atlases, decoded once per process (about 115 KB each in memory). */
 private object SceneArt {
-    @Volatile private var pair: Pair<Bitmap, Bitmap>? = null
+    @Volatile private var cached: SceneAtlases? = null
 
-    fun get(context: Context): Pair<Bitmap, Bitmap> = pair ?: synchronized(this) {
-        pair ?: run {
+    fun get(context: Context): SceneAtlases = cached ?: synchronized(this) {
+        cached ?: run {
             val options = BitmapFactory.Options().apply { inScaled = false }
             val res = context.applicationContext.resources
-            Pair(
-                BitmapFactory.decodeResource(res, R.drawable.preview_scene_albedo, options),
-                BitmapFactory.decodeResource(res, R.drawable.preview_scene_material, options),
-            ).also { pair = it }
+            val albedo = BitmapFactory.decodeResource(res, R.drawable.preview_scene_albedo, options)
+            val material = BitmapFactory.decodeResource(res, R.drawable.preview_scene_material, options)
+            val pixels = IntArray(albedo.width * albedo.height)
+            albedo.getPixels(pixels, 0, albedo.width, 0, 0, albedo.width, albedo.height)
+            SceneAtlases(albedo, material, pixels).also { cached = it }
         }
     }
 }
@@ -183,10 +189,10 @@ fun PixelLake(modifier: Modifier = Modifier, moving: Boolean = true) {
             delay(FRAME_GAP_MS) // about 30 frames a second is plenty for a glide; spares the battery
         }
     }
-    // A shader the GPU driver rejects must never cost the card: fall back to the plain layers.
+    // A shader the GPU driver rejects must never cost the card: fall back to Canvas dots.
     val lit = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching { LitScene(art.first, art.second) }
+            runCatching { LitScene(art.albedo, art.material) }
                 .onFailure { android.util.Log.w("webtor-preview", "pixel lake shader unavailable", it) }
                 .getOrNull()
         } else null
@@ -194,19 +200,27 @@ fun PixelLake(modifier: Modifier = Modifier, moving: Boolean = true) {
     if (lit != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Canvas(modifier) { lit.draw(this, lightX, lightY, seconds) }
     } else {
-        val albedo = remember { art.first.asImageBitmap() }
-        Canvas(modifier) { drawFallback(albedo, lightX, lightY, tilt.restX, tilt.restY) }
+        Canvas(modifier) { drawFallback(art.albedoPixels, lightX, lightY, tilt.restX, tilt.restY) }
     }
 }
 
 private const val FRAME_GAP_MS = 24L
+private val DOT_BG = Color(0xFF050814)
 
 /** Where the 160×90 grid lands: scaled to cover, centred, edge margin hidden. */
-private class Placement(size: Size) {
+private class Placement(size: Size, dotStepPx: Float) {
     val scale = max(size.width / (SCENE_W - 2 * SCENE_MARGIN), size.height / (SCENE_H - 2 * SCENE_MARGIN))
     val originX = (size.width - SCENE_W * scale) / 2f
     val originY = (size.height - SCENE_H * scale) / 2f
+    val dotStep = dotStepPx
+    val cols = max(1, (size.width / dotStep).toInt())
+    val rows = max(1, (size.height / dotStep).toInt())
+    val dotOffsetX = (size.width - cols * dotStep) * 0.5f
+    val dotOffsetY = (size.height - rows * dotStep) * 0.5f
 }
+
+private fun DrawScope.dotStepPx(): Float =
+    (size.width / DOT_COLS).coerceIn(3.dp.toPx(), 7.dp.toPx())
 
 /**
  * Sampling shift of layer [i] in native pixels (y down) for a light direction, as the shader's
@@ -227,9 +241,11 @@ private class LitScene(albedo: Bitmap, material: Bitmap) {
         .apply { filterMode = BitmapShader.FILTER_MODE_NEAREST }
 
     fun draw(scope: DrawScope, lightX: Float, lightY: Float, seconds: Float) = with(scope) {
-        val at = Placement(size)
+        val at = Placement(size, dotStepPx())
         shader.setFloatUniform("origin", at.originX, at.originY)
         shader.setFloatUniform("scale", at.scale)
+        shader.setFloatUniform("dotStep", at.dotStep)
+        shader.setFloatUniform("dotOffset", at.dotOffsetX, at.dotOffsetY)
         shader.setFloatUniform("light", lightX, lightY)
         shader.setFloatUniform("rest", TiltSensors.light.restX, TiltSensors.light.restY)
         shader.setFloatUniform("parallax", PARALLAX[0], PARALLAX[1], PARALLAX[2])
@@ -239,22 +255,42 @@ private class LitScene(albedo: Bitmap, material: Bitmap) {
     }
 }
 
-/** API 26-32: the albedo layers with parallax, and a soft moonlight that follows the tilt. */
-private fun DrawScope.drawFallback(albedo: ImageBitmap, lightX: Float, lightY: Float, restX: Float, restY: Float) {
-    val at = Placement(size)
-    for (i in 0 until LAYERS) {
-        val shift = parallax(i, lightX, lightY, restX, restY)
-        drawImage(
-            albedo,
-            srcOffset = IntOffset(0, SCENE_H * i),
-            srcSize = IntSize(SCENE_W, SCENE_H),
-            dstOffset = IntOffset(
-                (at.originX - shift.x * at.scale).roundToInt(),
-                (at.originY - shift.y * at.scale).roundToInt(),
-            ),
-            dstSize = IntSize((SCENE_W * at.scale).roundToInt(), (SCENE_H * at.scale).roundToInt()),
-            filterQuality = FilterQuality.None,
-        )
+/** API 26-32: the 3 parallax layers rendered as round dots, with a soft moonlight following tilt. */
+private fun DrawScope.drawFallback(pixels: IntArray, lightX: Float, lightY: Float, restX: Float, restY: Float) {
+    drawRect(DOT_BG)
+    val at = Placement(size, dotStepPx())
+    val shift0 = parallax(0, lightX, lightY, restX, restY)
+    val shift1 = parallax(1, lightX, lightY, restX, restY)
+    val shift2 = parallax(2, lightX, lightY, restX, restY)
+
+    fun sampleOpaque(px: Float, py: Float): Int {
+        val x2 = (px + shift2.x).toInt().coerceIn(0, SCENE_W - 1)
+        val y2 = (py + shift2.y).toInt().coerceIn(0, SCENE_H - 1)
+        val c2 = pixels[(2 * SCENE_H + y2) * SCENE_W + x2]
+        if ((c2 ushr 24) >= 128) return c2
+        val x1 = (px + shift1.x).toInt().coerceIn(0, SCENE_W - 1)
+        val y1 = (py + shift1.y).toInt().coerceIn(0, SCENE_H - 1)
+        val c1 = pixels[(SCENE_H + y1) * SCENE_W + x1]
+        if ((c1 ushr 24) >= 128) return c1
+        val x0 = (px + shift0.x).toInt().coerceIn(0, SCENE_W - 1)
+        val y0 = (py + shift0.y).toInt().coerceIn(0, SCENE_H - 1)
+        return pixels[y0 * SCENE_W + x0]
+    }
+
+    for (ry in 0 until at.rows) {
+        val cy = at.dotOffsetY + (ry + 0.5f) * at.dotStep
+        val py = (cy - at.originY) / at.scale
+        for (rx in 0 until at.cols) {
+            val cx = at.dotOffsetX + (rx + 0.5f) * at.dotStep
+            val px = (cx - at.originX) / at.scale
+            val argb = sampleOpaque(px, py)
+            val r = ((argb ushr 16) and 0xFF) / 255f
+            val g = ((argb ushr 8) and 0xFF) / 255f
+            val b = (argb and 0xFF) / 255f
+            val lum = (0.25f * r + 0.60f * g + 0.15f * b).coerceIn(0f, 1f)
+            val radius = at.dotStep * (0.16f + 0.27f * lum.pow(0.65f))
+            drawCircle(Color(argb), radius, Offset(cx, cy))
+        }
     }
     val centre = Offset(
         size.width * (0.5f + (lightX - restX) * 0.6f + 0.08f),
@@ -275,16 +311,19 @@ private fun DrawScope.drawScrim() {
 }
 
 /**
- * Per-pixel lighting of the three layers. Samples snap to native pixel centres, so the art
- * stays sharp at any size while the parallax and the light move smoothly.
+ * Per-dot lighting of the three parallax layers, rendered as a crisp round dot-matrix display.
+ * Each dot takes a 2x2 footprint sample in 160x90 scene space, preserving tiny emissive details
+ * (twinkling stars, fireflies, cabin window, dock lantern) while scaling each dot's radius with
+ * its tilt-lit brightness.
  * Normal map: R, G = tangent x (right), y (up); z rebuilt. B = emissive<<4 | specular<<2 | motion.
- * Terms as Wet Pixels' stage, trimmed: linear light, Lambert, Blinn-Phong, sky ambient, emission.
  */
 private const val SCENE_AGSL = """
 uniform shader albedo;
 uniform shader material;
 uniform float2 origin;
 uniform float scale;
+uniform float dotStep;
+uniform float2 dotOffset;
 uniform float2 light;
 uniform float2 rest;
 uniform float3 parallax;
@@ -300,8 +339,7 @@ float2 cell(float2 p, float depth) {
     return clamp(floor(p + shift), float2(0.0), float2(W - 1.0, H - 1.0)) + 0.5;
 }
 
-half4 main(float2 fragCoord) {
-    float2 p = (fragCoord - origin) / scale;
+float4 litSample(float2 p, float3 l, float3 hv) {
     // Front to back: the first opaque layer wins (alpha is 0 or 1).
     float2 q = cell(p, parallax.z);
     float row = 2.0 * H;
@@ -335,8 +373,6 @@ half4 main(float2 fragCoord) {
     n.z = sqrt(max(0.03, 1.0 - n.x * n.x - n.y * n.y));
     n = normalize(n);
 
-    float3 l = normalize(float3(light, 0.75));
-    float3 hv = normalize(l + float3(0.0, 0.0, 1.0));
     float diff = max(dot(n, l), 0.0);
     float hi = pow(max(dot(n, hv), 0.0), 9.0 + 91.0 * spec);
 
@@ -344,7 +380,48 @@ half4 main(float2 fragCoord) {
     float3 moon = float3(0.62, 0.68, 0.95);
     float3 sky = float3(0.10, 0.13, 0.26) * (0.75 + 0.55 * n.y);
     float3 c = base * (sky + moon * diff * 0.9) + moon * hi * spec * 0.55 + base * emit * 2.2;
-    c = c / (1.0 + c) * 1.35;
-    return half4(half3(pow(clamp(c, 0.0, 1.0), float3(1.0 / 2.2))), 1.0);
+    return float4(c, emit);
+}
+
+half4 main(float2 fragCoord) {
+    float2 gridPos = (fragCoord - dotOffset) / dotStep;
+    float2 dotIdx = floor(gridPos);
+    float2 local = fract(gridPos) - 0.5;
+    float dist = length(local);
+
+    float2 dotCenterPx = dotOffset + (dotIdx + 0.5) * dotStep;
+    float2 pCenter = (dotCenterPx - origin) / scale;
+    float fp = (dotStep / scale) * 0.32;
+
+    float3 l = normalize(float3(light, 0.75));
+    float3 hv = normalize(l + float3(0.0, 0.0, 1.0));
+
+    float4 s0 = litSample(pCenter + float2(-fp, -fp), l, hv);
+    float4 s1 = litSample(pCenter + float2( fp, -fp), l, hv);
+    float4 s2 = litSample(pCenter + float2(-fp,  fp), l, hv);
+    float4 s3 = litSample(pCenter + float2( fp,  fp), l, hv);
+
+    float3 avgC = (s0.rgb + s1.rgb + s2.rgb + s3.rgb) * 0.25;
+    float bestEmit = s0.a;
+    float3 bestEmitC = s0.rgb;
+    if (s1.a > bestEmit) { bestEmit = s1.a; bestEmitC = s1.rgb; }
+    if (s2.a > bestEmit) { bestEmit = s2.a; bestEmitC = s2.rgb; }
+    if (s3.a > bestEmit) { bestEmit = s3.a; bestEmitC = s3.rgb; }
+
+    // Keep single-pixel stars, fireflies, cabin light and lantern crisp inside their dot.
+    float3 c = mix(avgC, bestEmitC, clamp(bestEmit * 1.4, 0.0, 1.0));
+    c = c / (1.0 + c) * 1.48;
+    float3 dotRgb = pow(clamp(c, 0.0, 1.0), float3(1.0 / 2.2));
+
+    float lum = clamp(dot(dotRgb, float3(0.25, 0.60, 0.15)), 0.0, 1.0);
+    float energy = clamp(max(lum, bestEmit * 0.9), 0.0, 1.0);
+    float radius = mix(0.16, 0.43, pow(energy, 0.65));
+    float aa = max(0.03, 0.9 / dotStep);
+    float mask = smoothstep(radius + aa, radius - aa, dist);
+    float halo = smoothstep(0.52, radius * 0.5, dist) * bestEmit * 0.26;
+
+    float3 bg = float3(0.020, 0.031, 0.078);
+    float3 outRgb = mix(bg, dotRgb, clamp(mask + halo, 0.0, 1.0));
+    return half4(half3(outRgb), 1.0);
 }
 """
