@@ -450,6 +450,7 @@ BitTorrent is a legal technology used to share Linux distributions, open films, 
 
 Full notes are on [GitHub Releases](https://github.com/karmugilen/torrent-player/releases).
 
+- **2.8.6**: Less battery use and heat, more reliable seeking and episode switching in season packs, chapter marks on the seek bar, watching on the phone and TV together, and a new preview animation. Desktop: episode list in the player, remembered audio and subtitle language, and no screen sleep during playback on Linux.
 - **2.8.5**: Play on a DLNA TV, speed button, sleep timer, touch lock and subtitle size, position and delay; picture-in-picture size fix; faster previews; dotted world map. Desktop: new design, plus Linux ARM64, Windows ARM64 and Apple silicon Mac builds.
 - **2.8.4**: Full 32-bit ARM (`armeabi-v7a`) support for older Android 8/9 TV boxes and devices (NEON-accelerated built-in player + 64-bit file offsets for >2 GB torrents), plus `universal` and `armeabi-v7a` GitHub APKs and dual-ABI Google Play bundles.
 - **2.8.3**: Non-blocking player teardown, audio focus / headphone unplug / Bluetooth & lock-screen MediaSession controls, seamless refresh-rate matching (Android 11+), automatic 20-second bookmark saves, No library mode, JSON settings & magnet backup, Thai torrent/file name decoding, and lower battery use.

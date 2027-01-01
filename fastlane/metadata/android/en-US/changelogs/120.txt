@@ -1,0 +1,7 @@
+• Less battery use and heat while playing, paused or idle
+• Seeking and switching episodes are more reliable in season packs
+• Direct Play fetches a lost piece again instead of stopping
+• Chapter marks on the seek bar
+• Play on TV: watch on the phone too, or keep only the TV playing
+• New moonlit lake animation while a preview loads
+• Old Thai file names are recognised more reliably
