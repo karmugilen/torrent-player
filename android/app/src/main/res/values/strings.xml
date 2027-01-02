@@ -223,7 +223,7 @@
     <string name="settings_use_default_folder">Use Downloads/Webtor again</string>
     <string name="settings_group_memory">Memory</string>
     <string name="settings_memory_per_torrent">Memory per torrent</string>
-    <string name="settings_memory_auto">Auto picks a size from free memory. Move the slider to set your own.</string>
+    <string name="settings_memory_auto">Auto uses free memory, up to 512 MB while you watch. Move the slider to set your own.</string>
     <string name="settings_memory_manual">Used for downloads and Direct Play. Smaller keeps seeking quick.</string>
     <string name="settings_auto">Auto</string>
     <string name="settings_transfer_on">Transfer on</string>
@@ -323,6 +323,15 @@
     <string name="player_direct_play_ram">Streaming · not saved</string>
     <string name="player_downloaded_pct">%1$s%% downloaded</string>
     <string name="player_buffered">buffered %1$s</string>
+    <string name="player_skip_intro">Skip intro</string>
+    <string name="player_ram">Video memory</string>
+    <string name="player_ram_auto">Auto memory: up to %1$s MB now</string>
+    <string name="player_ram_manual">Memory limit: %1$s MB</string>
+    <string name="player_ram_ahead">Ready ahead: %1$s</string>
+    <string name="player_ram_to_end">This episode is ready to the end</string>
+    <string name="player_ram_next">Next episode: %1$s MB ready (%2$d%%)</string>
+    <string name="player_ram_loading">Loading</string>
+    <string name="player_ram_resting">Full: downloads are resting to save battery</string>
     <string name="player_chapter">Chapter %1$d</string>
     <string name="player_up_next">Up next</string>
     <string name="player_up_next_in">Up next in %1$d</string>

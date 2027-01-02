@@ -255,6 +255,7 @@ class LibrarySession(
                         }
                     }
                     runCatching {
+                        withContext(io) { client.setSmartBuffer(true) }
                         if (_ui.value.ramCacheAuto) refreshAutoRamCache()
                         else withContext(io) { client.setRamCacheMiB(_ui.value.ramCacheMiB) }
                     }
@@ -681,16 +682,64 @@ class LibrarySession(
     }
 
     private suspend fun refreshAutoRamCache() {
+        // The player sizes it while it streams.
+        if (playbackRam != null) return
         if (!_ui.value.ramCacheAuto || !_ui.value.engineReady) return
         val applied = applyAutoRamCache()
         _ui.update { it.copy(ramCacheMiB = applied) }
     }
 
+    /** Set while the built-in player streams with Auto RAM. */
+    private var playbackRam: PlaybackRam.Governor? = null
+
+    private fun activeTransfers(): Int = _ui.value.library.count {
+        !it.paused && !it.isDeleting && (!it.complete || it.liveStatus()?.seeding == true)
+    }.coerceAtLeast(1)
+
+    /** Auto RAM for the open player: call when it opens and every [PlaybackRam.CHECK_MS]. */
+    suspend fun tunePlaybackRam(key: String) {
+        val state = _ui.value
+        val entry = state.library.find { it.key == key }
+        if (!state.ramCacheAuto || !state.engineReady || entry?.directPlay != true) {
+            playbackRam = null
+            return
+        }
+        val id = entry.engineId ?: return
+        val governor = playbackRam ?: PlaybackRam.Governor().also { playbackRam = it }
+        val active = activeTransfers()
+        val metered = networkSnapshot.metered
+        runCatching {
+            val size = withContext(io) {
+                val manager = app.getSystemService(android.app.ActivityManager::class.java)
+                val info = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+                val swap = runCatching { PlaybackRam.swapStats(java.io.File("/proc/meminfo").readText()) }.getOrNull()
+                val held = client.torrent(id).buffer?.usedBytes ?: 0L
+                val memory = PlaybackRam.Memory(info.totalMem, info.availMem, info.threshold,
+                    manager.isLowRamDevice || info.lowMemory, swap?.usedBytes, swap?.totalBytes)
+                val before = governor.sizeMiB
+                val next = governor.next(memory, held, active, metered, android.os.SystemClock.elapsedRealtime())
+                if (next != before) Log.i("webtor-player", "auto RAM $before -> $next MiB, free ${info.availMem shr 20}, swap ${swap?.usedBytes?.shr(20)}, metered $metered")
+                if (next != _ui.value.ramCacheMiB) client.setRamCacheMiB(next) else next
+            }
+            if (_ui.value.ramCacheAuto) _ui.update { it.copy(ramCacheMiB = size) }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w(EngineHost.TAG, "Could not size the playback RAM", it)
+        }
+    }
+
+    /** The player closed: back to the everyday Auto size, which frees the rest. */
+    fun endPlaybackRam() {
+        if (playbackRam == null) return
+        playbackRam = null
+        scope.launchCommand {
+            runCatching { refreshAutoRamCache() }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
     private suspend fun applyAutoRamCache(): Int {
         val state = _ui.value
-        val active = state.library.count {
-            !it.paused && !it.isDeleting && (!it.complete || it.liveStatus()?.seeding == true)
-        }.coerceAtLeast(1)
+        val active = activeTransfers()
         val size = withContext(io) {
             val manager = app.getSystemService(android.app.ActivityManager::class.java)
             val memory = android.app.ActivityManager.MemoryInfo()
@@ -3333,9 +3382,15 @@ internal fun parseSavedHomeLayout(name: String?): HomeLayout =
     HomeLayout.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: HomeLayout.Big
 
 /** The video Play next opens after [ended], in natural episode order. */
-internal fun nextVideoAfter(entry: DownloadEntry, ended: SavedFile): SavedFile? {
+internal fun nextVideoAfter(entry: DownloadEntry, ended: SavedFile): SavedFile? =
+    followingVideo(entry, ended)?.takeUnless {
+        it.playbackDurationMs > 0L && it.playbackPositionMs >= it.playbackDurationMs - 3_000L
+    }
+
+/** The video after [ended], watched before or not. */
+private fun followingVideo(entry: DownloadEntry, ended: SavedFile): SavedFile? {
     val order = compareBy<SavedFile> { naturalMediaKey(it.path) }.thenBy { it.index }
-    val next = entry.files
+    return entry.files
         .filter { file ->
             (file.name.isVideoName() || file.path.isVideoName()) && !isExtraVideo(file.path) &&
                 file.index != ended.index &&
@@ -3343,15 +3398,12 @@ internal fun nextVideoAfter(entry: DownloadEntry, ended: SavedFile): SavedFile? 
                 order.compare(ended, file) < 0
         }
         .minWithOrNull(order)
-        ?: return null
-    if (next.playbackDurationMs > 0L && next.playbackPositionMs >= next.playbackDurationMs - 3_000L) return null
-    return next
 }
 
-/** The episode to warm near the end of [playing] when Play next is on; null when nothing needs fetching. */
+/** The episode to load ahead while [playing] when Play next is on, also on a rewatch; null when nothing needs fetching. */
 internal fun nextEpisodeToWarm(entry: DownloadEntry, playing: SavedFile, playNext: Boolean): SavedFile? {
     if (!playNext || !(playing.name.isVideoName() || playing.path.isVideoName())) return null
-    return nextVideoAfter(entry, playing)?.takeIf { it.index in entry.selected && !it.isVerifiedComplete }
+    return followingVideo(entry, playing)?.takeIf { it.index in entry.selected && !it.isVerifiedComplete }
 }
 
 /** The engine signals readiness only after a rest with no player open; the app still checks its own state. */

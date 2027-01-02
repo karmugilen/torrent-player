@@ -92,6 +92,59 @@ fn mime_is_video(ext: &str) -> bool {
     )
 }
 
+/// In download mode, raise head+tail for at most this many videos beyond the
+/// focused/playing one (or this many from the start when nothing is focused).
+const DOWNLOAD_STARTUP_FORWARD: usize = 3;
+const DOWNLOAD_STARTUP_UNFOCUSED: usize = 4;
+
+/// Selected video indices that may receive startup head/tail hints.
+fn startup_hint_file_indices(files: &[VideoFileInput], ctx: &VideoHintContext) -> HashSet<usize> {
+    let videos: Vec<usize> = files
+        .iter()
+        .filter(|f| ctx.selected.contains(&f.index) && is_video_file_name(&f.display_path))
+        .map(|f| f.index)
+        .collect();
+    if ctx.direct_play || ctx.file_only {
+        return ctx.focused_file.into_iter().filter(|i| videos.contains(i)).collect();
+    }
+    let mut include = HashSet::new();
+    for &i in &ctx.playing_files {
+        if videos.contains(&i) {
+            include.insert(i);
+        }
+    }
+    if let Some(f) = ctx.focused_file {
+        if videos.contains(&f) {
+            include.insert(f);
+        }
+    }
+    let anchor = ctx
+        .focused_file
+        .filter(|i| videos.contains(i))
+        .or_else(|| {
+            videos
+                .iter()
+                .copied()
+                .find(|i| ctx.playing_files.contains(i))
+        });
+    match anchor {
+        Some(a) => {
+            include.insert(a);
+            if let Some(pos) = videos.iter().position(|&i| i == a) {
+                for &i in videos.iter().skip(pos + 1).take(DOWNLOAD_STARTUP_FORWARD) {
+                    include.insert(i);
+                }
+            }
+        }
+        None => {
+            for &i in videos.iter().take(DOWNLOAD_STARTUP_UNFOCUSED) {
+                include.insert(i);
+            }
+        }
+    }
+    include
+}
+
 /// Compute soft Now hints for selected video head/tail pieces.
 ///
 /// Returns an empty map when transfers are gated off (paused, checking, …).
@@ -110,13 +163,9 @@ pub fn video_startup_hints(
     {
         return demand;
     }
+    let hint_files = startup_hint_file_indices(files, ctx);
     for f in files {
-        if !ctx.selected.contains(&f.index) || !is_video_file_name(&f.display_path) {
-            continue;
-        }
-        if (ctx.direct_play || ctx.file_only)
-            && ctx.focused_file.map(|i| i != f.index).unwrap_or(true)
-        {
+        if !hint_files.contains(&f.index) {
             continue;
         }
         let length = f.layout.length;
@@ -256,14 +305,56 @@ mod tests {
             files.dedup();
             files
         };
-        assert_eq!(now_files(&ctx), [0, 1, 2, 3], "nothing plays: every head is urgent");
+        assert_eq!(now_files(&ctx), [0, 1, 2, 3], "nothing plays: first four heads are urgent");
         ctx.playing_files = [2].into();
         assert_eq!(now_files(&ctx), [2]);
         ctx.focused_file = Some(2);
         assert_eq!(now_files(&ctx), [2]);
         let demand = video_startup_hints(&files, &ctx);
-        assert_eq!(demand.get(&0), Some(&PiecePriority::High), "demoted, not dropped");
-        assert_eq!(demand.get(&99), Some(&PiecePriority::High));
+        assert!(demand.get(&0).is_none(), "earlier episodes are outside the forward window");
+        assert_eq!(demand.get(&300), Some(&PiecePriority::High), "one forward episode stays High");
+    }
+
+    #[test]
+    fn thousand_episode_pack_hints_stay_in_a_forward_window() {
+        let mib = 1i64 << 20;
+        let files: Vec<VideoFileInput> = (0..1000u32)
+            .map(|i| VideoFileInput {
+                index: i as usize,
+                display_path: format!("e{i}.mkv"),
+                layout: FileLayout {
+                    torrent_offset: i64::from(i) * 40 * mib,
+                    length: 40 * mib,
+                    begin_piece: i * 40,
+                    end_piece: (i + 1) * 40,
+                },
+                index_span: None,
+                length_known: false,
+            })
+            .collect();
+        let mut ctx = VideoHintContext {
+            transfers_allowed: true,
+            configured: true,
+            selected: (0..1000).collect(),
+            piece_length: mib,
+            ..Default::default()
+        };
+        let hinted = |ctx: &VideoHintContext| {
+            let mut eps: Vec<u32> = video_startup_hints(&files, ctx)
+                .into_keys()
+                .map(|p| p / 40)
+                .collect();
+            eps.sort_unstable();
+            eps.dedup();
+            eps
+        };
+        assert_eq!(hinted(&ctx), [0, 1, 2, 3], "unfocused: at most four episodes");
+        ctx.focused_file = Some(997);
+        assert_eq!(hinted(&ctx), [997, 998, 999], "no wrap to episode 0");
+        ctx.focused_file = Some(500);
+        ctx.playing_files = [500].into();
+        assert_eq!(hinted(&ctx), [500, 501, 502, 503]);
+        assert!(video_startup_hints(&files, &ctx).len() < 200);
     }
 
     #[test]

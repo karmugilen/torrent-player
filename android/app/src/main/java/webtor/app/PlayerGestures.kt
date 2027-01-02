@@ -141,6 +141,38 @@ object PlayerGestures {
             .map { if (it.timeSec < 0) it.copy(timeSec = 0.0) else it }
             .sortedBy { it.timeSec }
 
+    /**
+     * Everything that plays without waiting, as one set of parts (0..1): what the torrent has
+     * [ready], what the player holds from [position] to [cached], and what the engine has from
+     * [read], the player's reading spot, to [readyTo]. The engine frees what was read, so the
+     * stretch between [cached] and [read] is in the player, not missing.
+     */
+    fun bufferedParts(
+        ready: List<ClosedFloatingPointRange<Float>>, position: Float, cached: Float,
+        read: Float = 0f, readyTo: Float = 0f,
+    ): List<ClosedFloatingPointRange<Float>> {
+        // Further away it reads something else: the video's index, or a seek still under way.
+        val handed = if (cached >= position && read - cached in 0f..HANDED) read else cached
+        val all = ArrayList(ready)
+        if (handed > position) all += position..handed
+        if (readyTo > read) all += read..readyTo
+        val out = ArrayList<ClosedFloatingPointRange<Float>>()
+        for (part in all.sortedBy { it.start }) {
+            val last = out.lastOrNull()
+            if (last != null && part.start <= last.endInclusive + JOIN) out[out.lastIndex] = last.start..maxOf(last.endInclusive, part.endInclusive)
+            else out += part
+        }
+        return out
+    }
+
+    /** Where the part under [position] ends; [position] itself when nothing is buffered there. */
+    fun bufferedUntil(parts: List<ClosedFloatingPointRange<Float>>, position: Float): Float =
+        parts.firstOrNull { position >= it.start - JOIN && position <= it.endInclusive }?.endInclusive ?: position
+
+    /** Parts this close are one: the same spot measured in bytes and in seconds differs a little. */
+    private const val JOIN = 0.002f
+    private const val HANDED = 0.05f
+
     /** Title for the chapter at [index], or null when the index is out of range. */
     fun chapterTitle(chapters: List<Chapter>, index: Int, untitled: (Int) -> String): String? {
         if (index !in chapters.indices) return null

@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Build a release-key APK, save it in artifacts/, install it on the phone (data kept).
-#   scripts/phone-build.sh <name>            engine + app, then install
-#   scripts/phone-build.sh <name> --app      app only (Kotlin change; reuse the built engine)
+#   scripts/phone-build.sh <name>            quick engine (only if it changed) + app, then install
+#   scripts/phone-build.sh <name> --full     engine optimized exactly like a release (slow)
+#   scripts/phone-build.sh <name> --app      app only; keep whatever engine was built last
 #   scripts/phone-build.sh <name> --no-install
 # The phone holds the release-key build, so local-key APKs (fast-build.sh) are refused there.
 # Refuses to install while the player is open on the phone; set FORCE=1 to install anyway.
 set -euo pipefail
 
-name="${1:?usage: scripts/phone-build.sh <name> [--app] [--no-install]}"
+name="${1:?usage: scripts/phone-build.sh <name> [--full] [--app] [--no-install]}"
 shift
-engine=1 install=1
+engine=1 install=1 profile=phone
 for arg in "$@"; do
     case "$arg" in
         --app) engine=0 ;;
+        --full) profile=release ;;
         --no-install) install=0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
@@ -32,7 +34,23 @@ set -a
 set +a
 
 if [ "$engine" -eq 1 ]; then
-    "$ROOT/engine-rs/build-android.sh"
+    so="$ROOT/android/app/src/main/jniLibs/arm64-v8a/libengine.so"
+    stamp="$ROOT/android/app/build/phone-engine.stamp"
+    # What the built engine depends on, and the built file itself (a release build replaces it).
+    engine_state() {
+        echo "$profile"
+        grep -m1 versionName "$ROOT/android/app/build.gradle.kts"
+        sha256sum "$so" 2>/dev/null || true
+        (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard -- engine-rs shared |
+            sort -z | xargs -0 sha256sum 2>/dev/null) || true
+    }
+    if [ -f "$so" ] && [ "$(engine_state)" = "$(cat "$stamp" 2>/dev/null)" ]; then
+        echo "Engine unchanged, reusing it"
+    else
+        ENGINE_PROFILE="$profile" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" "$ROOT/engine-rs/build-android.sh"
+        mkdir -p "${stamp%/*}"
+        engine_state > "$stamp"
+    fi
 fi
 (cd "$ROOT/android" && ./gradlew :app:assembleRelease -x :app:buildRustEngine --no-configuration-cache -q)
 

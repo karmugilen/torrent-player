@@ -89,6 +89,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.outlined.Bedtime
@@ -611,6 +612,14 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
             snapshotFlow { !paused.value || waits.value.waitingForLength }.distinctUntilChanged()
                 .collect { if (!finishing) (application as WebtorApp).playbackLeases.setPlaying(this@PlayerActivity, it) }
         }
+        // Auto RAM follows the phone's free memory while a video is open.
+        lifecycleScope.launch {
+            val session = (application as WebtorApp).session
+            while (alive && !finishing) {
+                items.getOrNull(playlistPos.intValue)?.let(::fileOf)?.let { (entry, _) -> session.tunePlaybackRam(entry.key) }
+                kotlinx.coroutines.delay(PlaybackRam.CHECK_MS)
+            }
+        }
         // Save playback position every 10 s in PiP and every 20 s during normal playback so a crash
         // or OS process kill never loses more than a few seconds.
         lifecycleScope.launch {
@@ -821,6 +830,8 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         startSeconds = (intent.extras?.get("position") as? Number)?.toLong()?.div(1000.0) ?: 0.0
         torrentKey = intent.getStringExtra("detail_key") ?: intent.getStringExtra("entry_key")
         playlistPos.intValue = startIndex
+        introJob?.cancel(); introFrom = null
+        loadIntro()
         title.value = items[startIndex].name
     }
 
@@ -1219,11 +1230,52 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         mpvSend { MPVLib.command(arrayOf("cycle", "pause")) }
     }
     fun seekBy(seconds: Int) {
+        noteSeek()
         if (casting) { seekTo((position.doubleValue + seconds).coerceIn(0.0, maxOf(0.0, duration.doubleValue - 1))); return }
         gate.seekRequested()
         mpvSend { MPVLib.command(arrayOf("seek", seconds.toString(), "relative+keyframes")) }
         updateMediaSessionState()
     }
+    /** The intro learned for this torrent. */
+    private val intro = mutableStateOf<IntroSkip.Intro?>(null)
+    private var introJob: kotlinx.coroutines.Job? = null
+    private var introFrom: Double? = null
+    private var introSkips = emptyList<IntroSkip.Skip>()
+
+    private fun noLibrary() = (application as WebtorApp).session.ui.value.noLibrary
+
+    /** What the viewer showed, else the opening marked in this episode's chapters. */
+    private fun introNow(): IntroSkip.Intro? = intro.value ?: chapterIntro.value
+    private val chapterIntro = derivedStateOf {
+        if (items.size < 2) null else IntroSkip.fromChapters(chapters.value, duration.doubleValue)
+    }
+
+    private fun loadIntro() {
+        val torrent = torrentKey?.takeIf { items.size > 1 }
+        introSkips = if (torrent == null || noLibrary()) emptyList() else IntroSkip.load(this, torrent)
+        intro.value = IntroSkip.learn(introSkips)
+    }
+
+    /** The viewer moved: taps and scrubbing in a row count as one skip, kept if it looks like an intro. */
+    private fun noteSeek() {
+        if (casting || switching || duration.doubleValue <= 0 || items.size < 2) return
+        val torrent = torrentKey ?: return
+        val from = introFrom ?: position.doubleValue.also { introFrom = it }
+        introJob?.cancel()
+        introJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(IntroSkip.LAND_MS)
+            val to = position.doubleValue
+            kotlinx.coroutines.delay(IntroSkip.SETTLE_MS - IntroSkip.LAND_MS)
+            introFrom = null
+            val file = items.getOrNull(playlistPos.intValue)?.let(::fileOf)?.second?.index ?: return@launch
+            val skip = IntroSkip.Skip(file, from, to)
+            if (!IntroSkip.isIntroLike(skip)) return@launch
+            introSkips = IntroSkip.add(introSkips, skip)
+            if (!noLibrary()) IntroSkip.save(this@PlayerActivity, torrent, introSkips)
+            intro.value = IntroSkip.learn(introSkips)
+        }
+    }
+
     /** At least 1.5 GiB free above Android's low-memory mark, on a phone with about 6 GB or more. */
     private fun roomForLargeBuffer(): Boolean = runCatching {
         val manager = getSystemService(android.app.ActivityManager::class.java)
@@ -1233,6 +1285,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }.getOrDefault(false)
 
     fun seekTo(seconds: Double) {
+        noteSeek()
         if (casting) {
             position.doubleValue = seconds
             cast.seek(seconds)
@@ -1244,6 +1297,13 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         gate.seekRequested()
         mpvSend { MPVLib.command(arrayOf("seek", "%.3f".format(java.util.Locale.ROOT, seconds), "absolute+keyframes")) }
+        updateMediaSessionState()
+    }
+    /** For the intro's end: the keyframe before it would replay what was skipped. */
+    private fun seekExactly(seconds: Double) {
+        if (casting) { seekTo(seconds); return }
+        gate.seekRequested()
+        mpvSend { MPVLib.command(arrayOf("seek", "%.3f".format(java.util.Locale.ROOT, seconds), "absolute+exact")) }
         updateMediaSessionState()
     }
     fun cycle(what: String) { mpvSend { MPVLib.command(arrayOf("osd-msg", "cycle", what)) } }
@@ -1298,6 +1358,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         savePosition()
         switchJob?.cancel()
         prefetchJob?.cancel()
+        introJob?.cancel(); introFrom = null
         val turn = ++switchCount
         switching = true
         endHandled = false
@@ -1309,7 +1370,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         duration.doubleValue = 0.0 // the old episode's length must not show under the new title
         videoFps = 0f
         applySurfaceFrameRate(0f)
-        spans.value = emptyList(); fileDone.value = null; currentFile = null
+        spans.value = emptyList(); fileDone.value = null; currentFile = null; ram.value = null
         chapterGen.incrementAndGet()
         chapters.value = emptyList()
         val target = fileOf(item)
@@ -1781,6 +1842,13 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
         teardown() // free the player now, not later in onDestroy
         super.finish()
+        // Same for the RAM: a player taking over keeps what is loaded.
+        (application as WebtorApp).let { app ->
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                val next = owner
+                if (next == null || !next.alive || next.finishing) app.session.endPlaybackRam()
+            }, 800)
+        }
         // No video and no small window left on this torrent: Direct Play stops downloading.
         // A moment later, so a player taking over the same torrent (page <-> full screen) keeps it.
         torrentKey?.let { key ->
@@ -1868,6 +1936,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
     private val swarm = mutableStateOf<String?>(null)
     private val fileDone = mutableStateOf<Int?>(null)
+    private val ram = mutableStateOf<RamInfo?>(null)
 
     /** Engine id and file index from http://127.0.0.1:port/torrent/<id>/file/<n>. */
     private fun torrentOf(uri: Uri): Pair<String, Int>? {
@@ -1896,6 +1965,17 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         val files = status.files.sortedBy { it.index }
         val file = files.find { it.index == fileIndex } ?: return
         if (file.length <= 0) return
+        ram.value = status.buffer?.takeIf { it.limitBytes > 0 }?.let { b ->
+            RamInfo(
+                usedBytes = b.usedBytes, limitBytes = b.limitBytes,
+                auto = (application as WebtorApp).session.ui.value.ramCacheAuto,
+                read = if (b.fileIndex == fileIndex) (b.readBytes.toDouble() / file.length).toFloat() else 0f,
+                readyTo = if (b.fileIndex == fileIndex) ((b.readBytes + b.aheadBytes).toDouble() / file.length).toFloat() else 0f,
+                nextBytes = b.nextBytes,
+                nextLength = files.find { it.index == b.nextFileIndex }?.length ?: 0L,
+                resting = b.resting,
+            )
+        }
         fileDone.value = (file.progress * 100).toInt().coerceIn(0, 100)
         if (file.progress >= 1.0) { spans.value = listOf(Span(0f, 1f, 1f)); return }
         currentFile = Triple(id, fileIndex, file.length)
@@ -2485,6 +2565,19 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                     }
                 }
             }
+            // The intro is offered without a tap, for its first seconds; later it comes with the controls.
+            val inIntro by remember { derivedStateOf { introNow()?.target(position.doubleValue, duration.doubleValue) != null } }
+            var introOffer by remember { mutableStateOf(false) }
+            LaunchedEffect(inIntro, playlistPos.intValue) {
+                introOffer = inIntro
+                if (inIntro) { delay(12_000); introOffer = false }
+            }
+            AnimatedVisibility(introOffer && inIntro && !controls && !locked && !compact && !inPip.value && trackSheet == null && nextCard.value == null,
+                enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomEnd)) {
+                SkipPill(Modifier.navigationBarsPadding().padding(end = 32.dp, bottom = 72.dp)) {
+                    introNow()?.target(position.doubleValue, duration.doubleValue)?.let { pendingSeek = it; seekExactly(it) }
+                }
+            }
             AnimatedVisibility(controls && nextCard.value == null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize()) {
                     val iconSize = if (compact) 24.dp else 27.dp
@@ -2547,6 +2640,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                                 )
                             }
                         }
+                        if (!isCasting && !compact) ram.value?.let { RamPill(it, tv) { touchTick++ } }
                         if (isCasting && phoneWatch) {
                             Row(
                                 Modifier
@@ -2624,6 +2718,12 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         }
                     )) {
                         val shown = { if (sliderDragging) sliderValue.toDouble() else pendingSeek ?: position.doubleValue }
+                        val introEnd by remember(dur) { derivedStateOf { introNow()?.target(shown(), dur) } }
+                        if (!compact) introEnd?.let { target ->
+                            SkipPill(Modifier.align(Alignment.End).padding(bottom = 6.dp)) {
+                                pendingSeek = target; seekExactly(target); touchTick++
+                            }
+                        }
                         // As on YouTube: "0:03 / 1:34:17" on the left, the screen-size button on the right.
                         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             // The buttons keep their size; the text gives way on a narrow screen.
@@ -2663,8 +2763,7 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
                         }
                         SeekBar(
                             fraction = { if (dur > 0) (shown() / dur).toFloat().coerceIn(0f, 1f) else 0f },
-                            cachedFraction = { if (dur > 0) (cached.doubleValue / dur).toFloat().coerceIn(0f, 1f) else 0f },
-                            ready = remember(spans.value) { readyRanges(spans.value) },
+                            buffered = { bufferedParts.value },
                             chapters = remember(chapters.value, dur) {
                                 PlayerGestures.chapterMarkerFractions(chapters.value, dur)
                             },
@@ -2850,6 +2949,68 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         }
     }
 
+    /** Small and see-through, so it does not cover the picture. */
+    @Composable
+    private fun SkipPill(modifier: Modifier, onClick: () -> Unit) {
+        val ink = Color.White.copy(alpha = 0.85f)
+        Row(
+            modifier.tvFocusRing(shape = RoundedCornerShape(50), focusedColor = Color.White)
+                .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.35f))
+                .clickable(onClick = onClick)
+                .heightIn(min = 30.dp).padding(start = 12.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(stringResource(R.string.player_skip_intro), color = ink, style = MaterialTheme.typography.labelMedium)
+            Icon(Icons.Filled.SkipNext, null, tint = ink, modifier = Modifier.size(16.dp))
+        }
+    }
+
+    private data class RamInfo(
+        val usedBytes: Long, val limitBytes: Long, val auto: Boolean,
+        /** Parts of the file: where the player reads, and how far from there the video is ready. */
+        val read: Float, val readyTo: Float,
+        val nextBytes: Long, val nextLength: Long, val resting: Boolean,
+    )
+
+    /** Video RAM: a small pill, and what it holds when tapped. */
+    @Composable
+    private fun RamPill(info: RamInfo, tv: Boolean, onTouch: () -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        val side = if (tv) 40.dp else 24.dp
+        fun mb(bytes: Long) = (bytes / (1024 * 1024)).toString()
+        Column(Modifier.padding(start = side + 12.dp, end = side)) {
+            Row(
+                Modifier.tvFocusRing(shape = RoundedCornerShape(50), focusedColor = Color.White)
+                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.45f))
+                    .clickable { open = !open; onTouch() }
+                    .heightIn(min = 32.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Filled.Memory, stringResource(R.string.player_ram), tint = Color.White, modifier = Modifier.size(16.dp))
+                Text("${mb(info.usedBytes)} / ${mb(info.limitBytes)} MB", color = Color.White, style = MaterialTheme.typography.labelMedium)
+            }
+            if (open) Column(
+                Modifier.padding(top = 6.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.7f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val ahead by remember { derivedStateOf { clock(aheadSec().coerceAtLeast(0.0)) } }
+                val toEnd by remember { derivedStateOf { duration.doubleValue > 0 && position.doubleValue + aheadSec() >= duration.doubleValue - 2 } }
+                val lines = listOfNotNull(
+                    stringResource(if (info.auto) R.string.player_ram_auto else R.string.player_ram_manual, mb(info.limitBytes)),
+                    if (toEnd) stringResource(R.string.player_ram_to_end)
+                    else stringResource(R.string.player_ram_ahead, ahead),
+                    if (info.nextLength > 0) stringResource(R.string.player_ram_next, mb(info.nextBytes),
+                        (info.nextBytes * 100 / info.nextLength).coerceIn(0, 100).toInt()) else null,
+                    stringResource(if (info.resting) R.string.player_ram_resting else R.string.player_ram_loading),
+                )
+                lines.forEach { Text(it, color = Color.White, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+
     /** Time played. Recomposes once a second, when the text changes. */
     @Composable
     private fun PlayedLabel(shown: () -> Double) {
@@ -2858,11 +3019,26 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         Text(text, color = Color.White, style = MaterialTheme.typography.labelLarge)
     }
 
-    /** How much mpv holds ahead of the picture; nothing under a second. */
+    private val readyParts = derivedStateOf { readyRanges(spans.value) }
+    /** One buffer for the bar and the label: the torrent's ready parts and what mpv read. */
+    private val bufferedParts = derivedStateOf {
+        val dur = duration.doubleValue
+        if (dur <= 0) readyParts.value
+        else PlayerGestures.bufferedParts(readyParts.value, (position.doubleValue / dur).toFloat(), (cached.doubleValue / dur).toFloat().coerceAtMost(1f),
+            ram.value?.read ?: 0f, ram.value?.readyTo ?: 0f)
+    }
+
+    private fun aheadSec(): Double {
+        val dur = duration.doubleValue
+        if (dur <= 0) return 0.0
+        return PlayerGestures.bufferedUntil(bufferedParts.value, (position.doubleValue / dur).toFloat()) * dur - position.doubleValue
+    }
+
+    /** How long plays on without waiting; nothing under a second or when the whole file is here. */
     @Composable
     private fun BufferedLabel(compact: Boolean) {
         val ahead by remember { derivedStateOf {
-            (cached.doubleValue - position.doubleValue).takeIf { it >= 1 }?.let(::clock)
+            if (fileDone.value == 100) null else aheadSec().takeIf { it >= 1 }?.let(::clock)
         } }
         ahead?.let {
             Text((if (compact) "  ·  " else "   ·   ") + stringResource(R.string.player_buffered, it),
@@ -2885,15 +3061,13 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
     }
 
     /**
-     * Seek bar: dim track, a little lighter where the torrent has the video ready, light where
-     * the player has it buffered, white for what was played, and dark ticks for chapters
-     * (YouTube-style parts on the bar).
+     * Seek bar: dim track, light where the video is buffered, white for what was played, and
+     * dark ticks for chapters (YouTube-style parts on the bar).
      */
     @Composable
     private fun SeekBar(
         fraction: () -> Float,
-        cachedFraction: () -> Float,
-        ready: List<ClosedFloatingPointRange<Float>>,
+        buffered: () -> List<ClosedFloatingPointRange<Float>>,
         chapters: List<Float> = emptyList(),
         onDrag: (Float) -> Unit,
         onDragEnd: () -> Unit,
@@ -2939,18 +3113,15 @@ class PlayerActivity : ComponentActivity(), MPVLib.EventObserver {
         ) {
             // Read here, so a step of the clock only redraws the bar.
             val fraction = fraction()
-            val cachedFraction = cachedFraction()
             val h = (if (active) 6.dp else 4.5.dp).toPx()
             val y = size.height / 2 - h / 2
             val r = CornerRadius(h / 2)
             drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(0f, y), Size(size.width, h), r)
-            for (part in ready) {
+            for (part in buffered()) {
                 val width = ((part.endInclusive - part.start) * size.width).coerceAtLeast(1f)
-                drawRoundRect(Color.White.copy(alpha = 0.24f), Offset(part.start * size.width, y), Size(width, h),
+                drawRoundRect(Color.White.copy(alpha = 0.4f), Offset(part.start * size.width, y), Size(width, h),
                     if (width > h) r else CornerRadius.Zero)
             }
-            if (cachedFraction > fraction) drawRect(Color.White.copy(alpha = 0.45f),
-                Offset(fraction * size.width, y), Size((cachedFraction - fraction) * size.width, h))
             drawRoundRect(Color.White, Offset(0f, y), Size(fraction * size.width, h), r)
             // Chapter ticks on top, like YouTube / the desktop player: a thin dark notch
             // at each part start so segments read clearly on both played and unplayed track.

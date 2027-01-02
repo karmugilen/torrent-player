@@ -28,6 +28,14 @@ class NextEpisodeWarmTest {
     }
 
     @Test
+    fun warmsAnEpisodeWatchedBefore() {
+        val e1 = file(0, "Episode 1.mkv")
+        val seen = file(1, "Episode 2.mkv").copy(playbackPositionMs = 60_000L, playbackDurationMs = 60_000L)
+        assertNull(nextVideoAfter(entry(e1, seen), e1))
+        assertEquals(1, nextEpisodeToWarm(entry(e1, seen), e1, playNext = true)?.index)
+    }
+
+    @Test
     fun skipsEpisodesThatNeedNoFetching() {
         val e1 = file(0, "Episode 1.mkv")
         assertNull(nextEpisodeToWarm(entry(e1, file(1, "Episode 2.mkv", verified = 100L)), e1, playNext = true))

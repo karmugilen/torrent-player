@@ -50,6 +50,14 @@ codegen-units = 1
 panic = "unwind"
 strip = true
 
+# Test builds for the phone (scripts/phone-build.sh): same optimization level, quick to rebuild.
+# Anything published uses release.
+[profile.phone]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
 [profile.bench]
 debug = true
 

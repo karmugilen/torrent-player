@@ -221,7 +221,7 @@
     <string name="settings_use_default_folder">Usar Downloads/Webtor de novo</string>
     <string name="settings_group_memory">Memória</string>
     <string name="settings_memory_per_torrent">Memória por torrent</string>
-    <string name="settings_memory_auto">Automático escolhe um tamanho a partir da memória livre. Mova o controle para definir o seu.</string>
+    <string name="settings_memory_auto">Automático usa a memória livre, até 512 MB enquanto você assiste. Mova o controle para definir o seu.</string>
     <string name="settings_memory_manual">Usada para downloads e Direct Play. Menor mantém a busca rápida.</string>
     <string name="settings_auto">Automático</string>
     <string name="settings_transfer_on">Transferir em</string>
@@ -313,6 +313,15 @@
     <string name="player_forward_10">Avançar 10 segundos</string>
     <string name="player_pip">Picture-in-picture</string>
     <string name="player_fullscreen">Tela cheia</string>
+    <string name="player_skip_intro">Pular abertura</string>
+    <string name="player_ram">Memória do vídeo</string>
+    <string name="player_ram_auto">Memória automática: até %1$s MB agora</string>
+    <string name="player_ram_manual">Limite de memória: %1$s MB</string>
+    <string name="player_ram_ahead">Pronto à frente: %1$s</string>
+    <string name="player_ram_to_end">Este episódio está pronto até o fim</string>
+    <string name="player_ram_next">Próximo episódio: %1$s MB prontos (%2$d%%)</string>
+    <string name="player_ram_loading">Carregando</string>
+    <string name="player_ram_resting">Cheia: downloads em pausa para poupar bateria</string>
     <string name="player_direct_play_ram">Transmitindo · não salvo</string>
     <string name="player_downloaded_pct">%1$s%% baixado</string>
     <string name="player_buffered">em buffer %1$s</string>

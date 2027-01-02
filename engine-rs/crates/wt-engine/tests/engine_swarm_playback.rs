@@ -362,3 +362,269 @@ fn evicted_partial_stream_piece_becomes_requestable_again() {
     );
     peer.close();
 }
+
+/// Smart buffer: the playing episode loads to its end, spare RAM takes the next
+/// one (its subtitles first), nothing is fetched while full, and a lower limit
+/// frees RAM at once without touching the playing episode.
+#[test]
+fn smart_buffer_fills_rests_refills_and_shrinks() {
+    const MIB: i64 = 1 << 20;
+    let files = [("Ep 1.mkv", 24 * MIB), ("Ep 2.mkv", 60 * MIB), ("Ep 2.en.srt", 200 << 10)];
+    let (torrent, data, _) = support::build_multi_file_torrent("Show", 256 << 10, &files);
+    // Private: no public trackers or DHT for the fixture.
+    let (meta, mut info) = wt_meta::parse_torrent(&torrent).unwrap();
+    info.private = Some(true);
+    let torrent = wt_meta::encode_metainfo(&wt_types::MetaInfo {
+        info_bytes: wt_meta::encode_info(&info).unwrap(),
+        ..meta
+    }).unwrap();
+    let torrent_b64 = base64::engine::general_purpose::STANDARD.encode(&torrent);
+
+    let setup = |seed: bool| {
+        let engine = TestEngine::new();
+        let (code, raw) = engine.dispatch("POST", "/add",
+            &json!({"prepare": true, "torrentData": torrent_b64}).to_string());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&raw));
+        let id = serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["id"].as_str().unwrap().to_owned();
+        let mut keep = Vec::new();
+        let mut descriptors = vec![serde_json::Value::Null; files.len()];
+        if seed {
+            engine.post_settings(&json!({"seedingEnabled": true, "seedingAllowed": true, "seedRatioMilli": 10000}).to_string());
+            for (i, d) in descriptors.iter_mut().enumerate() {
+                let f = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true)
+                    .open(engine.download_dir.join(format!("seed{i}"))).unwrap();
+                *d = json!(f.as_raw_fd());
+                keep.push(f);
+            }
+        } else {
+            engine.post_settings(&json!({"ramCacheBytes": 64 * MIB, "smartBuffer": true}).to_string());
+        }
+        let (code, raw) = engine.dispatch("POST", "/configure", &json!({
+            "id": id, "descriptors": descriptors, "selected": [0, 1, 2],
+            "storageMode": if seed { "download" } else { "stream" }, "streamCacheBytes": 64 * MIB,
+        }).to_string());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&raw));
+        if seed {
+            let n = engine.server.records.read().get(&id).unwrap().read().torrent.num_pieces();
+            for p in 0..n {
+                support::write_verified_piece(&engine, &id, &data, p as usize);
+            }
+        }
+        (LocalSwarmPeer { engine, id, _data_file: None }, keep)
+    };
+    let (seed, _files) = setup(true);
+    let (leech, _) = setup(false);
+    for addr in seed.engine.server.client.listen_addrs() {
+        leech.add_peer(addr);
+    }
+    leech.wait_for_peer_connection(Duration::from_secs(5));
+    let (code, raw) = leech.engine.dispatch("POST", "/play",
+        &json!({"id": leech.id, "fileIndex": 0, "nextFileIndex": 1, "boost": true, "adaptiveBuffer": true}).to_string());
+    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&raw));
+
+    let p = leech.engine.open_playback(&leech.id, 0).unwrap();
+    let view = || -> serde_json::Value {
+        let (_, raw) = leech.engine.dispatch("GET", &format!("/torrent/{}", leech.id), "");
+        serde_json::from_slice(&raw).unwrap()
+    };
+    let read = |offset: i64| {
+        let mut buf = vec![0u8; 64 << 10];
+        let n = p.read_at(&mut buf, offset).unwrap();
+        assert_eq!(buf[..n], data[offset as usize..offset as usize + n]);
+    };
+    // Play slowly through `from..` until `done`.
+    let play_until = |from: i64, what: &str, done: &dyn Fn(&serde_json::Value) -> bool| -> (i64, serde_json::Value) {
+        let start = Instant::now();
+        let mut at = from;
+        loop {
+            read(at);
+            at += 64 << 10;
+            let v = view();
+            if done(&v) {
+                return (at, v);
+            }
+            assert!(start.elapsed() < Duration::from_secs(40), "{what}: {}", v["buffer"]);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    for at in (0..8 * MIB).step_by(64 << 10) {
+        read(at);
+    }
+    let (at, v) = play_until(8 * MIB, "fill", &|v| v["buffer"]["resting"] == true);
+    let b = &v["buffer"];
+    assert_eq!(b["nextFileIndex"], 1);
+    assert!(b["aheadBytes"].as_i64().unwrap() >= 24 * MIB - at - 2 * MIB, "current episode is whole: {b}");
+    assert!(b["nextBytes"].as_i64().unwrap() > 20 * MIB, "spare RAM holds the next episode: {b}");
+    assert!(b["usedBytes"].as_i64().unwrap() <= 64 * MIB, "{b}");
+    let complete = |piece: i64| leech.engine.server.records.read().get(&leech.id).unwrap().read()
+        .torrent.piece_complete(piece as u32);
+    assert!(complete(84 * MIB / (256 << 10)), "next episode's subtitles are ready");
+
+    // Resting: playing on fetches nothing more of the next episode.
+    let held = b["nextBytes"].as_i64().unwrap();
+    let mut at = at;
+    while at < 15 * MIB {
+        read(at);
+        at += 64 << 10;
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    read(at);
+    let b = view()["buffer"].clone();
+    assert_eq!(b["resting"], true, "{b}");
+    assert!(b["nextBytes"].as_i64().unwrap() <= held + MIB, "{b} held {held}");
+
+    // Less RAM: freed now, from the next episode, never the playing one.
+    leech.engine.post_settings(&json!({"ramCacheBytes": 24 * MIB}).to_string());
+    let b = view()["buffer"].clone();
+    assert!(b["usedBytes"].as_i64().unwrap() <= 24 * MIB, "{b}");
+    assert!(b["aheadBytes"].as_i64().unwrap() >= 24 * MIB - at - 2 * MIB, "{b}");
+
+    // More RAM again, and run down: it refills.
+    leech.engine.post_settings(&json!({"ramCacheBytes": 64 * MIB}).to_string());
+    let (_, v) = play_until(at, "refill", &|v| v["buffer"]["nextBytes"].as_i64().unwrap() > 25 * MIB);
+    assert!(v["buffer"]["usedBytes"].as_i64().unwrap() <= 64 * MIB);
+    p.close();
+
+    // The next episode starts from RAM, with nobody connected.
+    seed.close();
+    leech.engine.dispatch("POST", "/play", &json!({"id": leech.id, "fileIndex": 1, "boost": true}).to_string());
+    let next = leech.engine.open_playback(&leech.id, 1).unwrap();
+    let start = Instant::now();
+    for at in (0..16 * MIB).step_by(1 << 20) {
+        let mut buf = vec![0u8; 1 << 20];
+        let n = next.read_at(&mut buf, at).unwrap();
+        let abs = (24 * MIB + at) as usize;
+        assert_eq!(buf[..n], data[abs..abs + n]);
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+    next.close();
+    leech.close();
+}
+
+#[test]
+fn next_episode_starter_loads_before_the_current_one_ends() {
+    const MIB: i64 = 1 << 20;
+    let files = [("Ep 1.mkv", 120 * MIB), ("Ep 2.mkv", 60 * MIB), ("Ep 2.en.srt", 200 << 10)];
+    let (torrent, data, _) = support::build_multi_file_torrent("Show", 256 << 10, &files);
+    // Private: no public trackers or DHT for the fixture.
+    let (meta, mut info) = wt_meta::parse_torrent(&torrent).unwrap();
+    info.private = Some(true);
+    let torrent = wt_meta::encode_metainfo(&wt_types::MetaInfo {
+        info_bytes: wt_meta::encode_info(&info).unwrap(),
+        ..meta
+    }).unwrap();
+    let torrent_b64 = base64::engine::general_purpose::STANDARD.encode(&torrent);
+
+    let setup = |seed: bool| {
+        let engine = TestEngine::new();
+        let (code, raw) = engine.dispatch("POST", "/add",
+            &json!({"prepare": true, "torrentData": torrent_b64}).to_string());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&raw));
+        let id = serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["id"].as_str().unwrap().to_owned();
+        let mut keep = Vec::new();
+        let mut descriptors = vec![serde_json::Value::Null; files.len()];
+        if seed {
+            engine.post_settings(&json!({"seedingEnabled": true, "seedingAllowed": true, "seedRatioMilli": 10000}).to_string());
+            for (i, d) in descriptors.iter_mut().enumerate() {
+                let f = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true)
+                    .open(engine.download_dir.join(format!("seed{i}"))).unwrap();
+                *d = json!(f.as_raw_fd());
+                keep.push(f);
+            }
+        } else {
+            engine.post_settings(&json!({"ramCacheBytes": 64 * MIB, "smartBuffer": true}).to_string());
+        }
+        let (code, raw) = engine.dispatch("POST", "/configure", &json!({
+            "id": id, "descriptors": descriptors, "selected": [0, 1, 2],
+            "storageMode": if seed { "download" } else { "stream" }, "streamCacheBytes": 64 * MIB,
+        }).to_string());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&raw));
+        if seed {
+            let n = engine.server.records.read().get(&id).unwrap().read().torrent.num_pieces();
+            for p in 0..n {
+                support::write_verified_piece(&engine, &id, &data, p as usize);
+            }
+        }
+        (LocalSwarmPeer { engine, id, _data_file: None }, keep)
+    };
+    let (seed, _files) = setup(true);
+    let (leech, _) = setup(false);
+    for addr in seed.engine.server.client.listen_addrs() {
+        leech.add_peer(addr);
+    }
+    leech.wait_for_peer_connection(Duration::from_secs(5));
+    let (code, raw) = leech.engine.dispatch("POST", "/play",
+        &json!({"id": leech.id, "fileIndex": 0, "nextFileIndex": 1, "boost": true, "adaptiveBuffer": true}).to_string());
+    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&raw));
+
+    let p = leech.engine.open_playback(&leech.id, 0).unwrap();
+    let view = || -> serde_json::Value {
+        let (_, raw) = leech.engine.dispatch("GET", &format!("/torrent/{}", leech.id), "");
+        serde_json::from_slice(&raw).unwrap()
+    };
+    let read = |offset: i64| {
+        let mut buf = vec![0u8; 64 << 10];
+        let n = p.read_at(&mut buf, offset).unwrap();
+        assert_eq!(buf[..n], data[offset as usize..offset as usize + n]);
+    };
+    // Play slowly through `from..` until `done`.
+    let play_until = |from: i64, what: &str, done: &dyn Fn(&serde_json::Value) -> bool| -> (i64, serde_json::Value) {
+        let start = Instant::now();
+        let mut at = from;
+        loop {
+            read(at);
+            at += 64 << 10;
+            let v = view();
+            if done(&v) {
+                return (at, v);
+            }
+            assert!(start.elapsed() < Duration::from_secs(40), "{what}: {}", v["buffer"]);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    for at in (0..8 * MIB).step_by(64 << 10) {
+        read(at);
+    }
+    let complete = |abs: i64| leech.engine.server.records.read().get(&leech.id).unwrap().read()
+        .torrent.piece_complete((abs / (256 << 10)) as u32);
+    // Front, back and subtitles of the next episode.
+    let starter = [120 * MIB, 123 * MIB, 178 * MIB, 180 * MIB - 1, 180 * MIB];
+    let (at, v) = play_until(8 * MIB, "starter", &|v| v["buffer"]["resting"] == true
+        && v["buffer"]["aheadBytes"].as_i64().unwrap() > 40 * MIB && starter.iter().all(|&abs| complete(abs)));
+    let b = &v["buffer"];
+    assert!(at < 40 * MIB, "long before the end: {at}");
+    assert_eq!(b["nextFileIndex"], 1);
+    assert!(!complete(150 * MIB), "the middle waits for the current episode: {b}");
+    let used = b["usedBytes"].as_i64().unwrap();
+    assert!(used <= 64 * MIB, "{b}");
+    // Nearly all of it is for what comes: the rest of this episode and the next one's start.
+    let ahead = b["aheadBytes"].as_i64().unwrap() + b["nextBytes"].as_i64().unwrap();
+    assert!(ahead >= 64 * MIB * 85 / 100, "{b}");
+
+    // Next pressed in the middle: it starts from RAM, with nobody connected.
+    p.close();
+    seed.close();
+    leech.engine.dispatch("POST", "/play", &json!({"id": leech.id, "fileIndex": 1, "nextFileIndex": 0, "boost": true, "adaptiveBuffer": true}).to_string());
+    let next = leech.engine.open_playback(&leech.id, 1).unwrap();
+    let start = Instant::now();
+    for at in [0, 58 * MIB].into_iter().chain((0..4 * MIB).step_by(256 << 10)) {
+        let mut buf = vec![0u8; 256 << 10];
+        let n = next.read_at(&mut buf, at).unwrap();
+        let abs = (120 * MIB + at) as usize;
+        assert_eq!(buf[..n], data[abs..abs + n]);
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    // Playing on: the previous episode leaves the RAM.
+    let start = Instant::now();
+    let (mut buf, mut at) = (vec![0u8; 8 << 10], 3 * MIB);
+    while view()["buffer"]["usedBytes"].as_i64().unwrap_or(i64::MAX) > 20 * MIB {
+        assert!(start.elapsed() < Duration::from_secs(12), "{}", view()["buffer"]);
+        next.read_at(&mut buf, at).unwrap();
+        at += buf.len() as i64;
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(complete(123 * MIB), "the playing episode stays");
+    next.close();
+    leech.close();
+}
