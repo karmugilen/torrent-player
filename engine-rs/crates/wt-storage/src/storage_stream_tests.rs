@@ -159,24 +159,73 @@ fn playing_fetches_startup_for_nearby_episodes_only() {
     let (_dir, st) = season(10, 1, 16, 1 << 20);
     st.set_startup_file(4);
     assert_eq!(st.startup_fetch_pieces(true), vec![4, 5, 6]);
-    assert_eq!(st.startup_fetch_pieces(false), vec![4, 5, 6, 7, 8, 9, 0, 1, 2, 3]);
+    assert_eq!(st.startup_fetch_pieces(false), vec![4, 5, 6], "forward window only");
     st.set_startup_file(9);
     assert_eq!(st.startup_fetch_pieces(true), vec![9], "nothing follows the last episode");
+    assert_eq!(st.startup_fetch_pieces(false), vec![9], "no wrap to episode 0");
 
     let (_dir, st) = season(3, 1, 16, 1 << 20);
     st.set_startup_file(2);
-    assert_eq!(st.startup_fetch_pieces(true), vec![2, 0, 1], "small selections keep all");
+    assert_eq!(st.startup_fetch_pieces(true), vec![2], "no wraparound on a small pack either");
 }
 
 #[test]
-fn switching_episodes_keeps_distant_saved_startup() {
+fn switching_episodes_unpins_old_startup_window() {
     let (_dir, st) = season(10, 1, 16, 1 << 20);
     st.set_startup_file(0);
-    put(&st, 8, 1);
+    put(&st, 0, 1);
     wait_saved(&st);
-    st.set_startup_file(1);
-    assert!(st.startup_piece_path(8).exists());
-    assert!(st.piece_complete(8));
+    assert!(st.startup_piece_path(0).exists());
+    st.set_startup_file(5);
+    assert!(!st.startup_piece_path(0).exists(), "old window unpinned");
+    assert_eq!(st.startup_fetch_pieces(false), vec![5, 6, 7]);
+}
+
+#[test]
+fn thousand_episode_pack_startup_stays_in_forward_window() {
+    let (_dir, st) = season(1000, 1, 16, 64 << 20);
+    st.set_startup_file(997);
+    let pieces = st.startup_fetch_pieces(false);
+    assert_eq!(pieces, vec![997, 998, 999], "watching ep 998 must not pull ep 1");
+    assert!(!pieces.contains(&0));
+    st.set_startup_file(0);
+    assert_eq!(st.startup_fetch_pieces(false), vec![0, 1, 2]);
+    let order = st.inner.lock().startup_order.clone();
+    assert!(order.len() <= 6, "head+tail of at most three episodes: got {}", order.len());
+}
+
+#[test]
+fn drop_stream_outside_keeps_out_of_order_next_pieces() {
+    let (_dir, st) = season(3, 4, 16, 256);
+    st.clear_startup_pieces();
+    // Episode 0: 0..4, episode 1: 4..8, episode 2: 8..12 (next out of order).
+    for p in [0, 1, 2, 4, 8, 9] {
+        put(&st, p, 1);
+    }
+    let keep_extra: HashSet<usize> = [8usize, 9].into_iter().collect();
+    st.drop_stream_outside(0..4, &keep_extra);
+    let inner = st.inner.lock();
+    assert!(inner.cache.contains_key(&1), "current episode stays");
+    assert!(inner.cache.contains_key(&8), "next-episode preload stays");
+    assert!(inner.cache.contains_key(&9));
+    assert!(!inner.cache.contains_key(&4), "unrelated episode freed");
+}
+
+#[test]
+fn large_piece_stream_slot_evicts_instead_of_cache_busy() {
+    const MIB: i64 = 1 << 20;
+    let (_dir, st) = season(2, 4, 16 * MIB, 64 * MIB);
+    st.set_startup_file(0);
+    // Fill all four 16 MiB slots with the open episode's pieces.
+    for p in 0..4 {
+        put(&st, p, 1);
+    }
+    st.set_stream_demand(HashMap::from([(0, true)]));
+    let mut inner = st.inner.lock();
+    let result = st.ensure_stream_slot_locked(&mut inner, 4, 16 * MIB);
+    assert!(result.is_ok(), "expected eviction, got {result:?}");
+    assert!(!inner.cache.contains_key(&1) || !inner.cache.contains_key(&2) || !inner.cache.contains_key(&3));
+    assert!(inner.cache.contains_key(&4) || result.as_ref().unwrap().0);
 }
 
 #[test]

@@ -44,6 +44,8 @@ OUT_SO="$OUT/libengine.so"
 CACHE_ROOT="${WT_CARGO_CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/wt-targets}"
 # Never use /tmp (RAM-backed tmpfs); keep Android builds on disk.
 TARGET_DIR="${CARGO_TARGET_DIR:-$CACHE_ROOT/android-$ABI}"
+# release for anything published; phone is the quick test profile.
+PROFILE="${ENGINE_PROFILE:-release}"
 LOCK_FILE="$CACHE_ROOT/android-release.lock"
 
 if [ ! -x "$CC" ]; then
@@ -75,8 +77,9 @@ export APP_VERSION="$VERSION"
 if [ "$ABI" != "armeabi-v7a" ]; then
     export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
 fi
-# Keep build paths out of libengine.so so release builds are reproducible.
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$ROOT=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+# Keep build paths out of libengine.so so release builds are reproducible. Test builds skip it:
+# the path differs per worktree, which would recompile every dependency.
+[ "$PROFILE" = phone ] || export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$ROOT=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 
 # Linker / C toolchain for crates with C code (e.g. ring).
 export "${CARGO_TARGET_PREFIX}_LINKER=$CC"
@@ -93,9 +96,9 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 
 cd "$ENGINE_RS"
 # One Android release build at a time across ABIs/workers.
-flock "$LOCK_FILE" cargo build --locked --release -p wt-engine --lib --target "$RUST_TARGET"
+flock "$LOCK_FILE" cargo build --locked --profile "$PROFILE" -p wt-engine --lib --target "$RUST_TARGET"
 
-SRC_SO="$TARGET_DIR/$RUST_TARGET/release/libengine.so"
+SRC_SO="$TARGET_DIR/$RUST_TARGET/$PROFILE/libengine.so"
 if [ ! -f "$SRC_SO" ]; then
     echo "missing build output: $SRC_SO" >&2
     exit 1

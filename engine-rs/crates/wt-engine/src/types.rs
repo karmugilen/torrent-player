@@ -110,6 +110,23 @@ pub struct NextPreloadView {
     pub ready: bool,
 }
 
+/// Smart buffer of the playing Direct Play file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferView {
+    pub used_bytes: i64,
+    pub limit_bytes: i64,
+    pub file_index: usize,
+    /// Where the player reads, in the file: ahead of the picture by what it holds itself.
+    pub read_bytes: i64,
+    /// Ready without a gap from there, to the end of the file at most.
+    pub ahead_bytes: i64,
+    pub resting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_file_index: Option<usize>,
+    pub next_bytes: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TorrentView {
@@ -151,6 +168,8 @@ pub struct TorrentView {
     pub idle_drop_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_preload: Option<NextPreloadView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer: Option<BufferView>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -345,6 +364,8 @@ pub struct SettingsRequest {
     pub idle_drop_minutes: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ram_cache_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smart_buffer: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seeding_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

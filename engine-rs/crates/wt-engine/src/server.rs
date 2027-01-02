@@ -195,6 +195,8 @@ pub struct EngineServer {
     pub deadline_seek: AtomicBool,
     pub idle_drop_minutes: AtomicI64,
     pub ram_cache_bytes: AtomicI64,
+    /// See [`crate::playback::PlaybackHost::smart_buffer`].
+    pub smart_buffer: AtomicBool,
     pub seeding_enabled: AtomicBool,
     pub seeding_allowed: AtomicBool,
     pub seed_ratio_milli: AtomicI64,
@@ -444,6 +446,7 @@ impl EngineServer {
             deadline_seek: AtomicBool::new(false),
             idle_drop_minutes: AtomicI64::new(0),
             ram_cache_bytes: AtomicI64::new(64 * 1024 * 1024),
+            smart_buffer: AtomicBool::new(false),
             seeding_enabled: AtomicBool::new(false),
             seeding_allowed: AtomicBool::new(true),
             seed_ratio_milli: AtomicI64::new(2000),
@@ -1521,6 +1524,7 @@ impl EngineServer {
             resting: rec.resting,
             idle_drop_ready: rec.idle_drop_ready,
             next_preload: Self::next_preload_view(&rec),
+            buffer: self.buffer_view(&rec),
         };
 
         (200, serde_json::to_vec(&view).unwrap())
@@ -2415,6 +2419,20 @@ impl EngineServer {
         if let Some(cache_bytes) = req.ram_cache_bytes {
             self.ram_cache_bytes.store(cache_bytes, Ordering::SeqCst);
             self.storage.set_memory_limit(cache_bytes);
+            // Windows shrink first, so a lower limit frees RAM now and drops
+            // the next episode before the current one.
+            let records: Vec<(String, String)> = self.records.read().values()
+                .map(|r| { let r = r.read(); (r.id.clone(), r.info_hash.clone()) }).collect();
+            for (id, hash) in records {
+                self.refresh_playback_windows(&id);
+                if let Some(storage) = self.storage.get_storage(&hash).filter(|st| st.stream_mode()) {
+                    storage.trim_stream_cache();
+                }
+            }
+        }
+
+        if let Some(smart) = req.smart_buffer {
+            self.smart_buffer.store(smart, Ordering::SeqCst);
         }
 
         if let Some(dial) = req.dial_rate_per_sec {
@@ -2908,6 +2926,18 @@ impl crate::playback::PlaybackHost for EngineServer {
                 || (!rec.paused && !rec.checking && rec.error.is_none()
                     && self.payload_transfers_allowed.load(Ordering::SeqCst)))
         })
+    }
+    fn smart_buffer(&self) -> bool {
+        self.smart_buffer.load(Ordering::SeqCst)
+    }
+    fn drop_stream_outside(&self, id: &str, keep: std::ops::Range<u32>, keep_extra: &[u32]) {
+        let Some(rec) = self.record_by_id(id) else { return; };
+        let hash = rec.read().info_hash.clone();
+        if let Some(st) = self.storage.get_storage(&hash).filter(|st| st.stream_mode()) {
+            let extra: std::collections::HashSet<usize> =
+                keep_extra.iter().map(|&p| p as usize).collect();
+            st.drop_stream_outside(keep.start as usize..keep.end as usize, &extra);
+        }
     }
     fn ghost_pro(&self) -> bool {
         self.ghost_pro_mode.load(Ordering::SeqCst)

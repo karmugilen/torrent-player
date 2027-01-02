@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use wt_policy::{
-    video_startup_hints, FileLayout, IdleAction, IdleDirectPlay, IdleTickInput, PreloadFile,
+    span_from_file, video_startup_hints, FileLayout, IdleAction, IdleDirectPlay, IdleTickInput, PreloadFile,
     VideoFileInput, VideoHintContext,
 };
 
 use crate::server::{EngineServer, TorrentRecord};
-use crate::types::NextPreloadView;
+use crate::playback::NextFill;
+use crate::types::{BufferView, NextPreloadView};
 
 /// Go `restPeerLimit`: dial addresses kept while a session rests.
 const REST_PEER_LIMIT: usize = 80;
@@ -28,7 +29,65 @@ pub(crate) struct IdleRecord {
     rest_peers: Vec<wt_core::PeerInfo>,
 }
 
+/// Pieces of the next episode in order of need: its sidecar subtitles (as the
+/// app matches them: `Ep 2.srt`, `Ep 2.en.srt`, `Ep 2/English.srt`), what opens
+/// the video, then the video from its start. Audio tracks and embedded
+/// subtitles are inside the video.
+fn next_fill(files: &[PreloadFile], current: usize, next: usize, piece_length: i64) -> Option<NextFill> {
+    let video = files.iter().find(|f| f.index == next)?;
+    if piece_length <= 0 || video.layout.length <= 0 {
+        return None;
+    }
+    let path = video.display_path.to_lowercase();
+    let stem = path.rsplit_once('.').map_or(path.as_str(), |(stem, _)| stem);
+    let whole = |f: &PreloadFile| span_from_file(&f.layout, piece_length, 0, f.layout.length);
+    let mut spans: Vec<_> = files.iter()
+        .filter(|f| f.selected && f.layout.length > 0 && f.layout.length <= SIDECAR_MAX_BYTES)
+        .filter(|f| {
+            let p = f.display_path.to_lowercase();
+            SUBTITLE_EXTENSIONS.iter().any(|ext| p.ends_with(ext))
+                && p.strip_prefix(stem).is_some_and(|rest| rest.starts_with(['.', '/']))
+        })
+        .map(whole)
+        .collect();
+    let length = video.layout.length;
+    // The index at the back is small and nothing plays without it.
+    spans.push(span_from_file(&video.layout, piece_length, 0, length.min(wt_policy::constants::DIRECT_STARTUP_HEAD)));
+    spans.push(span_from_file(&video.layout, piece_length,
+        (length - wt_policy::constants::VIDEO_STARTUP_TAIL_BYTES).max(0), length));
+    // A fiftieth of an episode is about half a minute, whatever its quality.
+    spans.push(span_from_file(&video.layout, piece_length, 0, (length / 50).clamp(4 << 20, 32 << 20).min(length)));
+    let starter = spans.len();
+    spans.push(whole(video));
+    Some(NextFill::from_spans(current, next, spans, starter))
+}
+
+const SUBTITLE_EXTENSIONS: [&str; 6] = [".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"];
+const SIDECAR_MAX_BYTES: i64 = 16 << 20;
+
 impl EngineServer {
+    /// RAM held for playback, and how much video it covers.
+    pub(crate) fn buffer_view(&self, rec: &TorrentRecord) -> Option<BufferView> {
+        let st = self.direct_stream_storage(rec)?;
+        let state = rec.playback_coordinator.buffer_state()?;
+        let len = rec.piece_length.max(1);
+        let here = |p: u32| rec.torrent.piece_complete(p);
+        let first = (state.offset / len) as u32;
+        let last = ((state.end + len - 1) / len) as u32;
+        let ready = (first..last).take_while(|&p| here(p)).count() as i64;
+        let ready_end = ((i64::from(first) + ready) * len).min(state.end);
+        Some(BufferView {
+            used_bytes: st.cache_bytes(),
+            limit_bytes: st.max_cache_bytes(),
+            file_index: state.file_index,
+            read_bytes: state.offset - state.begin,
+            ahead_bytes: (ready_end - state.offset).max(0),
+            resting: state.resting,
+            next_file_index: state.next_file,
+            next_bytes: state.next_pieces.iter().filter(|&&p| here(p)).count() as i64 * len,
+        })
+    }
+
     fn file_layouts(rec: &TorrentRecord) -> Vec<(usize, String, FileLayout)> {
         rec.torrent
             .files()
@@ -168,6 +227,7 @@ impl EngineServer {
         if rec.preload_plan.current() != file {
             self.deactivate_preload(rec);
             rec.preload_plan.clear();
+            rec.playback_coordinator.set_next_fill(None);
         }
     }
 
@@ -184,6 +244,8 @@ impl EngineServer {
             })
             .collect();
         rec.preload_plan.set_plan(current, next, &files);
+        let fill = rec.preload_plan.planned_next().and_then(|n| next_fill(&files, current, n, rec.piece_length));
+        rec.playback_coordinator.set_next_fill(fill);
     }
 
     /// Go `startNextPreload`: warm the next episode once playback of

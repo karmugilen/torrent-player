@@ -90,9 +90,75 @@ impl DocumentTorrentStorage {
         }
 
         while inner.cache_bytes + expected > inner.max_cache_bytes {
-            // Pass 0 drops nothing still wanted. Then unsaved startup and preload
-            // pieces go, other episodes' before the open one's, and pieces the
-            // player is waiting for only when nothing else is left.
+            let Some(v) = Self::stream_victim_locked(inner, Some(index), 4) else {
+                return Err(StorageError::Other("stream cache busy".into()));
+            };
+            self.evict_stream_piece_locked(inner, v, &mut refresh);
+        }
+
+        inner.cache.insert(index, Arc::new(vec![0u8; expected as usize]));
+        inner.cache_bytes += expected;
+        inner.stream_revision += 1;
+        inner.cache_order.touch(index as i32);
+        Ok((true, refresh))
+    }
+
+    /// Free stream RAM above the limit now, instead of as new pieces arrive.
+    /// Pieces playback still wants stay. Returns the pieces to refresh.
+    pub(super) fn trim_stream_locked(&self, inner: &mut StorageInner) -> Vec<usize> {
+        let mut refresh = Vec::new();
+        if !inner.stream || inner.closed {
+            return refresh;
+        }
+        let before = inner.cache_bytes;
+        while inner.cache_bytes > inner.max_cache_bytes {
+            let Some(v) = Self::stream_victim_locked(inner, None, 3) else { break };
+            self.evict_stream_piece_locked(inner, v, &mut refresh);
+        }
+        if inner.cache_bytes != before {
+            inner.stream_revision += 1;
+        }
+        refresh
+    }
+
+    /// Free everything outside `keep` (and `keep_extra`) that playback does not
+    /// want: earlier episodes and watched video. Opening pieces of other files
+    /// and active next-episode preload pieces stay.
+    pub(super) fn drop_stream_outside_locked(
+        &self,
+        inner: &mut StorageInner,
+        keep: std::ops::Range<usize>,
+        keep_extra: &HashSet<usize>,
+    ) -> Vec<usize> {
+        let mut refresh = Vec::new();
+        if !inner.stream || inner.closed {
+            return refresh;
+        }
+        fn is<S: std::hash::BuildHasher>(map: &std::collections::HashMap<usize, bool, S>, p: usize) -> bool {
+            map.get(&p).copied().unwrap_or(false)
+        }
+        let old: Vec<usize> = inner.cache.keys().copied()
+            .filter(|&p| !keep.contains(&p) && !keep_extra.contains(&p) && !is(&inner.stream_demand, p))
+            // Whole but not complete: being checked right now.
+            .filter(|&p| is(&inner.completed, p) || !is(&inner.stream_whole, p))
+            .filter(|&p| is(&inner.startup_saved, p) || !(is(&inner.startup_pieces, p)
+                || inner.preload_pieces.as_ref().is_some_and(|x| x.contains_key(&p))))
+            .collect();
+        for &p in &old {
+            self.evict_stream_piece_locked(inner, p, &mut refresh);
+        }
+        if !old.is_empty() {
+            inner.stream_revision += 1;
+        }
+        refresh
+    }
+
+    /// The next stream piece to drop, never `keep`.
+    fn stream_victim_locked(inner: &StorageInner, keep: Option<usize>, passes: usize) -> Option<usize> {
+            // Pass 0 keeps demanded pieces and the open episode's unsaved
+            // startup/preload. Other episodes' startup may go immediately so a
+            // 16 MiB playhead piece can enter a 64 MiB cache. Later passes drop
+            // the open episode's startup, then demanded pieces.
             let current = inner
                 .startup_planned
                 .then(|| inner.files.get(inner.startup_file))
@@ -104,13 +170,13 @@ impl DocumentTorrentStorage {
                 current.is_some_and(|(from, to)| start < to && start + chunk > from)
             };
             let mut victim = None;
-            for pass in 0..4 {
+            for pass in 0..passes {
                 if victim.is_some() {
                     break;
                 }
                 inner.cache_order.each(|p| {
                     let p_idx = p as usize;
-                    if p_idx == index {
+                    if Some(p_idx) == keep {
                         return true;
                     }
                     let is_comp = inner.completed.get(&p_idx).copied().unwrap_or(false);
@@ -130,9 +196,9 @@ impl DocumentTorrentStorage {
                             .unwrap_or(false);
                         let is_startup = inner.startup_pieces.get(&p_idx).copied().unwrap_or(false);
                         let is_saved = inner.startup_saved.get(&p_idx).copied().unwrap_or(false);
-                        if (is_preload && !is_saved)
-                            || (is_startup && is_comp && !is_saved)
-                        {
+                        let startup_or_preload = (is_preload && !is_saved)
+                            || (is_startup && is_comp && !is_saved);
+                        if startup_or_preload && in_current_file(p_idx) {
                             return true;
                         }
                     }
@@ -141,11 +207,10 @@ impl DocumentTorrentStorage {
                 });
             }
 
-            let v = match victim {
-                Some(v) => v,
-                None => return Err(StorageError::Other("stream cache busy".into())),
-            };
+            victim
+    }
 
+    fn evict_stream_piece_locked(&self, inner: &mut StorageInner, v: usize, refresh: &mut Vec<usize>) {
             if !inner.completed.get(&v).copied().unwrap_or(false) {
                 inner.stream_lost.insert(v, true);
             }
@@ -156,13 +221,6 @@ impl DocumentTorrentStorage {
                 inner.completed.remove(&v);
                 refresh.push(v);
             }
-        }
-
-        inner.cache.insert(index, Arc::new(vec![0u8; expected as usize]));
-        inner.cache_bytes += expected;
-        inner.stream_revision += 1;
-        inner.cache_order.touch(index as i32);
-        Ok((true, refresh))
     }
 
     pub(super) fn drop_cache_locked(&self, inner: &mut StorageInner, index: usize) {

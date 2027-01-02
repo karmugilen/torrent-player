@@ -122,6 +122,14 @@ pub trait PlaybackHost: Send + Sync {
     fn playback_near_end(&self, _id: &str, _file_index: usize) {}
     /// Playback moved back from the end while the next episode was warming up.
     fn playback_left_end(&self, _id: &str) {}
+    /// Fill the RAM cache, let the radio rest, then refill; spare RAM holds
+    /// the next episode (Android).
+    fn smart_buffer(&self) -> bool {
+        false
+    }
+    /// Free RAM holding video outside the pieces `keep` that nobody wants.
+    /// `keep_extra` protects active next-episode preload pieces outside `keep`.
+    fn drop_stream_outside(&self, _id: &str, _keep: std::ops::Range<u32>, _keep_extra: &[u32]) {}
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -238,7 +246,101 @@ const SEEK_FETCH_DISK_BYTES: i64 = 256 << 20;
 /// How long to wait for a video's index to finish downloading.
 const SEEK_INDEX_ATTEMPTS: u32 = 120;
 
+/// Cap precomputed next-episode pieces: a full episode can span tens of
+/// thousands of pieces, but RAM never holds that many at once.
+const MAX_NEXT_FILL_PIECES: usize = 1024;
+
+/// What to load after the end of `current`, in order of need.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NextFill {
+    pub current: usize,
+    pub file_index: usize,
+    /// Sidecar subtitles, then the video's head and tail, then all of it.
+    pub spans: Vec<PieceSpan>,
+    /// The first this many spans let it start at once: loaded while the
+    /// current episode still has more to load.
+    pub starter: usize,
+    /// Deduplicated pieces from `spans`, capped for RAM-sized windows.
+    ordered_pieces: Vec<u32>,
+    /// How many leading `ordered_pieces` come from the starter spans.
+    starter_count: usize,
+}
+
+impl NextFill {
+    pub fn from_spans(current: usize, file_index: usize, spans: Vec<PieceSpan>, starter: usize) -> Self {
+        let starter = starter.min(spans.len());
+        let mut seen = std::collections::HashSet::new();
+        let mut ordered_pieces = Vec::new();
+        let mut starter_count = 0;
+        for (i, span) in spans.iter().enumerate() {
+            for p in span.begin..span.end {
+                if !seen.insert(p) {
+                    continue;
+                }
+                ordered_pieces.push(p);
+                if i < starter {
+                    starter_count = ordered_pieces.len();
+                }
+                if ordered_pieces.len() >= MAX_NEXT_FILL_PIECES {
+                    return Self {
+                        current,
+                        file_index,
+                        spans,
+                        starter,
+                        ordered_pieces,
+                        starter_count,
+                    };
+                }
+            }
+        }
+        Self {
+            current,
+            file_index,
+            spans,
+            starter,
+            ordered_pieces,
+            starter_count,
+        }
+    }
+
+    fn starter_pieces(&self) -> u32 {
+        self.starter_count as u32
+    }
+
+    /// The first `count` distinct pieces.
+    fn pieces(&self, count: u32) -> Vec<u32> {
+        self.ordered_pieces.iter().copied().take(count as usize).collect()
+    }
+}
+
+/// Smart buffer state as last published by the playing reader.
+#[derive(Clone, Debug, Default)]
+pub struct BufferState {
+    pub file_index: usize,
+    /// Position in the torrent, and where the file starts in it.
+    pub offset: i64,
+    pub begin: i64,
+    pub end: i64,
+    /// Full: nothing is fetched until it has run down.
+    pub resting: bool,
+    pub next_file: Option<usize>,
+    pub next_pieces: Vec<u32>,
+}
+
+/// Refill once this share of the buffer is left, in fifths.
+const REFILL_FIFTHS: u32 = 2;
+/// But never let it run below this much video.
+const REFILL_SECONDS: f64 = 30.0;
+/// The next episode's starter waits until this much of the current one is
+/// ready, or half of what fits.
+const STARTER_AFTER_SECONDS: f64 = 120.0;
+/// Playing this long in one place, the previous episode is no longer needed.
+/// Its resume point has been saved by then.
+const SETTLED_AFTER: Duration = Duration::from_secs(5);
+
 struct CoordinatorInner {
+    next_fill: Option<Arc<NextFill>>,
+    buffer: Option<(u64, BufferState)>,
     owners: HashMap<u64, HashMap<u32, PiecePriority>>,
     windows: HashMap<u64, WindowState>,
     hints: HashMap<u32, PiecePriority>,
@@ -278,6 +380,8 @@ impl PlaybackPriorityCoordinator {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(CoordinatorInner {
+                next_fill: None,
+                buffer: None,
                 owners: HashMap::new(),
                 windows: HashMap::new(),
                 hints: HashMap::new(),
@@ -372,6 +476,18 @@ impl PlaybackPriorityCoordinator {
         inner.thumb_demand = demand;
         Self::apply_locked(&mut inner);
         true
+    }
+
+    pub fn set_next_fill(&self, fill: Option<NextFill>) {
+        self.inner.lock().next_fill = fill.map(Arc::new);
+    }
+
+    fn next_fill(&self, current: usize) -> Option<Arc<NextFill>> {
+        self.inner.lock().next_fill.clone().filter(|f| f.current == current)
+    }
+
+    pub fn buffer_state(&self) -> Option<BufferState> {
+        self.inner.lock().buffer.as_ref().map(|(_, state)| state.clone())
     }
 
     pub fn set_preload_active(&self, active: bool) {
@@ -510,6 +626,9 @@ impl PlaybackPriorityCoordinator {
         g.active.retain(|_, id| *id != session_id);
         if g.playing == Some(session_id) {
             g.playing = None;
+        }
+        if g.buffer.as_ref().is_some_and(|(id, _)| *id == session_id) {
+            g.buffer = None;
         }
         Self::apply_locked(&mut g)
     }
@@ -940,8 +1059,15 @@ pub struct PlaybackSession {
     /// Since the last seek: when it began, and bytes delivered so far.
     seek_sprint: Option<(Instant, usize)>,
     _fast_core: wt_wire::fast_core::PlaybackHold,
-    /// Window and keyframe count last published, and when.
-    last_applied: Option<(PlaybackWindow, usize, Instant)>,
+    /// Window, keyframe count and next-episode pieces last published, and when.
+    last_applied: Option<(PlaybackWindow, usize, u32, Instant)>,
+    /// Smart buffer full: fetch nothing past this piece position, counting
+    /// next-episode pieces as if they followed the file.
+    hold_until: Option<u32>,
+    /// The next episode's starter is being loaded or kept.
+    starter_on: bool,
+    /// Last opening or seek.
+    moved_at: Instant,
 }
 
 impl PlaybackSession {
@@ -1085,6 +1211,9 @@ impl PlaybackSession {
             seek_sprint: None,
             _fast_core: wt_wire::fast_core::PlaybackHold::new(),
             last_applied: None,
+            hold_until: None,
+            starter_on: false,
+            moved_at: Instant::now(),
         };
 
         let resume_offset = if start >= 0 && start < sess.length {
@@ -1189,6 +1318,9 @@ impl PlaybackSession {
             seek_sprint: None,
             _fast_core: wt_wire::fast_core::PlaybackHold::new(),
             last_applied: None,
+            hold_until: None,
+            starter_on: false,
+            moved_at: Instant::now(),
         };
         let off = if start >= 0 && start < sess.length {
             start
@@ -1336,6 +1468,7 @@ impl PlaybackSession {
         let mut refocus = self.focus_pending && (!self.have_offset || offset != self.last_offset);
 
         let now = Instant::now();
+        let smart = self.direct_play && self.host.as_ref().is_some_and(|h| h.smart_buffer());
         let head_limit = self.startup_head_bytes.min(self.length);
         let has_tail = self.length > self.startup_tail_bytes;
         let tail_limit = if has_tail {
@@ -1373,6 +1506,10 @@ impl PlaybackSession {
                     self.scrubbing = false;
                 }
             }
+            // Steady reading after one seek is playing, not seeking on.
+            if smart && now.duration_since(self.moved_at) >= SETTLED_AFTER {
+                self.scrubbing = false;
+            }
         }
 
         if self.have_offset {
@@ -1398,7 +1535,8 @@ impl PlaybackSession {
         self.have_offset = true;
         // Go maybeStartNextPreloadLocked: opening probes and scrubs never
         // count as reaching the end.
-        if !self.preload_asked && !self.open_phase && !self.scrubbing && self.length > 0
+        // The smart buffer decides both below, from the window itself.
+        if !smart && !self.preload_asked && !self.open_phase && !self.scrubbing && self.length > 0
             && offset as f64 >= self.length as f64 * wt_policy::NEXT_PRELOAD_AT
         {
             self.preload_asked = true;
@@ -1411,7 +1549,7 @@ impl PlaybackSession {
         let took_over = claim && self.coordinator.take_active(self.session_id, self.file_index).1;
         let active = self.coordinator.may_fetch(self.session_id, self.file_index);
         // Back from the end (also in a new reader): stop warming the next episode.
-        if active && !self.open_phase
+        if !smart && active && !self.open_phase
             && (offset as f64) < self.length as f64 * wt_policy::NEXT_PRELOAD_AT
             && self.coordinator.take_preload_active()
         {
@@ -1492,15 +1630,45 @@ impl PlaybackSession {
             (offset + forward + lookahead_bytes).min(self.length),
         );
         let mut reader_ra = forward;
+        let mut next_count = 0;
+        let mut allowed = 0;
+        let mut filling_next = false;
+        let next_fill = if smart && active { self.coordinator.next_fill(self.file_index) } else { None };
         if let Some(budget) = budget.filter(|&n| n >= self.piece_length) {
             let reserve = (budget / 20).max(self.piece_length);
+            // Just-watched video is in RAM too; nine tenths are for what comes.
+            let reserve = if smart { reserve + self.behind_bytes(bytes_per_sec, cache_budget) } else { reserve };
             let reserve = if reserve >= budget { 0 } else { reserve };
             let allowance = ((budget - reserve) / readers / self.piece_length).max(1) as u32;
             let allowance = allowance.min((budget / self.piece_length / readers).max(1) as u32);
-            let (ahead, forward_pieces, urgent_pieces) = if ghost && allowance >= 3 {
+            let play = ((self.torrent_offset + offset) / self.piece_length) as u32;
+            let full = allowance;
+            let allowance = if smart { self.paced_allowance(play, full, refocus, bytes_per_sec) } else { full };
+            let starter = if smart && !self.open_phase { self.starter_count(&next_fill, play, full, bytes_per_sec) } else { 0 };
+            let (ahead, forward_pieces, urgent_pieces) = if smart && allowance >= 1 {
+                // 16–32 MiB pieces in a 64 MiB budget yield allowance 1–2; keep
+                // pacing and next-fill alive instead of falling through to the
+                // byte-window path that over-demands and trips cache-busy.
+                if allowance >= 3 {
+                    let ahead = (allowance / 4).max(1);
+                    let forward = allowance - ahead;
+                    (
+                        allowance.saturating_sub(starter).max(1),
+                        forward,
+                        (forward / 4).max(1).min(forward.saturating_sub(1).max(1)),
+                    )
+                } else {
+                    let forward = allowance;
+                    (
+                        allowance.saturating_sub(starter).max(1),
+                        forward,
+                        1u32.min(forward),
+                    )
+                }
+            } else if ghost && allowance >= 3 {
                 let ahead = (allowance / 4).max(1);
                 let forward = allowance - ahead;
-                (allowance, forward, (forward / 4).max(1).min(forward - 1))
+                (allowance.saturating_sub(starter).max(1), forward, (forward / 4).max(1).min(forward - 1))
             } else {
                 let forward = ((forward.max(self.piece_length) + self.piece_length - 1)
                     / self.piece_length) as u32;
@@ -1508,8 +1676,18 @@ impl PlaybackSession {
                 let tip = ((urgent_bytes + self.piece_length - 1) / self.piece_length) as u32;
                 (forward, forward, tip.min(forward).max(1))
             };
-            let play = ((self.torrent_offset + offset) / self.piece_length) as u32;
             let end = (play + ahead).min(self.end_piece);
+            if smart && !self.open_phase {
+                allowed = allowance;
+                if next_fill.is_some() && end == self.end_piece {
+                    // Saved episode starts are in RAM too. Wanting more than
+                    // fits would drop and refetch pieces forever.
+                    next_count = (play + allowance - end).saturating_sub((full / 20).saturating_add(1));
+                    next_count = next_count.min(allowance.saturating_sub(1));
+                }
+                filling_next = next_count > starter;
+                next_count = next_count.max(starter).min(allowance);
+            }
             urgent = PieceSpan {
                 begin: play,
                 end: (play + urgent_pieces).min(end),
@@ -1543,6 +1721,20 @@ impl PlaybackSession {
             head_boost: self.head_boost_active && self.open_phase,
             tail_boost: self.tail_boost_active && self.open_phase,
         };
+        if smart && active && !self.open_phase && !self.scrubbing {
+            let reaches_end = filling_next || offset as f64 >= self.length as f64 * wt_policy::NEXT_PRELOAD_AT;
+            if reaches_end && !self.preload_asked {
+                self.preload_asked = true;
+                if let Some(host) = &self.host {
+                    host.playback_near_end(&self.torrent_id, self.file_index);
+                }
+            } else if !reaches_end && self.coordinator.take_preload_active() {
+                self.preload_asked = false;
+                if let Some(host) = &self.host {
+                    host.playback_left_end(&self.torrent_id);
+                }
+            }
+        }
         self.backend.set_readahead(reader_ra);
         // Serve blocks as they arrive, headers included: a player may need a
         // few KiB of a 16 MiB piece. The reader ends the stream if a piece it
@@ -1551,10 +1743,13 @@ impl PlaybackSession {
         // update_window runs several times per read. Republishing an unchanged
         // window takes the piece table's write lock for nothing; the periodic
         // refresh heals priorities that other paths changed.
+        if refocus {
+            self.moved_at = now;
+        }
         let unchanged = !refocus
             && !took_over
-            && self.last_applied.is_some_and(|(w, count, at)| {
-                w == window && count == keyframes.len() && at.elapsed() < Duration::from_secs(1)
+            && self.last_applied.is_some_and(|(w, count, next, at)| {
+                w == window && count == keyframes.len() && next == next_count && at.elapsed() < Duration::from_secs(1)
             });
         if unchanged {
             if let Some(host) = self.host.as_ref().filter(|_| active) {
@@ -1577,6 +1772,11 @@ impl PlaybackSession {
             },
             PiecePriority::Now,
         );
+        // Below the playing episode, which always loads first.
+        let next_pieces = next_fill.as_ref().map(|f| f.pieces(next_count)).unwrap_or_default();
+        for &piece in &next_pieces {
+            demand.entry(piece).or_insert(PiecePriority::High);
+        }
         if window.head_boost {
             raise_span(&mut demand, self.head_span, PiecePriority::Now);
         }
@@ -1595,6 +1795,32 @@ impl PlaybackSession {
                 .collect();
             host.refresh_playback_completion(&self.torrent_id, &entering);
         }
+        if smart && active && !self.open_phase {
+            if self.hold_until.is_none() && !self.scrubbing && allowed > 0 {
+                let play = window.urgent.begin;
+                // Full, not merely out of things to load.
+                let full = window.lookahead.end - play + next_pieces.len() as u32 >= allowed
+                    || filling_next && next_pieces.len() as u32 == next_count;
+                // Playing on always wants a piece that has not arrived yet: a few
+                // missing still count as full, and are still fetched.
+                let missing = (play..window.lookahead.end).chain(next_pieces.iter().copied())
+                    .filter(|&p| !self.host.as_ref().is_some_and(|h| h.piece_complete(&self.torrent_id, p)))
+                    .take((allowed / 16).max(1) as usize + 1).count();
+                if full && missing <= (allowed / 16).max(1) as usize {
+                    self.hold_until = Some(play + allowed);
+                    wt_types::events::record("buffer_full", format!("{allowed} pieces file={}", self.file_index));
+                }
+            }
+            self.coordinator.inner.lock().buffer = Some((self.session_id, BufferState {
+                file_index: self.file_index,
+                offset: self.torrent_offset + offset,
+                begin: self.torrent_offset,
+                end: self.torrent_offset + self.length,
+                resting: self.hold_until.is_some(),
+                next_file: next_fill.as_ref().map(|f| f.file_index),
+                next_pieces,
+            }));
+        }
         self.window = window;
         {
             let mut pending = 0;
@@ -1607,13 +1833,12 @@ impl PlaybackSession {
                 }
                 demand.entry(piece).or_insert(PiecePriority::High);
             }
-            self.last_applied = Some((window, keyframes.len(), now));
+            self.last_applied = Some((window, keyframes.len(), next_count, now));
             let effective = self.coordinator.update(self.session_id, demand, window);
             if let Some(host) = &self.host {
                 // Just-played pieces are protected from eviction, not fetched.
                 let mut protected = effective.clone();
-                let behind = bytes_per_sec.map_or(8 << 20, |rate| ((rate * BEHIND_SECONDS) as i64).clamp(4 << 20, 32 << 20));
-                let behind = cache_budget.map_or(behind, |b| behind.min(b / 8));
+                let behind = self.behind_bytes(bytes_per_sec, cache_budget);
                 let play = ((self.torrent_offset + offset) / self.piece_length) as u32;
                 let count = (behind / self.piece_length) as u32;
                 for piece in play.saturating_sub(count).max(self.begin_piece)..play {
@@ -1632,7 +1857,84 @@ impl PlaybackSession {
                 // requests so startup/seek bytes can enter a full pipeline.
                 host.refocus_requests(&self.torrent_id);
             }
+            if smart && !self.open_phase && !self.scrubbing && self.moved_at.elapsed() >= SETTLED_AFTER {
+                // Once the buffer is full, watched video beyond a tenth goes as
+                // well. Until then a jump back after a seek finds it in RAM.
+                let play = ((self.torrent_offset + offset) / self.piece_length) as u32;
+                let tenth = cache_budget.map_or(0, |b| (b / 10 / self.piece_length) as u32);
+                let from = if self.hold_until.is_some() { play.saturating_sub(tenth) } else { 0 };
+                let keep_extra = self
+                    .coordinator
+                    .inner
+                    .lock()
+                    .buffer
+                    .as_ref()
+                    .filter(|(id, _)| *id == self.session_id)
+                    .map(|(_, b)| b.next_pieces.clone())
+                    .unwrap_or_default();
+                host.drop_stream_outside(
+                    &self.torrent_id,
+                    from.max(self.begin_piece)..self.end_piece,
+                    &keep_extra,
+                );
+            }
         }
+    }
+
+    /// Just-watched bytes kept in RAM for a short jump back.
+    fn behind_bytes(&self, bytes_per_sec: Option<f64>, cache_budget: Option<i64>) -> i64 {
+        let behind = bytes_per_sec.map_or(8 << 20, |rate| ((rate * BEHIND_SECONDS) as i64).clamp(4 << 20, 32 << 20));
+        let share = if self.host.as_ref().is_some_and(|h| h.smart_buffer()) { 20 } else { 8 };
+        let behind = cache_budget.map_or(behind, |b| behind.min(b / share));
+        // With only a few piece slots, lookbehind must stay at most one piece
+        // or startup and playhead fight for the same 4 slots.
+        match cache_budget {
+            Some(b) if b <= 4 * self.piece_length => behind.min(self.piece_length),
+            _ => behind,
+        }
+    }
+
+    /// Pieces of the next episode's starter to load or keep now. It begins
+    /// once the current episode is comfortable; after that its pieces only
+    /// queue behind the current episode's.
+    fn starter_count(&mut self, next: &Option<Arc<NextFill>>, play: u32, full: u32, bytes_per_sec: Option<f64>) -> u32 {
+        let Some(next) = next else {
+            self.starter_on = false;
+            return 0;
+        };
+        if !self.starter_on {
+            if self.scrubbing {
+                return 0;
+            }
+            let half = (full / 2).max(1);
+            let comfortable = bytes_per_sec.map_or(half, |rate|
+                ((rate * STARTER_AFTER_SECONDS / self.piece_length as f64).ceil() as u32).clamp(1, half));
+            let wanted = play..(play + comfortable).min(self.end_piece);
+            // The piece being read and one still arriving do not count against it.
+            let missing = wanted.filter(|&p| !self.host.as_ref().is_some_and(|h| h.piece_complete(&self.torrent_id, p)))
+                .take(3).count();
+            if missing > usize::from(comfortable > 2) {
+                return 0;
+            }
+            self.starter_on = true;
+            wt_types::events::record("next_starter", format!("file={} after {comfortable} pieces", next.file_index));
+        }
+        // Never more than a quarter: small RAM belongs to the playing episode.
+        next.starter_pieces().min(full / 4)
+    }
+
+    /// Smart buffer: pieces wanted from `play` on, out of `full`. Once full it
+    /// stays as it is, so the radio can sleep, until it has run down. A seek
+    /// always loads at once.
+    fn paced_allowance(&mut self, play: u32, full: u32, seeking: bool, bytes_per_sec: Option<f64>) -> u32 {
+        let Some(until) = self.hold_until else { return full };
+        let seconds = bytes_per_sec.map_or(0, |rate| (rate * REFILL_SECONDS / self.piece_length as f64).ceil() as u32);
+        let left = until.saturating_sub(play);
+        if seeking || self.scrubbing || self.open_phase || left <= (full * REFILL_FIFTHS / 5).max(seconds) {
+            self.hold_until = None;
+            return full;
+        }
+        left.min(full)
     }
 
     /// Once per file, after opening: read the video's index in the background
@@ -1929,5 +2231,46 @@ mod tests {
         assert!(sess.boost);
         assert!(sess.forward_bytes > PLAYBACK_WINDOW_BYTES);
         assert_eq!(sess.startup_head_bytes, PLAYBACK_BOOST_HEAD_BYTES);
+    }
+
+    #[test]
+    fn next_fill_precomputes_deduped_pieces_without_per_call_rebuild() {
+        // Overlapping head and whole spans: pieces are unique and capped.
+        let spans = vec![
+            PieceSpan { begin: 100, end: 105 },
+            PieceSpan { begin: 200, end: 203 },
+            PieceSpan { begin: 100, end: 250 },
+        ];
+        let fill = NextFill::from_spans(0, 1, spans, 2);
+        assert_eq!(fill.starter_pieces(), 5 + 3);
+        assert_eq!(fill.pieces(4), vec![100, 101, 102, 103]);
+        assert_eq!(fill.pieces(8), vec![100, 101, 102, 103, 104, 200, 201, 202]);
+        assert!(fill.ordered_pieces.len() <= MAX_NEXT_FILL_PIECES);
+        let huge = NextFill::from_spans(
+            0,
+            1,
+            vec![PieceSpan { begin: 0, end: 20_000 }],
+            1,
+        );
+        assert_eq!(huge.ordered_pieces.len(), MAX_NEXT_FILL_PIECES);
+        assert_eq!(huge.pieces(MAX_NEXT_FILL_PIECES as u32).len(), MAX_NEXT_FILL_PIECES);
+    }
+
+    #[test]
+    fn behind_bytes_caps_to_one_piece_on_tight_ram() {
+        let coord = Arc::new(PlaybackPriorityCoordinator::new());
+        let piece_len = 16 << 20;
+        let file = sample_file(64 << 20, piece_len);
+        let sess = PlaybackSession::open_with_backend(
+            coord,
+            "t1",
+            file,
+            piece_len,
+            Box::new(FakeReaderBackend::new(vec![0u8; 64 << 20])),
+            0,
+            false,
+        );
+        assert!(sess.behind_bytes(Some(8e6), Some(64 << 20)) <= piece_len);
+        assert!(sess.behind_bytes(Some(8e6), Some(256 << 20)) > piece_len);
     }
 }

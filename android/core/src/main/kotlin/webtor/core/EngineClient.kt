@@ -103,6 +103,23 @@ data class TorrentStatus(
     val idleDropReady: Boolean = false,
     /** Play next warm-up of the following episode, when one was named at play. */
     val nextPreload: NextPreload? = null,
+    /** RAM held for the playing Direct Play video. */
+    val buffer: PlaybackBuffer? = null,
+)
+
+/**
+ * [aheadBytes]: video ready without a gap from [readBytes], where the player reads file [fileIndex].
+ * [nextBytes]: ready of the next episode. [resting]: full, nothing is fetched for now.
+ */
+data class PlaybackBuffer(
+    val usedBytes: Long,
+    val limitBytes: Long,
+    val fileIndex: Int,
+    val readBytes: Long,
+    val aheadBytes: Long,
+    val resting: Boolean,
+    val nextFileIndex: Int?,
+    val nextBytes: Long,
 )
 
 /** [active] once the current episode nears its end; [ready] when its head and tail are verified. */
@@ -452,6 +469,11 @@ class EngineClient(
      */
     fun setSeekLog(path: String, tag: String, experiment: Boolean = false) {
         post("/settings", JSONObject().put("seekLogPath", path).put("seekLogTag", tag).put("seekExperiment", experiment))
+    }
+
+    /** Fill the video RAM, let the radio rest, refill; spare RAM holds the next episode. */
+    fun setSmartBuffer(enabled: Boolean) {
+        post("/settings", JSONObject().put("smartBuffer", enabled))
     }
 
     fun setIdleDropMinutes(minutes: Int): Int {
@@ -834,6 +856,15 @@ class EngineClient(
                 nextPreload = json.optJSONObject("nextPreload")?.let {
                     NextPreload(it.optInt("fileIndex", -1), it.optBoolean("active"), it.optBoolean("ready"))
                 }?.takeIf { it.fileIndex >= 0 },
+                buffer = json.optJSONObject("buffer")?.let {
+                    PlaybackBuffer(
+                        usedBytes = it.optLong("usedBytes"), limitBytes = it.optLong("limitBytes"),
+                        fileIndex = it.optInt("fileIndex", -1), readBytes = it.optLong("readBytes"), aheadBytes = it.optLong("aheadBytes"),
+                        resting = it.optBoolean("resting"),
+                        nextFileIndex = it.optInt("nextFileIndex", -1).takeIf { i -> i >= 0 },
+                        nextBytes = it.optLong("nextBytes"),
+                    )
+                },
                 files = files,
                 trackers = trackers,
                 error = if (json.isNull("error")) null else json.optString("error").ifEmpty { null },

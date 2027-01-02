@@ -3,25 +3,17 @@
 use super::piece::dispatch_stream_callback;
 use super::*;
 
-/// While playing a season pack, startup pieces are fetched for this many
-/// episodes: the open one and those after it.
-const PLAYING_STARTUP_EPISODES: usize = 3;
+/// Sliding forward window of startup episodes: the open one and the next two.
+const MAX_DIRECT_STARTUP_EPISODES: usize = 3;
+/// Cap how much head+tail disk a season pack may pin for that window.
+const DIRECT_STARTUP_PACK_BUDGET: i64 = 64 << 20;
 
 impl DocumentTorrentStorage {
-    /// Selected videos whose startup pieces are kept, `first_file` first and
-    /// the rest following in torrent order.
+    /// Selected videos whose startup pieces are kept: `first_file` then the next
+    /// ones in torrent order only (never wrap to episode 0 from the pack end).
     fn startup_files_locked(&self, inner: &StorageInner, first_file: Option<usize>) -> Vec<usize> {
         let mut files = inner.direct_selected.clone();
         files.sort_unstable();
-        if let Some(first) = first_file {
-            if let Some(pos) = files.iter().position(|&x| x == first) {
-                if pos > 0 {
-                    let mut rotated = files[pos..].to_vec();
-                    rotated.extend_from_slice(&files[..pos]);
-                    files = rotated;
-                }
-            }
-        }
 
         let Some(info) = inner.info.as_ref() else {
             return Vec::new();
@@ -39,6 +31,14 @@ impl DocumentTorrentStorage {
             // A file with a thumbnail keyframe was already read as a video.
             Some(i) == first_file || is_video_file_name(name) || inner.thumb_pieces.contains_key(&i)
         });
+        if let Some(first) = first_file {
+            if let Some(pos) = files.iter().position(|&x| x == first) {
+                files = files[pos..].to_vec();
+            } else {
+                files.clear();
+            }
+        }
+        files.truncate(MAX_DIRECT_STARTUP_EPISODES);
         files
     }
 
@@ -50,13 +50,14 @@ impl DocumentTorrentStorage {
             Some(i) => i,
             None => return order,
         };
+        let budget_cap = DIRECT_STARTUP_TOTAL_BUDGET.min(DIRECT_STARTUP_PACK_BUDGET);
 
         for i in self.startup_files_locked(inner, first_file) {
             let thumb = inner.thumb_pieces.get(&i).cloned().unwrap_or_default();
             for p in startup_file_pieces(&inner.files[i], inner.chunk_length).into_iter().chain(thumb) {
                 if seen.insert(p) {
                     let piece_len = info.piece(p as u32).length;
-                    if budget + piece_len > DIRECT_STARTUP_TOTAL_BUDGET {
+                    if budget + piece_len > budget_cap {
                         return order;
                     }
                     budget += piece_len;
@@ -327,29 +328,12 @@ impl DocumentTorrentStorage {
         }
     }
 
-    /// Pieces that playback leaves room to fetch: those of the open episode and
-    /// the next ones. `None` when the selection is small enough to fetch it all.
-    /// The plan itself stays whole, since leaving it deletes a saved piece.
+    /// Pieces that playback leaves room to fetch. The plan is already a forward
+    /// window of at most [`MAX_DIRECT_STARTUP_EPISODES`], so this returns `None`
+    /// and the fetch path uses the whole plan.
     fn playing_startup_pieces_locked(&self, inner: &StorageInner) -> Option<HashSet<usize>> {
-        if !inner.startup_planned {
-            return None;
-        }
-        let files = self.startup_files_locked(inner, Some(inner.startup_file));
-        if files.len() <= PLAYING_STARTUP_EPISODES {
-            return None;
-        }
-        Some(
-            files
-                .into_iter()
-                .take(PLAYING_STARTUP_EPISODES)
-                // The plan wraps around; nothing follows the last episode.
-                .filter(|&i| i >= inner.startup_file)
-                .flat_map(|i| {
-                    let thumb = inner.thumb_pieces.get(&i).cloned().unwrap_or_default();
-                    startup_file_pieces(&inner.files[i], inner.chunk_length).into_iter().chain(thumb)
-                })
-                .collect(),
-        )
+        let _ = inner;
+        None
     }
 
     /// Startup pieces to fetch next. Beside a player the batch never exceeds
@@ -642,6 +626,36 @@ impl DocumentTorrentStorage {
                 inner.stream_revision += 1;
             }
             inner.stream_demand = demand;
+            if inner.cache_bytes > inner.max_cache_bytes {
+                self.trim_stream(inner);
+            }
+        }
+    }
+
+    /// After the RAM limit was lowered: free what playback does not want now.
+    pub fn trim_stream_cache(&self) {
+        self.trim_stream(self.inner.lock());
+    }
+
+    /// Free RAM holding video outside the pieces `keep` that playback does not want.
+    /// `keep_extra` holds active next-episode preload pieces that may sit outside
+    /// the current file's piece range (out-of-order packs, resting buffer).
+    pub fn drop_stream_outside(&self, keep: std::ops::Range<usize>, keep_extra: &HashSet<usize>) {
+        let mut inner = self.inner.lock();
+        let refresh = self.drop_stream_outside_locked(&mut inner, keep, keep_extra);
+        Self::refresh_evicted(inner, refresh);
+    }
+
+    fn trim_stream(&self, mut inner: parking_lot::MutexGuard<'_, StorageInner>) {
+        let refresh = self.trim_stream_locked(&mut inner);
+        Self::refresh_evicted(inner, refresh);
+    }
+
+    fn refresh_evicted(inner: parking_lot::MutexGuard<'_, StorageInner>, refresh: Vec<usize>) {
+        let callback = inner.on_stream_evict.clone();
+        drop(inner);
+        if let Some(cb) = callback.filter(|_| !refresh.is_empty()) {
+            super::piece::dispatch_stream_callback(move || refresh.into_iter().for_each(|p| cb(p)));
         }
     }
 

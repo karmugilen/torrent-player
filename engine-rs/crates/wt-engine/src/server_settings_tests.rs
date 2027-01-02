@@ -558,7 +558,11 @@ fn playing_an_episode_demotes_the_other_heads() {
     assert_eq!(priority(&rec, 128), wt_core::PiecePriority::Now);
     let reader = server.open_playback_at(&id, 1, 0).unwrap();
     assert_eq!(priority(&rec, 64), wt_core::PiecePriority::Now);
-    assert_eq!(priority(&rec, 0), wt_core::PiecePriority::High);
+    // Forward window only: the next episode stays High; earlier ones are dropped.
+    assert!(
+        priority(&rec, 0) < wt_core::PiecePriority::High,
+        "earlier episodes are outside the forward startup window"
+    );
     assert_eq!(priority(&rec, 128), wt_core::PiecePriority::High);
     reader.close();
     server.direct_play_idle_tick(Instant::now());
